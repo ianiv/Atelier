@@ -1,7 +1,9 @@
 @testable import Atelier
 import CryptoKit
+@preconcurrency import DataModels
 @preconcurrency import Diffusion
 import Foundation
+@preconcurrency import LocalImageGenerator
 @preconcurrency import ModelZoo
 import Network
 @preconcurrency import NNC
@@ -433,6 +435,16 @@ struct RemoteReferenceVideoTests {
 
   @Test func serversSayTheyTakeReferenceVideos() {
     #expect(RemoteProtocol.features.contains(RemoteProtocol.referenceVideoFeature))
+  }
+
+  /// Servers list Self-Refine; a client asks for it only when the job would refine something.
+  @Test func selfRefineNeedsTheFeatureOnlyWhenItRefines() throws {
+    #expect(RemoteProtocol.features.contains(RemoteProtocol.selfRefineFeature))
+    let on = try #require(SelfRefine.Configuration(start: 2, end: 4, substeps: 3, threshold: 0.03, perturb: 1))
+    #expect(RemoteBackend.refines(on, sampler: .dDIMTrailing))
+    #expect(RemoteBackend.refines(on, sampler: .heun))
+    #expect(!RemoteBackend.refines(on, sampler: .uniPCTrailing))
+    #expect(!RemoteBackend.refines(nil, sampler: .dDIMTrailing))
   }
 }
 

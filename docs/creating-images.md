@@ -87,12 +87,25 @@ Four samplers come from ComfyUI and run as they do there (with ComfyUI's setting
 
 DPM++ 2M SDE and ER-SDE add noise as they go, so the same seed gives the same image, but small changes to the settings move it more than with the others. They have no schedule of their own: with Scheduler on **Sampler's Own** they use Simple on flow models (on MiniMax H3 Image, its trained schedule) and Karras on Stable Diffusion and other models. Stable Cascade and MiniMax H3 video can't use them, so they're shown but disabled there (a preset or image that asks for one runs the closest built-in sampler). They're saved with each step and in the settings an image carries; Draw Things doesn't know them and reads them as DPM++ 2M Karras. A Compute server needs an Atelier that has them.
 
+### Self-Refine
+
+**Self-Refine** (its own section, after CFG-Zero*; tick its header to turn it on) spends extra model passes on a few steps so the model can correct its own prediction there, which can tidy structure that doesn't hold together. At each chosen step the sampler takes its prediction of the finished image, adds fresh noise back to that step's noise level and asks the model again, a few times, before moving on. Parts of the image whose prediction stops changing are kept as they are, and a step stops early once nearly all of it has settled. This is the predict-and-perturb sampling of [Self-Refining Video Sampling](https://arxiv.org/abs/2601.18577) (arXiv 2601.18577), run on images.
+
+- **Start Step** and **End Step**: the steps to refine, counted from 0 (0 is the first step) and both included, as TeaCache's steps are. An End Step past the last step means the last step. The defaults, 2 to 4, refine the middle of a short run and leave the first and last steps alone. Refining step 0 of a run from scratch only re-rolls the starting noise.
+- **Sub-steps**: how many times each chosen step asks the model again. Each sub-step is one more model pass (with guidance, as a normal step), so a run costs about (steps + sub-steps × refined steps) passes instead of steps: 6 steps with 2–4 and 3 sub-steps is up to 15 passes, about 2.5 times as long. The line under Sub-steps counts them. "Up to", since a step stops early when everything settles.
+- **Uncertainty Threshold** (under More): how little a part of the image may change between sub-steps to count as settled and be kept. Higher keeps more and stops sooner; 0 refines everything at every sub-step. It measures the change as the paper does (the mean difference over the latent's channels), which is about three times larger than KJNodes' measure, so values from a KJNodes workflow don't carry over.
+- **Perturb** (under More): how much of the noise each sub-step replaces with fresh noise. 1 (the default, as in the paper) replaces all of it; lower keeps part of the current noise, for gentler changes. 0 refines nothing.
+
+Self-Refine changes the picture, not only its details: with the same seed the composition can move, since the refined steps take a different path. It works with Euler A, DDIM and DPM++ 2M (with their Trailing and AYS forms), DPM++ 2M SDE, Res Multistep, Heun and ER-SDE, on image models. With other samplers (Euler A Substep, LCM, TCD, UniPC, PLMS, the DPM++ SDE samplers), on Stable Cascade, or with TeaCache on (FLUX.1, HiDream; it would serve the sub-steps from its cache), the section is shown but disabled and the run makes the image without it. Video models and SeedVR2 don't show it. With Hires Fix only the first pass is refined. The settings are saved with each step when it's on, and in the settings an image carries; Use Settings on a step made without it turns it off. A Compute server needs an Atelier that has it.
+
+The sub-step loop follows Kijai's `sample_selfrefinevideo` in [ComfyUI-KJNodes](https://github.com/kijai/ComfyUI-KJNodes).
+
 ### Layouts
 
 A layout decides which settings are shown, their order, and which sections start expanded. It never changes values. Pick one from the menu at the top of the inspector:
 
 - **Simple**: size, steps, guidance and sampler.
-- **Standard**: adds the scheduler, LoRAs, shift, hires fix, refiner, upscaler, strength and other common settings.
+- **Standard**: adds the scheduler, LoRAs, shift, hires fix, refiner, upscaler, strength, Self-Refine and other common settings.
 - **Video**: for video models: size, steps, guidance, sampler, scheduler and length first, then LoRAs, shift, the second pass (LTX), the refiner (Wan 2.2's two experts), strength, TeaCache, Sol Attention (MiniMax H3) and tiled decoding. Settings a model doesn't use stay hidden.
 - **Everything**: every setting.
 

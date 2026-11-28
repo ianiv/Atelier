@@ -18,7 +18,9 @@ nonisolated enum RemoteProtocol {
   static let maxDeviceNameLength = 64
   /// What this copy can do beyond version 1, listed in its catalog so a client can tell an older
   /// server (which lists none) apart without refusing it outright.
-  static let features = [maskFeature, schedulerFeature, comfySamplersFeature, referenceVideoFeature]
+  static let features = [
+    maskFeature, schedulerFeature, comfySamplersFeature, referenceVideoFeature, selfRefineFeature,
+  ]
   /// Runs a job's inpainting mask (`RemoteJobRequest.mask`). A server without it would ignore the
   /// mask and regenerate the whole frame.
   static let maskFeature = "mask"
@@ -31,6 +33,9 @@ nonisolated enum RemoteProtocol {
   /// Runs H3 Ref2VA with a reference video (`RemoteJobRequest.referenceVideo`). A server without
   /// it would ignore the frames and make a video without its reference.
   static let referenceVideoFeature = "reference-video"
+  /// Runs a job's Self-Refine (the settings' `selfRefine…`). A server without it would run the job
+  /// without refining.
+  static let selfRefineFeature = "selfRefine"
 }
 
 nonisolated struct RemoteModelInfo: Codable, Hashable, Sendable {

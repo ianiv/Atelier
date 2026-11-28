@@ -326,6 +326,13 @@ nonisolated struct RemoteBackend: GenerationBackend {
     return Prepared(request: remote, blobs: blobs)
   }
 
+  /// Whether a job's Self-Refine would refine anything: on with a range that refines a step, and a
+  /// sampler that runs sub-steps (elsewhere the engine ignores it, so an older server makes the
+  /// same image).
+  static func refines(_ selfRefine: SelfRefine.Configuration?, sampler: SamplerType) -> Bool {
+    selfRefine != nil && sampler.supportsSelfRefine
+  }
+
   /// Uploads a job's inputs and submits it under the id `job`. Safe to repeat after a drop: the
   /// server keeps what it has, and takes a job once.
   func submit(
@@ -353,6 +360,13 @@ nonisolated struct RemoteBackend: GenerationBackend {
       let title = String(describing: request.configuration.sampler)
       throw RemoteError.server(
         "This server's Atelier is too old to use \(title). Update Atelier there, pick another sampler, or run on this device.")
+    }
+    // And one that predates Self-Refine would run without refining.
+    if Self.refines(request.configuration.selfRefineConfiguration, sampler: request.configuration.sampler),
+       try await !catalog().features.contains(RemoteProtocol.selfRefineFeature)
+    {
+      throw RemoteError.server(
+        "This server's Atelier is too old to use Self-Refine. Update Atelier there, turn Self-Refine off, or run on this device.")
     }
     // And one that predates reference videos would make a video without the clip.
     if request.referenceVideo != nil,
