@@ -15,10 +15,19 @@ struct InspectorLayout: Codable, Hashable, Identifiable {
   var id: String { name }
 
   /// Every section in display order; sections missing from `sectionOrder` keep registry order at
-  /// the end.
+  /// the end, except a section added since layouts could be saved (`SettingSection.addedLater`),
+  /// which goes right after the section it follows in the registry, so a saved order listing
+  /// every older section doesn't leave it below Output and Image Prior.
   var sections: [SettingSection] {
     let ordered = (sectionOrder ?? []).compactMap(SettingSection.init(rawValue:))
-    return ordered + SettingSection.allCases.filter { !ordered.contains($0) }
+    var sections = ordered + SettingSection.allCases.filter { !ordered.contains($0) }
+    for added in SettingSection.addedLater where !ordered.contains(added) {
+      guard let registry = SettingSection.allCases.firstIndex(of: added), registry > 0 else { continue }
+      sections.removeAll { $0 == added }
+      let previous = SettingSection.allCases[registry - 1]
+      sections.insert(added, at: sections.firstIndex(of: previous).map { $0 + 1 } ?? sections.count)
+    }
+    return sections
   }
 
   func isShown(_ id: String) -> Bool { shown.contains(id) }
@@ -43,7 +52,7 @@ struct InspectorLayout: Codable, Hashable, Identifiable {
       "hiresFixHeight", "hiresFixStrength", "refinerModel", "refinerStart", "upscaler",
       "numFrames", "fps", "strength", "teaCache", "teaCacheThreshold", "usesSolAttention",
       "cfgZeroStar",
-      "cfgZeroInitSteps",
+      "cfgZeroInitSteps", "selfRefine", "selfRefineStart", "selfRefineEnd", "selfRefineSubsteps",
     ],
     expanded: [SettingSection.essentials.id, SettingSection.loras.id, SettingSection.sampling.id,
                SettingSection.video.id])

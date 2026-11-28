@@ -488,7 +488,14 @@ enum Automation {
       }
       if let threshold = value("--self-refine-threshold").flatMap(Float.init) { settings.selfRefineThreshold = threshold }
       if let perturb = value("--self-refine-perturb").flatMap(Float.init) { settings.selfRefinePerturb = perturb }
-      if let refine = settings.selfRefineConfiguration {
+      // The engine's own gate (`ModelTraits.selfRefineIgnored`): say when it will leave it off.
+      let selfRefineIgnored = ModelTraits(
+        model.selectedModelInfo, sampler: settings.sampler,
+        teaCache: settings.teaCache && settings.teaCacheThreshold > 0
+      ).selfRefineIgnored
+      if let refine = settings.selfRefineConfiguration, let reason = selfRefineIgnored {
+        log("self-refine ignored by the engine (\(reason)): steps \(refine.start)-\(refine.end) not refined")
+      } else if let refine = settings.selfRefineConfiguration {
         log("self-refine steps \(refine.start)-\(refine.end), \(refine.substeps) sub-steps, threshold \(String(format: "%g", refine.threshold)), perturb \(String(format: "%g", refine.perturb))")
       } else {
         log(settings.selfRefine ? "self-refine off (refines nothing)" : "self-refine off")
@@ -750,6 +757,9 @@ enum Automation {
       model.use(item, newSeed: newSeed)
       navigation.section = .create
       if !newSeed {
+        // Reproducing the step needs its seed, whatever Random the user left on (a scripted
+        // run doesn't save this).
+        model.seedLocked = true
         while model.isBusy { try? await Task.sleep(for: .milliseconds(100)) }
         let mismatched = registryMismatches(model, dump: item.sidecar.configuration)
         log("loaded: model \(model.selectedModel ?? "?") seed \(model.seed) locked \(model.seedLocked) registry fields differing from sidecar: \(mismatched)")
@@ -1263,6 +1273,8 @@ enum Automation {
   /// `ModelVersion`): only its prefix's first word starts on, in front of the generation prompt and
   /// `screenRequest`, turning the second on adds it (one undo step), a JSON prompt gets none, and restoring a saved
   /// prompt takes them back off into the toggles. Snapshots trigger-words.png and trigger-words-off.png show the chips.
+  /// Self-Refine: shown and enabled with DDIM Trailing, disabled with UniPC Trailing, hidden for a
+  /// video model, with Sub-steps' hint (snapshots self-refine.png and self-refine-disabled.png).
   /// The second form, run after a relaunch, checks the custom layout was restored.
   private static func inspectorCheck(
     _ model: CreateModel, navigation: Navigation, layouts: LayoutStore, presets: PresetStore,
@@ -1372,6 +1384,39 @@ enum Automation {
         model.resetToModelDefaults(undoManager: nil)
       } else {
         check(false, "Strength has a hint")
+      }
+
+      // Self-Refine: a section for image models, its header and rows disabled under a sampler
+      // without sub-steps, and Sub-steps' hint counting the passes.
+      if let toggle = SettingsRegistry.byID["selfRefine"], let substeps = SettingsRegistry.byID["selfRefineSubsteps"],
+         let sampler = SettingsRegistry.byID["sampler"]
+      {
+        let traits = model.traits
+        if traits.isVideo {
+          check(!toggle.applies(traits), "Self-Refine is hidden for \(modelA), a video model")
+        } else {
+          let wasExpanded = layouts.isExpanded(.selfRefine)
+          layouts.setExpanded(.selfRefine, true)
+          model.set(toggle, to: .bool(true), undoManager: nil)
+          model.set(sampler, to: .string(String(describing: SamplerType.dDIMTrailing)), undoManager: nil)
+          let steps = model.settings?.steps ?? 0
+          let hint = substeps.hint?(model)
+          check(
+            toggle.applies(model.traits) && !toggle.hasNoEffect(model.traits) && layouts.current.isShown("selfRefine"),
+            "Self-Refine is shown and enabled for \(modelA) with DDIM Trailing")
+          check(
+            hint?.text.contains("model passes") == true || hint?.text == "No step in range",
+            "Sub-steps' hint at \(steps) steps: “\(hint?.text ?? "none")”")
+          await shot("self-refine.png")
+          model.set(sampler, to: .string(String(describing: SamplerType.uniPCTrailing)), undoManager: nil)
+          check(
+            toggle.hasNoEffect(model.traits) && substeps.hasNoEffect(model.traits),
+            "Self-Refine is disabled with UniPC Trailing (\(model.traits.selfRefineIgnored ?? "not ignored"))")
+          await shot("self-refine-disabled.png")
+          layouts.setExpanded(.selfRefine, wasExpanded)
+        }
+        model.resetToModelDefaults(undoManager: nil)
+        check(model.settings?.selfRefine == false, "Reset turns Self-Refine off")
       }
 
       // Hide Shift, then change it the way a search result row does.
