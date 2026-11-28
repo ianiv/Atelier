@@ -15,7 +15,13 @@ import SwiftUI
 ///           [--seed N] [--steps N] [--sampler NAME] [--scheduler NAME] [--shift X] [--num-frames N]
 ///           [--hires-fix true|false] [--audio FILE] [--refiner FILE|none] [--refiner-start X]
 ///           [--cancel-at-step N] [--download] [--lora FILE[@WEIGHT][,FILE…]]
-///           [--snapshot-dir DIR] [--quit]
+///           [--self-refine START-END[:SUBSTEPS]|off] [--self-refine-threshold X]
+///           [--self-refine-perturb P] [--snapshot-dir DIR] [--quit]
+///
+/// `--self-refine` takes KJNodes' plan syntax for one range, 0-based inclusive steps ("2-4:3"
+/// refines steps 2, 3 and 4 with 3 sub-steps each), or `off`; the threshold and perturb flags set
+/// the other two Self-Refine settings. The run logs the effective settings, one line per sub-step
+/// from the engine (`SelfRefine.logger`), and the job's timings, one duration per step.
 ///
 /// `--sampler` takes the engine's sampler name (`SamplerType` case, e.g. dDIMTrailing,
 /// eulerATrailing, LCM, dPMPP2MKarras, uniPCTrailing), its inspector title, or for the ComfyUI samplers
@@ -70,6 +76,38 @@ enum Automation {
     ("uniPCTrailing", .uniPCTrailing), ("uniPCAYS", .uniPCAYS), ("tCDTrailing", .tCDTrailing),
     ("DPMPP2MSDE", .DPMPP2MSDE), ("resMultistep", .resMultistep), ("heun", .heun), ("ERSDE", .ERSDE),
   ]
+
+  /// `--self-refine`'s value: KJNodes' plan syntax for one range, "START-END[:SUBSTEPS]" (0-based,
+  /// inclusive), a single step "N[:SUBSTEPS]", or "off". Nil when malformed.
+  nonisolated enum SelfRefineArgument: Equatable {
+    case off
+    case on(start: Int, end: Int, substeps: Int?)
+  }
+
+  nonisolated static func parseSelfRefine(_ text: String) -> SelfRefineArgument? {
+    let text = text.trimmingCharacters(in: .whitespaces).lowercased()
+    if text == "off" { return .off }
+    let parts = text.split(separator: ":", omittingEmptySubsequences: false)
+    guard parts.count <= 2 else { return nil }
+    var substeps: Int?
+    if parts.count == 2 {
+      guard let value = Int(parts[1]), value >= 1 else { return nil }
+      substeps = value
+    }
+    let range = parts[0].split(separator: "-", omittingEmptySubsequences: false)
+    guard range.count <= 2, let start = Int(range[0]), start >= 0 else { return nil }
+    let end = range.count == 2 ? Int(range[1]) : start
+    guard let end, end >= start else { return nil }
+    return .on(start: start, end: end, substeps: substeps)
+  }
+
+  /// The engine calls it from its own queue, so it is made outside the main actor.
+  nonisolated static func selfRefineLogger(started: Date) -> (String) -> Void {
+    { line in
+      print(String(format: "[%7.2fs] ", Date().timeIntervalSince(started)) + line)
+      fflush(stdout)
+    }
+  }
 
   /// Lowercased case names and inspector titles to samplers, for `--sampler`.
   static var samplerNames: [String: SamplerType] {
@@ -433,6 +471,29 @@ enum Automation {
       if let blur = value("--mask-blur").flatMap(Float.init) { settings.maskBlur = blur }
       if let outset = value("--mask-blur-outset").flatMap(Int.init) { settings.maskBlurOutset = outset }
       if let preserve = value("--preserve-original") { settings.preserveOriginalAfterInpaint = preserve == "true" }
+      if let text = value("--self-refine") {
+        switch Self.parseSelfRefine(text) {
+        case nil:
+          log("FAIL: --self-refine \(text): expected START-END[:SUBSTEPS] or off")
+          if args.contains("--quit") { AppLifecycle.quit() }
+          return
+        case .off:
+          settings.selfRefine = false
+        case .on(let start, let end, let substeps):
+          settings.selfRefine = true
+          settings.selfRefineStart = start
+          settings.selfRefineEnd = end
+          if let substeps { settings.selfRefineSubsteps = substeps }
+        }
+      }
+      if let threshold = value("--self-refine-threshold").flatMap(Float.init) { settings.selfRefineThreshold = threshold }
+      if let perturb = value("--self-refine-perturb").flatMap(Float.init) { settings.selfRefinePerturb = perturb }
+      log(
+        settings.selfRefine
+          ? "self-refine steps \(settings.selfRefineStart)-\(settings.selfRefineEnd), \(settings.selfRefineSubsteps) sub-steps, threshold \(settings.selfRefineThreshold), perturb \(settings.selfRefinePerturb)"
+          : "self-refine off"
+      )
+      SelfRefine.logger = Self.selfRefineLogger(started: started)
       // --lora FILE[@WEIGHT][,FILE…]: LoRAs from the models folder, weight 1 unless given.
       if let list = value("--lora") {
         settings.loras = list.split(separator: ",").map { entry in
@@ -543,6 +604,10 @@ enum Automation {
       }
       if let cancelRequestedAt {
         log(String(format: "stopped %.2fs after cancel", Date().timeIntervalSince(cancelRequestedAt)))
+      }
+      SelfRefine.logger = nil
+      if let timings = model.queue.recent.first?.timings {
+        for line in timings.lines { log("timings: \(line)") }
       }
       if let error = model.errorMessage { log("error: \(error)") }
       if let step = model.lastSavedStep {
