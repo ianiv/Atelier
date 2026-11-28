@@ -488,12 +488,13 @@ enum Automation {
       }
       if let threshold = value("--self-refine-threshold").flatMap(Float.init) { settings.selfRefineThreshold = threshold }
       if let perturb = value("--self-refine-perturb").flatMap(Float.init) { settings.selfRefinePerturb = perturb }
-      log(
-        settings.selfRefine
-          ? "self-refine steps \(settings.selfRefineStart)-\(settings.selfRefineEnd), \(settings.selfRefineSubsteps) sub-steps, threshold \(settings.selfRefineThreshold), perturb \(settings.selfRefinePerturb)"
-          : "self-refine off"
-      )
+      if let refine = settings.selfRefineConfiguration {
+        log("self-refine steps \(refine.start)-\(refine.end), \(refine.substeps) sub-steps, threshold \(String(format: "%g", refine.threshold)), perturb \(String(format: "%g", refine.perturb))")
+      } else {
+        log(settings.selfRefine ? "self-refine off (refines nothing)" : "self-refine off")
+      }
       SelfRefine.logger = Self.selfRefineLogger(started: started)
+      defer { SelfRefine.logger = nil }
       // --lora FILE[@WEIGHT][,FILE…]: LoRAs from the models folder, weight 1 unless given.
       if let list = value("--lora") {
         settings.loras = list.split(separator: ",").map { entry in
@@ -605,7 +606,6 @@ enum Automation {
       if let cancelRequestedAt {
         log(String(format: "stopped %.2fs after cancel", Date().timeIntervalSince(cancelRequestedAt)))
       }
-      SelfRefine.logger = nil
       if let timings = model.queue.recent.first?.timings {
         for line in timings.lines { log("timings: \(line)") }
       }
