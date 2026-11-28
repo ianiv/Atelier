@@ -3,6 +3,7 @@
 @preconcurrency import Diffusion
 import Foundation
 @preconcurrency import LocalImageGenerator
+@preconcurrency import NNC
 import Testing
 
 /// The engine's Self-Refine core (`SelfRefine`, SwiftDiffusion Samplers/SelfRefine.swift): the
@@ -62,6 +63,9 @@ struct SelfRefineTests {
     var outcome: SelfRefine.Outcome<Latent>
     var evaluations: Int
     var noises: Int
+    /// Each sub-step's perturbed input, in order.
+    var inputs: [Latent]
+    var log: [String]
   }
 
   private static func runVE(
@@ -73,6 +77,8 @@ struct SelfRefineTests {
     let eps0 = combination([(1 / sigma, x), (-1 / sigma, d0)])
     var evaluations = 0
     var noises = 0
+    var inputs: [Latent] = []
+    var lines: [String] = []
     let outcome = SelfRefine.run(
       x: x, output: eps0, denoised: d0, configuration: configuration, scale: scale,
       noise: {
@@ -81,11 +87,12 @@ struct SelfRefineTests {
       },
       evaluate: { xIn in
         evaluations += 1
+        inputs.append(xIn)
         let d = denoise?(xIn, evaluations) ?? toyDenoise(xIn, sigma: sigma)
         return (combination([(1 / sigma, xIn), (-1 / sigma, d)]), d)
       },
-      isCancelled: { cancelAfter.map { evaluations >= $0 } ?? false }, log: nil)
-    return Counted(outcome: outcome, evaluations: evaluations, noises: noises)
+      isCancelled: { cancelAfter.map { evaluations >= $0 } ?? false }, log: { lines.append($0) })
+    return Counted(outcome: outcome, evaluations: evaluations, noises: noises, inputs: inputs, log: lines)
   }
 
   private static func combination(_ terms: [(Double, Latent)]) -> Latent {
@@ -232,16 +239,59 @@ struct SelfRefineTests {
     #expect(Self.close(output.values[1], (Self.x0.values[1] - d0.values[1]) / sigma))
   }
 
-  /// D stays consistent with (x, output) after blending: D is linear in both at a fixed σ.
+  /// D stays consistent with (x, output) after blending: D is linear in both at a fixed σ. At this
+  /// threshold the toy's masks are mixed (position 1 settles at sub-step 2, position 2 at 3), so a
+  /// frozen position's x is not the last sub-step's input there.
   @Test func blendedStateStaysConsistent() {
     let sigma = 2.0
-    let counted = Self.runVE(sigma: sigma, configuration: Self.configuration(substeps: 4, threshold: 0.2))
-    guard let (x, output) = Self.refined(counted) else {
+    let counted = Self.runVE(sigma: sigma, configuration: Self.configuration(substeps: 4, threshold: 0.05))
+    guard let (x, output) = Self.refined(counted), let lastInput = counted.inputs.last else {
       Issue.record("not refined")
       return
     }
+    let mixed = counted.log.filter { !$0.contains("certain 0.0%") && !$0.contains("certain 100.0%") }
+    #expect(!mixed.isEmpty, "no mixed mask: \(counted.log)")
+    #expect(x.values[2] != lastInput.values[2] && x.values[3] != lastInput.values[3])
     let denoised = Self.combination([(1, x), (-sigma, output)])
     #expect(Self.close(denoised, Self.toyDenoise(x, sigma: sigma)))
+  }
+
+  /// The engine's tensor conformance on a CPU graph, no model: a (2, 2, 3, 4) NHWC latent, so 12
+  /// positions of 4 channels.
+  @Test func tensorLatentConformance() {
+    let graph = DynamicGraph()
+    let count = 48
+    let a = (0..<count).map { Float($0) * 0.5 - 3 }
+    let b = (0..<count).map { Float(sin(Double($0))) }
+    let c = (0..<count).map { Float(cos(Double($0))) }
+    func values(_ tensor: DynamicGraph.Tensor<Float>) -> [Float] {
+      let raw = tensor.rawValue.toCPU().reshaped(.C(count))
+      return (0..<count).map { raw[$0] }
+    }
+    func near(_ x: [Float], _ y: [Float]) -> Bool {
+      x.count == y.count && zip(x, y).allSatisfy { abs($0 - $1) <= 1e-5 * max(1, abs($1)) }
+    }
+    graph.withNoGrad {
+      func variable(_ v: [Float]) -> DynamicGraph.Tensor<Float> {
+        graph.variable(Tensor<Float>(v, .CPU, .NHWC(2, 2, 3, 4)))
+      }
+      let ta = variable(a), tb = variable(b), tc = variable(c)
+      typealias T = DynamicGraph.Tensor<Float>
+      #expect(near(values(T.combination([(2, ta)])), a.map { 2 * $0 }))
+      #expect(near(values(T.combination([(2, ta), (-0.5, tb)])), (0..<count).map { 2 * a[$0] - 0.5 * b[$0] }))
+      #expect(near(
+        values(T.combination([(2, ta), (-0.5, tb), (0.25, tc)])),
+        (0..<count).map { 2 * a[$0] - 0.5 * b[$0] + 0.25 * c[$0] }))
+
+      let difference = ta.meanAbsoluteDifference(to: tb)
+      let expected = (0..<12).map { p in (0..<4).reduce(Float(0)) { $0 + abs(a[p * 4 + $1] - b[p * 4 + $1]) } / 4 }
+      #expect(difference.count == 12)
+      #expect(near(difference, expected))
+
+      let mask = (0..<12).map { $0 % 3 == 0 }
+      let blended = values(ta.blended(withPrevious: tb, keepingPreviousWhere: mask))
+      #expect(blended == (0..<count).map { mask[$0 / 4] ? b[$0] : a[$0] })
+    }
   }
 
   /// The ComfyUI form: the prediction is both output and denoised.
