@@ -49,6 +49,13 @@ extension Automation {
       third.guidanceScale = base.guidanceScale + 1
       third.loras = [LoRA(file: "example_lora_f16.ckpt", weight: 0.75, mode: .all)]
       third.tiledDecoding = true
+      // Self-Refine on, with every number off its default (`Profile.selfRefine`).
+      third.selfRefine = true
+      third.selfRefineStart = 1
+      third.selfRefineEnd = 3
+      third.selfRefineSubsteps = 2
+      third.selfRefineThreshold = 0.05
+      third.selfRefinePerturb = 0.8
       variants.append(third)
 
       guard let original = gradient(width: 320, height: 192),
@@ -79,6 +86,12 @@ extension Automation {
         guard let item = items.first(where: { $0.id.logicalTime == Int64(index) }) else { continue }
         var expected = JSONValue.fields(of: settings)
         expected["seed"] = .number(Double(1000 + index))
+        // A step keeps Self-Refine's numbers only when it was on (`ProjectMapping.dump(of:)`).
+        if !settings.selfRefine {
+          for key in ["selfRefineStart", "selfRefineEnd", "selfRefineSubsteps", "selfRefineThreshold", "selfRefinePerturb"] {
+            expected[key] = nil
+          }
+        }
         let read = item.sidecar.configuration
         let differing = Set(expected.keys).union(read.keys).filter { expected[$0] != read[$0] }
           .sorted()

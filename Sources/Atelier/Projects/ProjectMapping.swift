@@ -130,6 +130,9 @@ nonisolated enum ProjectMapping {
     /// A video kept as a file in the project's media folder (`Media.Record`): this step is its
     /// first frame and stands for it.
     var media: Media.Record?
+    /// The step's Self-Refine settings (`self_refine`), only when it was on. Draw Things has no
+    /// such setting; a step without it ran without.
+    var selfRefine: SelfRefineRecord?
 
     /// The band entry keys come from: above the audio tensors' (`Project.append`), so a key is
     /// never a tensor's id.
@@ -163,9 +166,11 @@ nonisolated enum ProjectMapping {
       duration: Double, inputTensorId: Int64?, parentTensorId: Int64?, inputAudioId: Int64? = nil,
       timings: [Timing] = [], refine: RefineRecord? = nil, colorMatch: ColorMatch.Record? = nil,
       edit: Edit.Record? = nil, depthMap: DepthMap.Record? = nil, entryKey: Int64? = nil, entryMask: CanvasMask? = nil,
-      inputEntry: Bool? = nil, sketch: Bool? = nil, scheduler: String? = nil, media: Media.Record? = nil
+      inputEntry: Bool? = nil, sketch: Bool? = nil, scheduler: String? = nil, media: Media.Record? = nil,
+      selfRefine: SelfRefineRecord? = nil
     ) {
       self.media = media
+      self.selfRefine = selfRefine
       self.timings = timings
       self.duration = duration
       self.inputTensorId = inputTensorId
@@ -185,6 +190,7 @@ nonisolated enum ProjectMapping {
     private enum CodingKeys: String, CodingKey {
       case timings, duration, inputTensorId, parentTensorId, inputAudioId, refineRect, refineScale, refineOffset
       case refineMask, colorMatch, edit, depthMap, entryKey, entryMask, inputEntry, sketch, scheduler, media
+      case selfRefine
     }
 
     /// Lenient past `duration`: a key that doesn't read (written by a later version, say) is left
@@ -212,6 +218,7 @@ nonisolated enum ProjectMapping {
       scheduler = lenient(String.self, .scheduler)
       // Read from a project file: a record that doesn't describe a real video is none.
       media = lenient(Media.Record.self, .media).flatMap { $0.isValid ? $0 : nil }
+      selfRefine = lenient(SelfRefineRecord.self, .selfRefine).flatMap(\.validated)
     }
 
     init?(_ bytes: [UInt8]) {
@@ -220,6 +227,28 @@ nonisolated enum ProjectMapping {
       decoder.keyDecodingStrategy = .convertFromSnakeCase
       guard let profile = try? decoder.decode(Profile.self, from: Data(bytes)) else { return nil }
       self = profile
+    }
+  }
+
+  /// Self-Refine's settings as a step keeps them (`Profile.selfRefine`), under the settings dump's
+  /// names without the prefix. The five keys go back into the dump together, so Use Settings
+  /// brings back exactly what ran.
+  struct SelfRefineRecord: Codable, Equatable {
+    var start: Int
+    var end: Int
+    var substeps: Int
+    var threshold: Float
+    var perturb: Float
+
+    /// Read from a project file: steps clamped to Steps' range and sub-steps to what the engine
+    /// runs (`SelfRefine.Configuration.maxSubsteps`), and a threshold or perturb that isn't a finite
+    /// number at least 0 makes the record none (perturb above 1 is 1, as the engine takes it).
+    var validated: SelfRefineRecord? {
+      guard threshold.isFinite, threshold >= 0, perturb.isFinite, perturb >= 0 else { return nil }
+      return SelfRefineRecord(
+        start: min(max(start, 0), 150), end: min(max(end, 0), 150),
+        substeps: min(max(substeps, 1), 32), threshold: threshold,
+        perturb: min(perturb, 1))
     }
   }
 
@@ -299,7 +328,13 @@ nonisolated enum ProjectMapping {
         timings: step.timings?.profileTimings ?? [], refine: step.refine,
         colorMatch: step.colorMatch, edit: step.edit, depthMap: step.depthMap, entryKey: step.entryKey, entryMask: step.entryMask,
         inputEntry: step.isEntry ? true : nil, sketch: step.isEntry && step.isSketch ? true : nil,
-        scheduler: d.string("scheduler").flatMap { $0 == defaultScheduler ? nil : $0 }, media: step.media
+        scheduler: d.string("scheduler").flatMap { $0 == defaultScheduler ? nil : $0 }, media: step.media,
+        selfRefine: d.bool("selfRefine", false)
+          ? SelfRefineRecord(
+            start: d.int("selfRefineStart", 2), end: d.int("selfRefineEnd", 4),
+            substeps: d.int("selfRefineSubsteps", 3), threshold: d.float("selfRefineThreshold", 0.03),
+            perturb: d.float("selfRefinePerturb", 1)
+          ).validated : nil
       ).bytes,
       teaCacheStart: i32("teaCacheStart", 5), teaCacheEnd: i32("teaCacheEnd", -1),
       teaCacheThreshold: d.float("teaCacheThreshold", 0.06), teaCache: d.bool("teaCache", false),
@@ -376,7 +411,8 @@ nonisolated enum ProjectMapping {
     func s(_ value: String?) -> JSONValue { value.map(JSONValue.string) ?? .null }
     func e(_ value: Any?) -> JSONValue { value.map { JSONValue($0) } ?? .null }
     let causal = node.causalInferenceEnabled
-    return [
+    let profile = Profile(node.profileData)
+    var dump: [String: JSONValue] = [
       "model": s(node.model),
       "width": n(Int(node.startWidth) * 64),
       "height": n(Int(node.startHeight) * 64),
@@ -471,8 +507,18 @@ nonisolated enum ProjectMapping {
       "usesSolAttention": .bool(node.usesSolAttention),
       "solAttentionStart": n(node.solAttentionStart),
       "solAttentionTau": f(node.solAttentionTau),
-      "scheduler": .string(Profile(node.profileData)?.scheduler ?? defaultScheduler),
+      "scheduler": .string(profile?.scheduler ?? defaultScheduler),
+      "selfRefine": .bool(profile?.selfRefine != nil),
     ]
+    // Off leaves the five numbers out, so Use Settings turns it off and keeps the ones tuned.
+    if let refine = profile?.selfRefine {
+      dump["selfRefineStart"] = n(refine.start)
+      dump["selfRefineEnd"] = n(refine.end)
+      dump["selfRefineSubsteps"] = n(refine.substeps)
+      dump["selfRefineThreshold"] = f(refine.threshold)
+      dump["selfRefinePerturb"] = f(refine.perturb)
+    }
+    return dump
   }
 
   /// `Denoiser.Scheduler.samplerDefault` as the settings dump names it.

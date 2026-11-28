@@ -718,6 +718,14 @@ nonisolated enum ImageMetadata {
       json["scheduler"] = title
       description += ", Scheduler: \(title)"
     }
+    // Nor Self-Refine: only when it was on, as the project keeps it (`Profile.selfRefine`).
+    if let refine = selfRefine(in: dump) {
+      json["self_refine"] = [
+        "start": refine.start, "end": refine.end, "substeps": refine.substeps,
+        "threshold": refine.threshold, "perturb": refine.perturb,
+      ]
+      description += ", " + refine.text
+    }
     if let data = DrawThingsJSON.encode(values, model: sidecar.model, seed: sidecar.seed),
        let v2 = try? JSONSerialization.jsonObject(with: data)
     {
@@ -734,6 +742,24 @@ nonisolated enum ImageMetadata {
       ]
     }
     return properties
+  }
+
+  /// A dump's Self-Refine settings when it's on, with the line an image's description gives them.
+  static func selfRefine(in dump: [String: JSONValue])
+    -> (start: Int, end: Int, substeps: Int, threshold: Double, perturb: Double, text: String)?
+  {
+    guard dump["selfRefine"] == .bool(true),
+          let start = dump["selfRefineStart"]?.doubleValue, let end = dump["selfRefineEnd"]?.doubleValue,
+          let substeps = dump["selfRefineSubsteps"]?.doubleValue,
+          let threshold = dump["selfRefineThreshold"]?.doubleValue,
+          let perturb = dump["selfRefinePerturb"]?.doubleValue,
+          [start, end, substeps, threshold, perturb].allSatisfy({ $0.isFinite && abs($0) < 1e6 })
+    else { return nil }
+    let (first, last, count) = (Int(start), Int(end), Int(substeps))
+    let steps = first == last ? "step \(first)" : "steps \(first)–\(last)"
+    let text =
+      "Self-Refine: \(steps), \(count) sub-step\(count == 1 ? "" : "s"), threshold \(String(format: "%g", threshold)), perturb \(String(format: "%g", perturb))"
+    return (first, last, count, threshold, perturb, text)
   }
 
   /// Draw Things' names for the seed modes, as in its image descriptions.
