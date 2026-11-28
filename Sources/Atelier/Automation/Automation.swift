@@ -20,7 +20,7 @@ import SwiftUI
 ///
 /// `--self-refine` takes KJNodes' plan syntax for one range, 0-based inclusive steps ("2-4:3"
 /// refines steps 2, 3 and 4 with 3 sub-steps each), or `off`; the threshold and perturb flags set
-/// the other two Self-Refine settings. The run logs the effective settings, one line per sub-step
+/// the other two Self-Refine settings (unset, the model's defaults: threshold 0.3, perturb 1). The run logs the effective settings, one line per sub-step
 /// from the engine (`SelfRefine.logger`), and the job's timings, one duration per step.
 ///
 /// `--sampler` takes the engine's sampler name (`SamplerType` case, e.g. dDIMTrailing,

@@ -821,7 +821,7 @@ enum SettingsRegistry {
         "selfRefineThreshold", \.selfRefineThreshold, "Uncertainty Threshold", .selfRefine,
         "Positions whose prediction changes less than this between sub-steps are kept as they "
           + "are. 0 refines everything at every sub-step.",
-        range: 0...0.25, step: 0.005, digits: 3, minimum: 0, keywords: ["uncertainty"],
+        range: 0...1, step: 0.01, digits: 2, minimum: 0, keywords: ["uncertainty"],
         applies: selfRefineApplies
       ).withoutEffect { !$0.takesSelfRefine },
       float(

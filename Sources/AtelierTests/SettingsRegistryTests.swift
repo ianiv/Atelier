@@ -31,6 +31,12 @@ struct SettingsRegistryTests {
         "selfRefine", "selfRefineStart", "selfRefineEnd", "selfRefineSubsteps", "selfRefineThreshold",
         "selfRefinePerturb",
       ])
+    // The threshold slider spans 0-1 in 0.01s: H3 Image's per-position uncertainty runs to about 1.3.
+    if case .slider(let range, let step, _)? = SettingsRegistry.byID["selfRefineThreshold"]?.control {
+      #expect(range == 0...1 && step == 0.01)
+    } else {
+      Issue.record("Uncertainty Threshold isn't a slider")
+    }
     let all = SettingSection.allCases
     #expect(all.firstIndex(of: .selfRefine) == all.firstIndex(of: .cfgZero).map { $0 + 1 })
   }
