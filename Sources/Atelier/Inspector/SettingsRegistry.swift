@@ -41,7 +41,12 @@ nonisolated struct ModelTraits: Equatable {
   var teaCache = false
 
   init(_ model: MediaGenerationResolvedModel?, sampler: SamplerType? = nil, teaCache: Bool = false) {
-    version = model?.version ?? ""
+    self.init(version: model?.version ?? "", sampler: sampler, teaCache: teaCache)
+  }
+
+  /// `version` is MGK's name for it, `ModelZoo.humanReadableNameForVersion`'s.
+  init(version: String, sampler: SamplerType? = nil, teaCache: Bool = false) {
+    self.version = version
     self.sampler = sampler
     self.teaCache = teaCache
   }

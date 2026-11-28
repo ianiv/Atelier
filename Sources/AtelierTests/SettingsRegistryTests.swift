@@ -48,7 +48,11 @@ struct SettingsRegistryTests {
   @Test func selfRefineHidesForVideoAndDisablesWhereIgnored() throws {
     let section = SettingsRegistry.descriptors(in: .selfRefine)
     let toggle = try #require(SettingsRegistry.byID["selfRefine"])
-    for video in ["MiniMax H3", "Wan 2.2 High Noise Expert", "LTX-2", "LongCat Video", "SeedVR2"] {
+    // MGK's version names (`ModelZoo.humanReadableNameForVersion`).
+    for video in [
+      "MiniMax H3", "Wan v2.x 14B", "Wan v2.1 1.3B", "Wan v2.2 5B", "LTX-2", "LTX-2.3", "LongCat-Video Avatar 1.5",
+      "SeedVR2", "Stable Video Diffusion", "Hunyuan Video",
+    ] {
       #expect(section.allSatisfy { !$0.applies(traits(video)) }, "\(video)")
     }
     // Cosmos 2.5 (Anima) reads as video to `isVideo`, but the engine runs it as an image model.
@@ -56,7 +60,7 @@ struct SettingsRegistryTests {
       #expect(section.allSatisfy { $0.applies(traits(image)) }, "\(image)")
     }
     #expect(!toggle.hasNoEffect(traits("Cosmos 2.5 2B")))
-    #expect(traits("SeedVR2 3B").selfRefineIgnored == "SeedVR2")
+    #expect(traits("SeedVR2").selfRefineIgnored == "SeedVR2")
     for sampler in [DataModels.SamplerType.dDIMTrailing, .heun, .eulerATrailing, .dPMPP2MKarras, .resMultistep] {
       #expect(!toggle.hasNoEffect(traits("MiniMax H3 Image", sampler)), "\(sampler)")
     }

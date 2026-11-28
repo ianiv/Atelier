@@ -35,7 +35,7 @@ nonisolated enum RemoteProtocol {
   static let referenceVideoFeature = "reference-video"
   /// Runs a job's Self-Refine (the settings' `selfRefine…`). A server without it would run the job
   /// without refining.
-  static let selfRefineFeature = "selfRefine"
+  static let selfRefineFeature = "self-refine"
 }
 
 nonisolated struct RemoteModelInfo: Codable, Hashable, Sendable {
