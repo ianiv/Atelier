@@ -510,7 +510,8 @@ nonisolated enum ProjectMapping {
       "scheduler": .string(profile?.scheduler ?? defaultScheduler),
       "selfRefine": .bool(profile?.selfRefine != nil),
     ]
-    // Off leaves the five numbers out, so Use Settings turns it off and keeps the ones tuned.
+    // Off leaves the five numbers out: Use Settings turns it off, and the numbers come from the
+    // model's recommended settings, as every key a step doesn't keep does (`CreateModel.use`).
     if let refine = profile?.selfRefine {
       dump["selfRefineStart"] = n(refine.start)
       dump["selfRefineEnd"] = n(refine.end)

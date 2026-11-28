@@ -47,13 +47,16 @@ struct SettingsRegistryTests {
   /// off: samplers without sub-steps, Stable Cascade, TeaCache on a model that has it.
   @Test func selfRefineHidesForVideoAndDisablesWhereIgnored() throws {
     let section = SettingsRegistry.descriptors(in: .selfRefine)
+    let toggle = try #require(SettingsRegistry.byID["selfRefine"])
     for video in ["MiniMax H3", "Wan 2.2 High Noise Expert", "LTX-2", "LongCat Video", "SeedVR2"] {
       #expect(section.allSatisfy { !$0.applies(traits(video)) }, "\(video)")
     }
-    for image in ["MiniMax H3 Image", "Z Image", "FLUX.1", "Stable Cascade (Würstchen v3.0)", ""] {
+    // Cosmos 2.5 (Anima) reads as video to `isVideo`, but the engine runs it as an image model.
+    for image in ["MiniMax H3 Image", "Z Image", "FLUX.1", "Stable Cascade (Würstchen v3.0)", "Cosmos 2.5 2B", "Cosmos 2.5 2.9B", ""] {
       #expect(section.allSatisfy { $0.applies(traits(image)) }, "\(image)")
     }
-    let toggle = try #require(SettingsRegistry.byID["selfRefine"])
+    #expect(!toggle.hasNoEffect(traits("Cosmos 2.5 2B")))
+    #expect(traits("SeedVR2 3B").selfRefineIgnored == "SeedVR2")
     for sampler in [DataModels.SamplerType.dDIMTrailing, .heun, .eulerATrailing, .dPMPP2MKarras, .resMultistep] {
       #expect(!toggle.hasNoEffect(traits("MiniMax H3 Image", sampler)), "\(sampler)")
     }
@@ -67,6 +70,11 @@ struct SettingsRegistryTests {
     // TeaCache does nothing on a model without its coefficients, so it doesn't turn Self-Refine off.
     #expect(!toggle.hasNoEffect(traits("MiniMax H3 Image", teaCache: true)))
     #expect(traits("MiniMax H3 Image", .uniPCTrailing).selfRefineIgnored == "UniPC Trailing")
+    // A disabled row's help names the cause rather than the model.
+    #expect(toggle.noEffectNote(traits("MiniMax H3 Image", .uniPCTrailing), modelName: "H3") == "Not run with UniPC Trailing.")
+    #expect(toggle.noEffectNote(traits("FLUX.1", teaCache: true), modelName: "F") == "Not run with TeaCache.")
+    let shiftToggle = try #require(SettingsRegistry.byID["resolutionDependentShift"])
+    #expect(shiftToggle.noEffectNote(traits("MiniMax H3 Image"), modelName: "H3") == "Has no effect on H3.")
     #expect(traits("MiniMax H3").selfRefineIgnored == "video models")
   }
 

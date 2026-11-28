@@ -72,7 +72,10 @@ nonisolated struct ModelTraits: Equatable {
   /// Models the engine always runs without classifier-free guidance (`isCfgEnabled` returns false
   /// for them), so Guidance would do nothing.
   var isWithoutCFG: Bool { version == "Fibo 2.0" || isMiniMaxH3Image }
-  /// Mirrors `ModelZoo.teaCacheCoefficientsForModel`'s built-in table.
+  /// Mirrors `ModelZoo.teaCacheCoefficientsForModel`'s built-in table. A custom model's own
+  /// coefficients (its specification's `teaCacheCoefficients`, which that function reads first) aren't
+  /// seen here, so such a model shows no TeaCache and Self-Refine stays enabled with it on, though
+  /// the engine would leave Self-Refine off.
   var hasTeaCache: Bool {
     ["FLUX.1", "Hunyuan Video", "HiDream I1", "MiniMax H3"].contains(version) || isWan
   }
@@ -93,13 +96,21 @@ nonisolated struct ModelTraits: Equatable {
   /// Whether the engine runs Self-Refine's sub-steps (`LocalImageGenerator.sampler(from:)`).
   var takesSelfRefine: Bool { selfRefineIgnored == nil }
 
+  /// Whether the engine runs the model as video (`ImageGeneratorUtils.isVideoModel`): `isVideo`
+  /// without Cosmos 2.5 (Anima and other image models on it) and SeedVR2, which it runs as image
+  /// models.
+  var isEngineVideo: Bool { isVideo && !version.hasPrefix("Cosmos") && !isSeedVR }
+  /// SeedVR2, the upscaler: an image model to the engine, but Self-Refine skips it.
+  var isSeedVR: Bool { version.hasPrefix("SeedVR") }
+
   /// Why the engine would leave Self-Refine off, mirroring `LocalImageGenerator.sampler(from:)`'s
-  /// gate: video models, Stable Cascade's cosine schedule (no ComfyUI samplers), a sampler without
-  /// `SamplerType.supportsSelfRefine`, and TeaCache, whose skip test would serve every sub-step at
-  /// one sigma from its cache. Nil when it runs. The inspector hides it for video and disables it
-  /// for the rest.
+  /// gate: video models (`isEngineVideo`) and SeedVR2, Stable Cascade's cosine schedule (no ComfyUI
+  /// samplers), a sampler without `SamplerType.supportsSelfRefine`, and TeaCache, whose skip test
+  /// would serve every sub-step at one sigma from its cache. Nil when it runs, otherwise what it
+  /// isn't run with. The inspector hides it for video and SeedVR2 and disables it for the rest.
   var selfRefineIgnored: String? {
-    if isVideo { return "video models" }
+    if isEngineVideo { return "video models" }
+    if isSeedVR { return "SeedVR2" }
     if version.hasPrefix("Stable Cascade") { return "Stable Cascade" }
     if let sampler, !sampler.supportsSelfRefine {
       return SettingsRegistry.samplerTitles[sampler] ?? String(describing: sampler)
@@ -232,6 +243,13 @@ struct SettingDescriptor: Identifiable {
     return descriptor
   }
 
+  /// What a disabled row or header (`hasNoEffect`) adds to its help: for Self-Refine, what it
+  /// isn't run with (the sampler, TeaCache, Stable Cascade); otherwise the model it does nothing on.
+  func noEffectNote(_ traits: ModelTraits, modelName: String?) -> String {
+    if section == .selfRefine, let reason = traits.selfRefineIgnored { return "Not run with \(reason)." }
+    return "Has no effect on \(modelName ?? "this model")."
+  }
+
   func hinted(_ hint: @escaping @MainActor (CreateModel) -> SettingHint?) -> SettingDescriptor {
     var descriptor = self
     descriptor.hint = hint
@@ -328,8 +346,8 @@ enum SettingsRegistry {
     return value >= minimum ? value : minimum
   }
 
-  /// Self-Refine is an image feature: video models don't show it.
-  private static let selfRefineApplies: (ModelTraits) -> Bool = { !$0.isVideo }
+  /// Self-Refine is an image feature: models the engine runs as video, and SeedVR2, don't show it.
+  private static let selfRefineApplies: (ModelTraits) -> Bool = { !$0.isEngineVideo && !$0.isSeedVR }
 
   private static let selfRefineSupport =
     "Works with Euler A, DDIM and DPM++ 2M (with their Trailing and AYS forms), DPM++ 2M SDE, Res "

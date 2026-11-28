@@ -115,7 +115,8 @@ struct ProjectMappingTests {
 
   /// Self-Refine lives in the profile (`self_refine`) only when it was on; the dump gives all six
   /// keys back then, and only `selfRefine: false` otherwise, so Use Settings on an off step turns
-  /// it off and leaves the numbers the user tuned.
+  /// it off (its numbers then come from the model's recommended settings, as for any key a step
+  /// doesn't keep).
   @MainActor @Test func selfRefineRoundTripsThroughTheProfile() throws {
     let on: [String: JSONValue] = [
       "selfRefine": .bool(true), "selfRefineStart": .number(1), "selfRefineEnd": .number(5),

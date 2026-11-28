@@ -233,7 +233,7 @@ struct InspectorSection: View {
           .checkboxToggleStyle()
           .labelsHidden()
           .disabled(noEffect)
-          .help(noEffect ? toggle.help + " Has no effect on \(model.selectedModelInfo?.name ?? "this model")." : toggle.help)
+          .help(noEffect ? toggle.help + " " + toggle.noEffectNote(traits, modelName: model.selectedModelInfo?.name) : toggle.help)
           .contextMenu { SettingContextMenu(descriptor: toggle) }
       } else if let enable {
         Toggle(section.title, isOn: fileEnabled(enable))
@@ -368,7 +368,7 @@ struct SettingRow: View {
     if !descriptor.applies(model.traits) {
       help += " Not used by \(model.selectedModelInfo?.name ?? "this model")."
     } else if descriptor.hasNoEffect(model.traits) {
-      help += " Has no effect on \(model.selectedModelInfo?.name ?? "this model")."
+      help += " " + descriptor.noEffectNote(model.traits, modelName: model.selectedModelInfo?.name)
     }
     return help
   }

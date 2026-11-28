@@ -811,7 +811,12 @@ enum Automation {
 
   /// Registry settings whose current value differs from a sidecar's configuration dump.
   private static func registryMismatches(_ model: CreateModel, dump: [String: JSONValue]) -> [String] {
-    SettingsRegistry.all.compactMap { descriptor in
+    // A step made without Self-Refine keeps none of its numbers (`ProjectMapping.dump(of:)`).
+    let unkept: Set<String> =
+      dump["selfRefine"] == .bool(true)
+        ? [] : ["selfRefineStart", "selfRefineEnd", "selfRefineSubsteps", "selfRefineThreshold", "selfRefinePerturb"]
+    return SettingsRegistry.all.compactMap { descriptor in
+      if unkept.contains(descriptor.id) { return nil }
       guard let expected = descriptor.read(dump), let actual = model.value(descriptor) else {
         return "\(descriptor.id) (missing)"
       }
@@ -1274,7 +1279,9 @@ enum Automation {
   /// `screenRequest`, turning the second on adds it (one undo step), a JSON prompt gets none, and restoring a saved
   /// prompt takes them back off into the toggles. Snapshots trigger-words.png and trigger-words-off.png show the chips.
   /// Self-Refine: shown and enabled with DDIM Trailing, disabled with UniPC Trailing, hidden for a
-  /// video model, with Sub-steps' hint (snapshots self-refine.png and self-refine-disabled.png).
+  /// video model, with Sub-steps' hint (snapshots self-refine.png and self-refine-disabled.png;
+  /// these renders draw every checkbox blank, Random's and the section headers' included, so the
+  /// check reads the toggle's value instead).
   /// The second form, run after a relaunch, checks the custom layout was restored.
   private static func inspectorCheck(
     _ model: CreateModel, navigation: Navigation, layouts: LayoutStore, presets: PresetStore,
@@ -1392,7 +1399,7 @@ enum Automation {
          let sampler = SettingsRegistry.byID["sampler"]
       {
         let traits = model.traits
-        if traits.isVideo {
+        if traits.isEngineVideo || traits.isSeedVR {
           check(!toggle.applies(traits), "Self-Refine is hidden for \(modelA), a video model")
         } else {
           let wasExpanded = layouts.isExpanded(.selfRefine)
@@ -1402,16 +1409,18 @@ enum Automation {
           let steps = model.settings?.steps ?? 0
           let hint = substeps.hint?(model)
           check(
-            toggle.applies(model.traits) && !toggle.hasNoEffect(model.traits) && layouts.current.isShown("selfRefine"),
-            "Self-Refine is shown and enabled for \(modelA) with DDIM Trailing")
+            toggle.applies(model.traits) && !toggle.hasNoEffect(model.traits) && layouts.current.isShown("selfRefine")
+              && model.value(toggle) == .bool(true),
+            "Self-Refine is shown, enabled and on for \(modelA) with DDIM Trailing")
           check(
             hint?.text.contains("model passes") == true || hint?.text == "No step in range",
             "Sub-steps' hint at \(steps) steps: “\(hint?.text ?? "none")”")
           await shot("self-refine.png")
           model.set(sampler, to: .string(String(describing: SamplerType.uniPCTrailing)), undoManager: nil)
           check(
-            toggle.hasNoEffect(model.traits) && substeps.hasNoEffect(model.traits),
-            "Self-Refine is disabled with UniPC Trailing (\(model.traits.selfRefineIgnored ?? "not ignored"))")
+            toggle.hasNoEffect(model.traits) && substeps.hasNoEffect(model.traits)
+              && toggle.noEffectNote(model.traits, modelName: nil) == "Not run with UniPC Trailing.",
+            "Self-Refine is disabled with UniPC Trailing (“\(toggle.noEffectNote(model.traits, modelName: nil))”)")
           await shot("self-refine-disabled.png")
           layouts.setExpanded(.selfRefine, wasExpanded)
         }
