@@ -126,9 +126,8 @@ nonisolated struct ModelTraits: Equatable {
 }
 
 nonisolated enum SettingSection: String, CaseIterable, Identifiable, Codable {
-  case essentials, sampling, loras, hiresFix, refiner, upscaler, video, textEncoders, sdxl,
-       imageToImage, tiledDecoding, tiledDiffusion, teaCache, solAttention, cfgZero, selfRefine,
-       output, kandinsky
+  case essentials, selfRefine, sampling, loras, hiresFix, refiner, upscaler, video, textEncoders, sdxl,
+       imageToImage, tiledDecoding, tiledDiffusion, teaCache, solAttention, cfgZero, output, kandinsky
 
   var id: String { rawValue }
 
@@ -794,7 +793,7 @@ enum SettingsRegistry {
         "cfgZeroInitSteps", \.cfgZeroInitSteps, "Zero Init Steps", .cfgZero,
         "Number of initial steps whose output is zeroed.", range: 0...20, applies: flow),
 
-      // Self-Refine (predict-and-perturb, "Self-Refining Video Sampling", arXiv 2601.18577):
+      // Self-Refine (shown below Essentials; predict-and-perturb, "Self-Refining Video Sampling", arXiv 2601.18577):
       // hidden for video models, disabled where the engine leaves it off (`selfRefineIgnored`).
       toggle(
         "selfRefine", \.selfRefine, "Self-Refine", .selfRefine,

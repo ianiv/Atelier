@@ -22,7 +22,7 @@ struct SettingsRegistryTests {
     #expect(SettingsRegistry.raised(0, to: nil) == 0)
   }
 
-  /// Self-Refine is a feature section (header checkbox) of six settings, after CFG-Zero*.
+  /// Self-Refine is a feature section (header checkbox) of six settings, below Essentials.
   @Test func selfRefineIsAFeatureSection() {
     #expect(SettingSection.selfRefine.featureToggle == "selfRefine")
     #expect(SettingSection.selfRefine.title == "Self-Refine")
@@ -38,7 +38,7 @@ struct SettingsRegistryTests {
       Issue.record("Uncertainty Threshold isn't a slider")
     }
     let all = SettingSection.allCases
-    #expect(all.firstIndex(of: .selfRefine) == all.firstIndex(of: .cfgZero).map { $0 + 1 })
+    #expect(Array(all.prefix(3)) == [.essentials, .selfRefine, .sampling])
   }
 
   func traits(_ version: String, _ sampler: DataModels.SamplerType? = .dDIMTrailing, teaCache: Bool = false)
@@ -100,18 +100,26 @@ struct SettingsRegistryTests {
     #expect(hint(6, 2, 4, 3, 0, true).text == "Refines nothing")
   }
 
-  /// Standard shows the section's main rows; a saved section order from before Self-Refine puts
-  /// it after CFG-Zero*, and the Video layout's order is as before.
-  @Test func selfRefineLayouts() {
+  /// Standard shows the section's main rows below Essentials; a saved section order from before
+  /// Self-Refine puts it right after Essentials, wherever that is, and moves no other section.
+  @Test func selfRefineLayouts() throws {
     #expect(["selfRefine", "selfRefineStart", "selfRefineEnd", "selfRefineSubsteps"].allSatisfy(InspectorLayout.standard.isShown))
     #expect(!InspectorLayout.standard.isShown("selfRefineThreshold"))
     #expect(!InspectorLayout.simple.isShown("selfRefine"))
     var saved = InspectorLayout.standard
-    saved.sectionOrder = SettingSection.allCases.filter { $0 != .selfRefine }.reversed().map(\.id)
+    #expect(Array(InspectorLayout.standard.sections.prefix(3)) == [.essentials, .selfRefine, .sampling])
+    let older = SettingSection.allCases.filter { $0 != .selfRefine }.reversed()
+    saved.sectionOrder = older.map(\.id)
     let sections = saved.sections
     #expect(sections.count == SettingSection.allCases.count)
-    #expect(sections.firstIndex(of: .selfRefine) == sections.firstIndex(of: .cfgZero).map { $0 + 1 })
+    #expect(sections.firstIndex(of: .selfRefine) == sections.firstIndex(of: .essentials).map { $0 + 1 })
+    #expect(sections.filter { $0 != .selfRefine } == Array(older))
+    // Your saved order: LoRAs first, then Essentials, Sampling, …
+    saved.sectionOrder = ["loras", "essentials", "sampling", "hiresFix"]
+    #expect(Array(saved.sections.prefix(4)) == [.loras, .essentials, .selfRefine, .sampling])
     let video = InspectorLayout.video.sections
-    #expect(Array(video.suffix(4)) == [.cfgZero, .selfRefine, .output, .kandinsky])
+    let videoOrder = try #require(InspectorLayout.video.sectionOrder)
+    #expect(Array(video.filter { $0 != .selfRefine }.prefix(videoOrder.count)).map(\.id) == videoOrder)
+    #expect(Array(video.prefix(3)) == [.essentials, .selfRefine, .video])
   }
 }

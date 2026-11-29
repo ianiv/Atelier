@@ -16,8 +16,9 @@ struct InspectorLayout: Codable, Hashable, Identifiable {
 
   /// Every section in display order; sections missing from `sectionOrder` keep registry order at
   /// the end, except a section added since layouts could be saved (`SettingSection.addedLater`),
-  /// which goes right after the section it follows in the registry, so a saved order listing
-  /// every older section doesn't leave it below Output and Image Prior.
+  /// which goes right after the section it follows in the registry (Self-Refine after Essentials,
+  /// so above Sampling), so a saved order listing every older section doesn't leave it at the
+  /// bottom. Every section is in the list by then, so that one is always found.
   var sections: [SettingSection] {
     let ordered = (sectionOrder ?? []).compactMap(SettingSection.init(rawValue:))
     var sections = ordered + SettingSection.allCases.filter { !ordered.contains($0) }
