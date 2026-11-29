@@ -74,10 +74,6 @@ struct ContentView: View {
   @Environment(FileDialogs.self) private var fileDialogs
   @Environment(\.undoManager) private var undoManager
   @State private var showingSettings = false
-  #if os(macOS)
-    @AppStorage(AppSettings.keepsAwakeKey) private var keepsAwake = true
-    @State private var sleepActivity = SleepActivity()
-  #endif
   @State private var offeringDrawThingsImport = false
   @State private var columns = NavigationSplitViewVisibility.automatic
 
@@ -200,12 +196,6 @@ struct ContentView: View {
         }
       }
       .fileDialogs(fileDialogs)
-    #if os(macOS)
-      // Stops idle system sleep while any job runs (the display may still sleep).
-      .onChange(of: SleepHold.shouldHold(settingOn: keepsAwake, anyRunning: create.anyJobRunning), initial: true) { _, hold in
-        sleepActivity.update(hold: hold)
-      }
-    #endif
     #if os(iOS)
       .onChange(of: create.isRunning, initial: true) {
         AppLifecycle.keepScreenAwake(create.isRunning)

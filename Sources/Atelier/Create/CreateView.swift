@@ -2176,7 +2176,7 @@ struct ImagesSettingsView: View {
   @AppStorage(AppSettings.outputFolderKey) private var outputFolder = AppSettings.defaultOutputFolder
   @AppStorage(AppSettings.notifiesKey) private var notifies = true
   #if os(macOS)
-    @AppStorage(AppSettings.keepsAwakeKey) private var keepsAwake = true
+    @AppStorage(AppSettings.keepsAwakeKey) private var keepsAwake = AppSettings.keepsAwakeDefault
   #endif
   @State private var choosingOutputFolder = false
 

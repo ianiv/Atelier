@@ -52,7 +52,7 @@ Each project can turn saving on or off for itself and use its own folder, from *
 
 ### Sleep
 
-**Keep Mac Awake While Generating** (on by default, Mac only) stops your Mac from sleeping on its own while Atelier is running a job: an image or video, an upscale or export, or a job on a paired server. The screen can still turn off. Turn it off to let your Mac sleep as usual. A Mac serving paired devices stays awake regardless of this setting.
+**Keep Mac Awake While Generating** (on by default, Mac only) stops your Mac from sleeping on its own while Atelier is running a job: an image or video, an upscale or export, or a job on a paired server. The screen can still turn off. Turn it off to let your Mac sleep as usual. A Mac running a paired device's job stays awake while that job runs, whatever this setting says.
 
 ## Performance
 

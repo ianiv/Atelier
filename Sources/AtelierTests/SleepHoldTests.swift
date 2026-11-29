@@ -39,9 +39,7 @@ struct SleepHoldTests {
   }
 
   @Test func keepsAwakeDefaultsOn() {
-    let saved = UserDefaults.standard.object(forKey: AppSettings.keepsAwakeKey)
-    defer { UserDefaults.standard.set(saved, forKey: AppSettings.keepsAwakeKey) }
-    UserDefaults.standard.removeObject(forKey: AppSettings.keepsAwakeKey)
-    #expect(AppSettings.keepsAwake)
+    // The default itself, not the stored value: the tests leave the user's real preferences alone.
+    #expect(AppSettings.keepsAwakeDefault)
   }
 }
