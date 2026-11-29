@@ -91,6 +91,13 @@ nonisolated enum AppSettings {
     UserDefaults.standard.object(forKey: notifiesKey) as? Bool ?? true
   }
 
+  /// Whether the Mac is kept from sleeping on its own while a job runs (on by default). Only
+  /// system sleep: the display may still turn off.
+  static let keepsAwakeKey = "keepMacAwakeWhileGenerating"
+  static var keepsAwake: Bool {
+    UserDefaults.standard.object(forKey: keepsAwakeKey) as? Bool ?? true
+  }
+
   /// Whether the canvas plays a video run's step preview (off by default: it shows the first
   /// frame). The preview's few rough frames change completely every step, so playing them
   /// flickers and flashes. Set by the play/stop control over the preview, and kept for every run.

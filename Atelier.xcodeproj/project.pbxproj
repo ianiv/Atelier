@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		AB5EEF01A0000000000A0001 /* SleepHold.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB5EEF01A0000000000A0002 /* SleepHold.swift */; };
+		AB5EEF01A0000000000A0003 /* SleepHoldTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB5EEF01A0000000000A0004 /* SleepHoldTests.swift */; };
 		5EED0A11C0FFEE0000000003 /* BicubicEnlargeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EED0A11C0FFEE0000000004 /* BicubicEnlargeTests.swift */; };
 		5EED0A11C0FFEE0000000001 /* BicubicEnlarge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EED0A11C0FFEE0000000002 /* BicubicEnlarge.swift */; };
 		C3C3C3C3C0A6000000000001 /* CropTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3C3C3C3C0A6000000000002 /* CropTests.swift */; };
@@ -383,6 +385,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		AB5EEF01A0000000000A0002 /* SleepHold.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepHold.swift; sourceTree = "<group>"; };
+		AB5EEF01A0000000000A0004 /* SleepHoldTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SleepHoldTests.swift; sourceTree = "<group>"; };
 		5EED0A11C0FFEE0000000004 /* BicubicEnlargeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BicubicEnlargeTests.swift; sourceTree = "<group>"; };
 		5EED0A11C0FFEE0000000002 /* BicubicEnlarge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BicubicEnlarge.swift; sourceTree = "<group>"; };
 		C3C3C3C3C0A6000000000002 /* CropTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CropTests.swift; sourceTree = "<group>"; };
@@ -831,6 +835,7 @@
 				5A4E1C0D2B3F4A6E8D9C7B01 /* ShareItems.swift */,
 				A1B2C3D4E5F6A7B8C9D0E1F8 /* PlatformViews.swift */,
 				9F91B1CE4586E68926AC00E6 /* PortOwner.swift */,
+				AB5EEF01A0000000000A0002 /* SleepHold.swift */,
 				7D0C1A5E00000000000000A2 /* ToolUI.swift */,
 				5356DFE35B407D904E0270A3 /* PortClaims.swift */,
 				A1B2C3D4E5F6A7B8C9D0E1F6 /* iPadPlatform.swift */,
@@ -1209,6 +1214,7 @@
 				7C1D0E5A9B3F4A2E8D6C1B41 /* ModelsLookupOrderTests.swift */,
 				B7A1F0C2B3D4A59687786306 /* WaitUntilTests.swift */,
 				68CCF129D54BB1B7BB8A63CC /* PortOwnerTests.swift */,
+				AB5EEF01A0000000000A0004 /* SleepHoldTests.swift */,
 				0B60B6A3483E3E6DF8132916 /* PortClaimsTests.swift */,
 				C7A1F0C2B3D4A59687786306 /* CanvasDropTests.swift */,
 				5EED0A11C0FFEE0000000004 /* BicubicEnlargeTests.swift */,
@@ -1654,6 +1660,7 @@
 				5A4E1C0D2B3F4A6E8D9C7B02 /* ShareItems.swift in Sources */,
 				A1B2C3D4E5F6A7B8C9D0E1F7 /* PlatformViews.swift in Sources */,
 				BC35127EE448C21DDE1CFF8F /* PortOwner.swift in Sources */,
+				AB5EEF01A0000000000A0001 /* SleepHold.swift in Sources */,
 				7D0C1A5E00000000000000A1 /* ToolUI.swift in Sources */,
 				06037B7F7EBF9F7FDAC1544A /* PortClaims.swift in Sources */,
 				A1B2C3D4E5F6A7B8C9D0E1F5 /* iPadPlatform.swift in Sources */,
@@ -1784,6 +1791,7 @@
 				7C1D0E5A9B3F4A2E8D6C1B40 /* ModelsLookupOrderTests.swift in Sources */,
 				B7A1F0C2B3D4A59687786206 /* WaitUntilTests.swift in Sources */,
 				9D6ACCF08FAB150F1607467F /* PortOwnerTests.swift in Sources */,
+				AB5EEF01A0000000000A0003 /* SleepHoldTests.swift in Sources */,
 				50252D9E3E3DD6DD513A84ED /* PortClaimsTests.swift in Sources */,
 				C7A1F0C2B3D4A59687786206 /* CanvasDropTests.swift in Sources */,
 				5EED0A11C0FFEE0000000003 /* BicubicEnlargeTests.swift in Sources */,
