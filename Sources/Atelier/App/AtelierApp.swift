@@ -20,6 +20,7 @@ struct AtelierApp: App {
     /// The skills agents get; in a scripted run, a temporary folder of the user's own.
     @State private var skills: SkillStore
     @State private var updater = Updater()
+    @State private var sleepKeeper: SleepKeeper
   #endif
   @State private var fileDialogs = FileDialogs()
   /// The Edit screen's state; it lives as long as the app so the image and look survive
@@ -82,6 +83,8 @@ struct AtelierApp: App {
       _skills = State(initialValue: skills)
       _agents = State(initialValue: AgentServer(create: create, presets: presets, grainProfiles: edit.profiles, skills: skills))
       AppLifecycle.workUnderway = { create.workUnderway }
+      // App-owned so the hold outlives every window.
+      _sleepKeeper = State(initialValue: SleepKeeper(anyRunning: { create.anyJobRunning }))
       AppLifecycle.unsavedEdits = { skills.unsavedEditsSentence }
       // The Skills screen checks for changes on disk whenever Atelier comes back to the front.
       AppLifecycle.onBecomeActive { skills.activations += 1 }

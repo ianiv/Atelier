@@ -50,6 +50,10 @@ Each project can turn saving on or off for itself and use its own folder, from *
 
 **Notify When Generations Finish** (on by default) badges Atelier's icon and posts a notification when an image or video finishes while Atelier is in the background. Turn it off for neither. See [Notifications](#notifications).
 
+### Sleep
+
+**Keep Mac Awake While Generating** (on by default, Mac only) stops your Mac from sleeping on its own while Atelier is running a job: an image or video, an upscale or export, or a job on a paired server. The screen can still turn off. Turn it off to let your Mac sleep as usual. A Mac running a paired device's job stays awake while that job runs, whatever this setting says.
+
 ## Performance
 
 These match Draw Things' Machine Settings. **Automatic** uses what the engine picks for your Mac, shown in brackets. Changes apply from the next generation.

@@ -922,6 +922,10 @@ final class CreateModel {
 
   var isRunning: Bool { phase != .idle }
 
+  /// Whether any job is running, here or on a paired server. Not `isRunning` (the foreground run
+  /// only) and not `queue.isEmpty` (which counts waiting jobs).
+  var anyJobRunning: Bool { queue.running != nil || !queue.runningRemote.isEmpty }
+
   /// What quitting now would stop, for asking first; nil when nothing is under way. Jobs held in
   /// a paused queue don't count: they're kept for the next launch.
   var workUnderway: String? {

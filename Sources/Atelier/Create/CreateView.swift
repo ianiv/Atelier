@@ -2175,6 +2175,9 @@ struct ImagesSettingsView: View {
   @AppStorage(AppSettings.savesToOutputFolderKey) private var savesToOutputFolder = false
   @AppStorage(AppSettings.outputFolderKey) private var outputFolder = AppSettings.defaultOutputFolder
   @AppStorage(AppSettings.notifiesKey) private var notifies = true
+  #if os(macOS)
+    @AppStorage(AppSettings.keepsAwakeKey) private var keepsAwake = AppSettings.keepsAwakeDefault
+  #endif
   @State private var choosingOutputFolder = false
 
   var body: some View {
@@ -2246,15 +2249,28 @@ struct ImagesSettingsView: View {
         Text("Notifications")
       }
       #if os(macOS)
-        .fileImporter(isPresented: $choosingOutputFolder, allowedContentTypes: [.folder]) { result in
-          if case .success(let url) = result {
-            FolderBookmarks.remember(url)
-            outputFolder = url.path
+        Section {
+          Toggle(isOn: $keepsAwake) {
+            Text("Keep Mac Awake While Generating")
+            Text(
+              "Stops your Mac from sleeping on its own while Atelier is making an image or video, running an upscale or export, or waiting on a paired server. The screen can still turn off."
+            )
           }
+        } header: {
+          Text("Sleep")
         }
       #endif
     }
-    .settingsForm()
+    #if os(macOS)
+      // On the Form, not a Section, so adding Sections after the output folder's doesn't move it.
+      .fileImporter(isPresented: $choosingOutputFolder, allowedContentTypes: [.folder]) { result in
+        if case .success(let url) = result {
+          FolderBookmarks.remember(url)
+          outputFolder = url.path
+        }
+      }
+    #endif
+      .settingsForm()
   }
 }
 
