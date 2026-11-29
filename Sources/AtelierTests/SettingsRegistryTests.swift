@@ -1,4 +1,5 @@
 @testable import Atelier
+@preconcurrency import DataModels
 import Testing
 
 /// What the registry does to values however they arrive (typed, presets, saved steps and images,
@@ -19,5 +20,106 @@ struct SettingsRegistryTests {
     #expect(SettingsRegistry.raised(.nan, to: SettingsRegistry.minimumShift) == SettingsRegistry.minimumShift)
     #expect(SettingsRegistry.raised(3, to: SettingsRegistry.minimumShift) == 3)
     #expect(SettingsRegistry.raised(0, to: nil) == 0)
+  }
+
+  /// Self-Refine is a feature section (header checkbox) of six settings, below Essentials.
+  @Test func selfRefineIsAFeatureSection() {
+    #expect(SettingSection.selfRefine.featureToggle == "selfRefine")
+    #expect(SettingSection.selfRefine.title == "Self-Refine")
+    #expect(
+      SettingsRegistry.descriptors(in: .selfRefine).map(\.id) == [
+        "selfRefine", "selfRefineStart", "selfRefineEnd", "selfRefineSubsteps", "selfRefineThreshold",
+        "selfRefinePerturb",
+      ])
+    // The threshold slider spans 0-1 in 0.01s: H3 Image's per-position uncertainty runs to about 1.3.
+    if case .slider(let range, let step, _)? = SettingsRegistry.byID["selfRefineThreshold"]?.control {
+      #expect(range == 0...1 && step == 0.01)
+    } else {
+      Issue.record("Uncertainty Threshold isn't a slider")
+    }
+    let all = SettingSection.allCases
+    #expect(Array(all.prefix(3)) == [.essentials, .selfRefine, .sampling])
+  }
+
+  func traits(_ version: String, _ sampler: DataModels.SamplerType? = .dDIMTrailing, teaCache: Bool = false)
+    -> ModelTraits
+  {
+    var traits = ModelTraits(nil, sampler: sampler, teaCache: teaCache)
+    traits.version = version
+    return traits
+  }
+
+  /// Hidden for video models (not built for them); shown but disabled where the engine leaves it
+  /// off: samplers without sub-steps, Stable Cascade, TeaCache on a model that has it.
+  @Test func selfRefineHidesForVideoAndDisablesWhereIgnored() throws {
+    let section = SettingsRegistry.descriptors(in: .selfRefine)
+    let toggle = try #require(SettingsRegistry.byID["selfRefine"])
+    // MGK's version names (`ModelZoo.humanReadableNameForVersion`).
+    for video in [
+      "MiniMax H3", "Wan v2.x 14B", "Wan v2.1 1.3B", "Wan v2.2 5B", "LTX-2", "LTX-2.3", "LongCat-Video Avatar 1.5",
+      "SeedVR2", "Stable Video Diffusion", "Hunyuan Video",
+    ] {
+      #expect(section.allSatisfy { !$0.applies(traits(video)) }, "\(video)")
+    }
+    // Cosmos 2.5 (Anima) reads as video to `isVideo`, but the engine runs it as an image model.
+    for image in ["MiniMax H3 Image", "Z Image", "FLUX.1", "Stable Cascade (Würstchen v3.0)", "Cosmos 2.5 2B", "Cosmos 2.5 2.9B", ""] {
+      #expect(section.allSatisfy { $0.applies(traits(image)) }, "\(image)")
+    }
+    #expect(!toggle.hasNoEffect(traits("Cosmos 2.5 2B")))
+    #expect(traits("SeedVR2").selfRefineIgnored == "SeedVR2")
+    for sampler in [DataModels.SamplerType.dDIMTrailing, .heun, .eulerATrailing, .dPMPP2MKarras, .resMultistep] {
+      #expect(!toggle.hasNoEffect(traits("MiniMax H3 Image", sampler)), "\(sampler)")
+    }
+    for sampler in [DataModels.SamplerType.uniPC, .uniPCTrailing, .LCM, .TCD, .dPMPPSDEKarras, .eulerASubstep, .PLMS] {
+      #expect(toggle.hasNoEffect(traits("MiniMax H3 Image", sampler)), "\(sampler)")
+      #expect(section.allSatisfy { $0.hasNoEffect(traits("MiniMax H3 Image", sampler)) })
+    }
+    #expect(toggle.hasNoEffect(traits("Stable Cascade (Würstchen v3.0)")))
+    #expect(toggle.hasNoEffect(traits("FLUX.1", teaCache: true)))
+    #expect(!toggle.hasNoEffect(traits("FLUX.1")))
+    // TeaCache does nothing on a model without its coefficients, so it doesn't turn Self-Refine off.
+    #expect(!toggle.hasNoEffect(traits("MiniMax H3 Image", teaCache: true)))
+    #expect(traits("MiniMax H3 Image", .uniPCTrailing).selfRefineIgnored == "UniPC Trailing")
+    // A disabled row's help names the cause rather than the model.
+    #expect(toggle.noEffectNote(traits("MiniMax H3 Image", .uniPCTrailing), modelName: "H3") == "Not run with UniPC Trailing.")
+    #expect(toggle.noEffectNote(traits("FLUX.1", teaCache: true), modelName: "F") == "Not run with TeaCache.")
+    let shiftToggle = try #require(SettingsRegistry.byID["resolutionDependentShift"])
+    #expect(shiftToggle.noEffectNote(traits("MiniMax H3 Image"), modelName: "H3") == "Has no effect on H3.")
+    #expect(traits("MiniMax H3").selfRefineIgnored == "video models")
+  }
+
+  /// Sub-steps' hint counts the refined steps (End past the last step clamps to it) and the passes.
+  @Test func selfRefineHintCountsPasses() {
+    let hint = SettingsRegistry.selfRefineHint
+    #expect(hint(6, 2, 4, 3, 1, true).text == "Steps 2–4: up to +9 model passes")
+    #expect(hint(6, 2, 40, 1, 1, true).text == "Steps 2–5: up to +4 model passes")
+    #expect(hint(6, 3, 3, 2, 1, true).text == "Step 3: up to +2 model passes")
+    #expect(!hint(6, 2, 4, 3, 1, true).dimmed && hint(6, 2, 4, 3, 1, false).dimmed)
+    #expect(hint(6, 6, 8, 3, 1, true).text == "No step in range" && hint(6, 6, 8, 3, 1, true).dimmed)
+    #expect(hint(6, 4, 2, 3, 1, true).text == "No step in range")
+    #expect(hint(6, 2, 4, 3, 0, true).text == "Refines nothing")
+  }
+
+  /// Standard shows the section's main rows below Essentials; a saved section order from before
+  /// Self-Refine puts it right after Essentials, wherever that is, and moves no other section.
+  @Test func selfRefineLayouts() throws {
+    #expect(["selfRefine", "selfRefineStart", "selfRefineEnd", "selfRefineSubsteps"].allSatisfy(InspectorLayout.standard.isShown))
+    #expect(!InspectorLayout.standard.isShown("selfRefineThreshold"))
+    #expect(!InspectorLayout.simple.isShown("selfRefine"))
+    var saved = InspectorLayout.standard
+    #expect(Array(InspectorLayout.standard.sections.prefix(3)) == [.essentials, .selfRefine, .sampling])
+    let older = SettingSection.allCases.filter { $0 != .selfRefine }.reversed()
+    saved.sectionOrder = older.map(\.id)
+    let sections = saved.sections
+    #expect(sections.count == SettingSection.allCases.count)
+    #expect(sections.firstIndex(of: .selfRefine) == sections.firstIndex(of: .essentials).map { $0 + 1 })
+    #expect(sections.filter { $0 != .selfRefine } == Array(older))
+    // Your saved order: LoRAs first, then Essentials, Sampling, …
+    saved.sectionOrder = ["loras", "essentials", "sampling", "hiresFix"]
+    #expect(Array(saved.sections.prefix(4)) == [.loras, .essentials, .selfRefine, .sampling])
+    let video = InspectorLayout.video.sections
+    let videoOrder = try #require(InspectorLayout.video.sectionOrder)
+    #expect(Array(video.filter { $0 != .selfRefine }.prefix(videoOrder.count)).map(\.id) == videoOrder)
+    #expect(Array(video.prefix(3)) == [.essentials, .selfRefine, .video])
   }
 }

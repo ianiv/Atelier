@@ -53,6 +53,24 @@ downloads them, or you place them, in a "ReCaVSR" folder of your models folder, 
 https://huggingface.co/kopper/ReCaVSR, and can write an 8-bit copy of the transformer beside them.
 
 -------------------------------------------------------------------------------
+Self-Refining Video Sampling
+https://arxiv.org/abs/2601.18577
+The paper's authors. Licensed under the Creative Commons Attribution 4.0 International License.
+
+The predict-and-perturb sampling behind the inspector's Self-Refine, including its uncertainty
+measure (Eq. 10), implemented in the engine's samplers (SwiftDiffusion Samplers/SelfRefine.swift).
+
+-------------------------------------------------------------------------------
+ComfyUI-KJNodes
+https://github.com/kijai/ComfyUI-KJNodes
+Copyright Kijai and the ComfyUI-KJNodes contributors. Licensed under the GNU General Public
+License v3.0.
+
+Self-Refine's sub-step loop follows its sample_selfrefinevideo
+(nodes/model_optimization_nodes.py): a fresh noise draw per sub-step, the certain mask kept as a
+union across sub-steps, the share that ends a step and the frozen positions carried over.
+
+-------------------------------------------------------------------------------
 SAM 2.1 Core ML models
 https://huggingface.co/apple/coreml-sam2.1-tiny
 https://huggingface.co/apple/coreml-sam2.1-small

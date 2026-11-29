@@ -1133,7 +1133,11 @@ final class CreateModel {
     }
   }
 
-  var traits: ModelTraits { ModelTraits(selectedModelInfo, sampler: settings?.sampler) }
+  var traits: ModelTraits {
+    ModelTraits(
+      selectedModelInfo, sampler: settings?.sampler,
+      teaCache: settings.map { $0.teaCache && $0.teaCacheThreshold > 0 } ?? false)
+  }
 
   /// Whether the model (or one of its LoRAs) reads the canvas and moodboard as reference images:
   /// edit models, the FLUX.2 family and Qwen Image 2.1. ModelZoo knows a community model once its

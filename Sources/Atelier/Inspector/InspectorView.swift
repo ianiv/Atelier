@@ -227,10 +227,13 @@ struct InspectorSection: View {
         .frame(width: 10)
         .accessibilityHidden(true)
       if let toggle {
+        // Disabled, with the rows' "Has no effect" note, where the model or sampler ignores it.
+        let noEffect = toggle.hasNoEffect(traits)
         Toggle(section.title, isOn: SettingBindings(descriptor: toggle, model: model, undoManager: undoManager).bool)
           .checkboxToggleStyle()
           .labelsHidden()
-          .help(toggle.help)
+          .disabled(noEffect)
+          .help(noEffect ? toggle.help + " " + toggle.noEffectNote(traits, modelName: model.selectedModelInfo?.name) : toggle.help)
           .contextMenu { SettingContextMenu(descriptor: toggle) }
       } else if let enable {
         Toggle(section.title, isOn: fileEnabled(enable))
@@ -365,7 +368,7 @@ struct SettingRow: View {
     if !descriptor.applies(model.traits) {
       help += " Not used by \(model.selectedModelInfo?.name ?? "this model")."
     } else if descriptor.hasNoEffect(model.traits) {
-      help += " Has no effect on \(model.selectedModelInfo?.name ?? "this model")."
+      help += " " + descriptor.noEffectNote(model.traits, modelName: model.selectedModelInfo?.name)
     }
     return help
   }

@@ -36,9 +36,19 @@ nonisolated struct ModelTraits: Equatable {
   /// The selected sampler, for settings only some samplers read.
   var sampler: SamplerType?
 
-  init(_ model: MediaGenerationResolvedModel?, sampler: SamplerType? = nil) {
-    version = model?.version ?? ""
+  /// Whether TeaCache would skip steps (on, with a threshold above 0), for Self-Refine, which the
+  /// engine leaves off then.
+  var teaCache = false
+
+  init(_ model: MediaGenerationResolvedModel?, sampler: SamplerType? = nil, teaCache: Bool = false) {
+    self.init(version: model?.version ?? "", sampler: sampler, teaCache: teaCache)
+  }
+
+  /// `version` is MGK's name for it, `ModelZoo.humanReadableNameForVersion`'s.
+  init(version: String, sampler: SamplerType? = nil, teaCache: Bool = false) {
+    self.version = version
     self.sampler = sampler
+    self.teaCache = teaCache
   }
 
   private static let unet: Set<String> = [
@@ -67,7 +77,10 @@ nonisolated struct ModelTraits: Equatable {
   /// Models the engine always runs without classifier-free guidance (`isCfgEnabled` returns false
   /// for them), so Guidance would do nothing.
   var isWithoutCFG: Bool { version == "Fibo 2.0" || isMiniMaxH3Image }
-  /// Mirrors `ModelZoo.teaCacheCoefficientsForModel`'s built-in table.
+  /// Mirrors `ModelZoo.teaCacheCoefficientsForModel`'s built-in table. A custom model's own
+  /// coefficients (its specification's `teaCacheCoefficients`, which that function reads first) aren't
+  /// seen here, so such a model shows no TeaCache and Self-Refine stays enabled with it on, though
+  /// the engine would leave Self-Refine off.
   var hasTeaCache: Bool {
     ["FLUX.1", "Hunyuan Video", "HiDream I1", "MiniMax H3"].contains(version) || isWan
   }
@@ -84,12 +97,37 @@ nonisolated struct ModelTraits: Equatable {
     !version.hasPrefix("Stable Cascade") && sampler != .eulerASubstep
       && sampler != .dPMPPSDESubstep
   }
+
+  /// Whether the engine runs Self-Refine's sub-steps (`LocalImageGenerator.sampler(from:)`).
+  var takesSelfRefine: Bool { selfRefineIgnored == nil }
+
+  /// Whether the engine runs the model as video (`ImageGeneratorUtils.isVideoModel`): `isVideo`
+  /// without Cosmos 2.5 (Anima and other image models on it) and SeedVR2, which it runs as image
+  /// models.
+  var isEngineVideo: Bool { isVideo && !version.hasPrefix("Cosmos") && !isSeedVR }
+  /// SeedVR2, the upscaler: an image model to the engine, but Self-Refine skips it.
+  var isSeedVR: Bool { version.hasPrefix("SeedVR") }
+
+  /// Why the engine would leave Self-Refine off, mirroring `LocalImageGenerator.sampler(from:)`'s
+  /// gate: video models (`isEngineVideo`) and SeedVR2, Stable Cascade's cosine schedule (no ComfyUI
+  /// samplers), a sampler without `SamplerType.supportsSelfRefine`, and TeaCache, whose skip test
+  /// would serve every sub-step at one sigma from its cache. Nil when it runs, otherwise what it
+  /// isn't run with. The inspector hides it for video and SeedVR2 and disables it for the rest.
+  var selfRefineIgnored: String? {
+    if isEngineVideo { return "video models" }
+    if isSeedVR { return "SeedVR2" }
+    if version.hasPrefix("Stable Cascade") { return "Stable Cascade" }
+    if let sampler, !sampler.supportsSelfRefine {
+      return SettingsRegistry.samplerTitles[sampler] ?? String(describing: sampler)
+    }
+    if teaCache, hasTeaCache { return "TeaCache" }
+    return nil
+  }
 }
 
 nonisolated enum SettingSection: String, CaseIterable, Identifiable, Codable {
-  case essentials, sampling, loras, hiresFix, refiner, upscaler, video, textEncoders, sdxl,
-       imageToImage, tiledDecoding, tiledDiffusion, teaCache, solAttention, cfgZero, output,
-       kandinsky
+  case essentials, selfRefine, sampling, loras, hiresFix, refiner, upscaler, video, textEncoders, sdxl,
+       imageToImage, tiledDecoding, tiledDiffusion, teaCache, solAttention, cfgZero, output, kandinsky
 
   var id: String { rawValue }
 
@@ -110,10 +148,15 @@ nonisolated enum SettingSection: String, CaseIterable, Identifiable, Codable {
     case .teaCache: "TeaCache"
     case .solAttention: "Sol Attention"
     case .cfgZero: "CFG-Zero*"
+    case .selfRefine: "Self-Refine"
     case .output: "Output"
     case .kandinsky: "Image Prior"
     }
   }
+
+  /// Sections added after layouts could save a `sectionOrder`, placed after their registry
+  /// predecessor when a saved order leaves them out (`InspectorLayout.sections`).
+  static let addedLater: [SettingSection] = [.selfRefine]
 
   /// The Bool setting shown as the section header's enable checkbox, for feature sections.
   var featureToggle: String? {
@@ -124,6 +167,7 @@ nonisolated enum SettingSection: String, CaseIterable, Identifiable, Codable {
     case .teaCache: "teaCache"
     case .solAttention: "usesSolAttention"
     case .cfgZero: "cfgZeroStar"
+    case .selfRefine: "selfRefine"
     default: nil
     }
   }
@@ -203,6 +247,13 @@ struct SettingDescriptor: Identifiable {
     return descriptor
   }
 
+  /// What a disabled row or header (`hasNoEffect`) adds to its help: for Self-Refine, what it
+  /// isn't run with (the sampler, TeaCache, Stable Cascade); otherwise the model it does nothing on.
+  func noEffectNote(_ traits: ModelTraits, modelName: String?) -> String {
+    if section == .selfRefine, let reason = traits.selfRefineIgnored { return "Not run with \(reason)." }
+    return "Has no effect on \(modelName ?? "this model")."
+  }
+
   func hinted(_ hint: @escaping @MainActor (CreateModel) -> SettingHint?) -> SettingDescriptor {
     var descriptor = self
     descriptor.hint = hint
@@ -232,7 +283,7 @@ enum SettingsRegistry {
     }
   }
 
-  static let samplerTitles: [SamplerType: String] = [
+  nonisolated static let samplerTitles: [SamplerType: String] = [
     .dPMPP2MKarras: "DPM++ 2M Karras", .eulerA: "Euler A", .DDIM: "DDIM", .PLMS: "PLMS",
     .dPMPPSDEKarras: "DPM++ SDE Karras", .uniPC: "UniPC", .LCM: "LCM",
     .eulerASubstep: "Euler A Substep", .dPMPPSDESubstep: "DPM++ SDE Substep", .TCD: "TCD",
@@ -298,6 +349,14 @@ enum SettingsRegistry {
     guard let minimum else { return value }
     return value >= minimum ? value : minimum
   }
+
+  /// Self-Refine is an image feature: models the engine runs as video, and SeedVR2, don't show it.
+  private static let selfRefineApplies: (ModelTraits) -> Bool = { !$0.isEngineVideo && !$0.isSeedVR }
+
+  private static let selfRefineSupport =
+    "Works with Euler A, DDIM and DPM++ 2M (with their Trailing and AYS forms), DPM++ 2M SDE, Res "
+      + "Multistep, Heun and ER-SDE; not with Euler A Substep, LCM, TCD, UniPC, PLMS, the DPM++ SDE "
+      + "samplers, Stable Cascade or TeaCache."
 
   /// The lowest Shift: at 0 every flow model's schedule collapses to sigma 0 and the run comes
   /// out as NaN (the shift's s·σ / (1 + (s − 1)·σ) is 0 for every σ below 1).
@@ -734,6 +793,43 @@ enum SettingsRegistry {
         "cfgZeroInitSteps", \.cfgZeroInitSteps, "Zero Init Steps", .cfgZero,
         "Number of initial steps whose output is zeroed.", range: 0...20, applies: flow),
 
+      // Self-Refine (shown below Essentials; predict-and-perturb, "Self-Refining Video Sampling", arXiv 2601.18577):
+      // hidden for video models, disabled where the engine leaves it off (`selfRefineIgnored`).
+      toggle(
+        "selfRefine", \.selfRefine, "Self-Refine", .selfRefine,
+        "At the chosen steps, re-noise the prediction and run the model again a few times, keeping "
+          + "what settles. Finer structure, at one more model pass (guidance included) per sub-step. "
+          + selfRefineSupport,
+        keywords: ["refine", "predict and perturb", "quality"], applies: selfRefineApplies
+      ).withoutEffect { !$0.takesSelfRefine },
+      integer(
+        "selfRefineStart", \.selfRefineStart, "Start Step", .selfRefine,
+        "First step to refine; 0 is the first step.", range: 0...150, applies: selfRefineApplies
+      ).withoutEffect { !$0.takesSelfRefine },
+      integer(
+        "selfRefineEnd", \.selfRefineEnd, "End Step", .selfRefine,
+        "Last step to refine (included); past the last step means the last step.", range: 0...150,
+        applies: selfRefineApplies
+      ).withoutEffect { !$0.takesSelfRefine },
+      integer(
+        "selfRefineSubsteps", \.selfRefineSubsteps, "Sub-steps", .selfRefine,
+        "Model passes added at each refined step; fewer when every position settles early.",
+        range: 1...10, applies: selfRefineApplies
+      ).withoutEffect { !$0.takesSelfRefine }.hinted { $0.selfRefineHint },
+      float(
+        "selfRefineThreshold", \.selfRefineThreshold, "Uncertainty Threshold", .selfRefine,
+        "Positions whose prediction changes less than this between sub-steps are kept as they "
+          + "are. 0 refines everything at every sub-step.",
+        range: 0...1, step: 0.01, digits: 2, minimum: 0, keywords: ["uncertainty"],
+        applies: selfRefineApplies
+      ).withoutEffect { !$0.takesSelfRefine },
+      float(
+        "selfRefinePerturb", \.selfRefinePerturb, "Perturb", .selfRefine,
+        "How much fresh noise replaces the current noise at each sub-step: 1 replaces all of it, "
+          + "lower keeps part of it. 0 refines nothing.",
+        range: 0...1, step: 0.05, digits: 2, minimum: 0, applies: selfRefineApplies
+      ).withoutEffect { !$0.takesSelfRefine },
+
       // Output
       choice(
         "colorCalibration", \.colorCalibration, "Color Calibration", .output,
@@ -765,5 +861,44 @@ nonisolated extension JSONValue {
   /// Floats go through their shortest decimal form so presets read 0.7, not 0.699999988.
   init(_ value: Float) {
     self = .number(Double(value.description) ?? Double(value))
+  }
+}
+
+extension CreateModel {
+  /// Sub-steps' hint: the steps Self-Refine refines and the model passes it adds at most, from
+  /// Steps and the range as the engine reads them (0-based, End past the last step means the last).
+  var selfRefineHint: SettingHint? {
+    guard let settings else { return nil }
+    return SettingsRegistry.selfRefineHint(
+      steps: settings.steps, start: settings.selfRefineStart, end: settings.selfRefineEnd,
+      substeps: settings.selfRefineSubsteps, perturb: Double(settings.selfRefinePerturb),
+      isOn: settings.selfRefine)
+  }
+}
+
+extension SettingsRegistry {
+  /// The steps refined (`SelfRefine.Configuration.refines`, with End clamped to the last step) and
+  /// the passes they add: "up to", since positions that settle stop early and an input image at
+  /// Strength below 1 skips the steps before its start. Dimmed while Self-Refine is off.
+  static func selfRefineHint(steps: Int, start: Int, end: Int, substeps: Int, perturb: Double, isOn: Bool)
+    -> SettingHint
+  {
+    let last = min(end, steps - 1)
+    guard start >= 0, start <= last, substeps > 0 else {
+      return SettingHint(
+        text: "No step in range",
+        help: "Start Step is past End Step or the last step (\(max(steps - 1, 0))), so nothing is refined.",
+        dimmed: true)
+    }
+    guard perturb > 0 else {
+      return SettingHint(text: "Refines nothing", help: "Perturb 0 adds no noise, so nothing is refined.", dimmed: true)
+    }
+    let passes = (last - start + 1) * substeps
+    let range = start == last ? "Step \(start)" : "Steps \(start)–\(last)"
+    return SettingHint(
+      text: "\(range): up to +\(passes) model passes",
+      help: "Each sub-step runs the model once more at its step (0 is the first step)."
+        + (isOn ? "" : " Self-Refine is off."),
+      dimmed: !isOn)
   }
 }

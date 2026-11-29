@@ -1,7 +1,9 @@
 @testable import Atelier
 import CryptoKit
+@preconcurrency import DataModels
 @preconcurrency import Diffusion
 import Foundation
+@preconcurrency import LocalImageGenerator
 @preconcurrency import ModelZoo
 import Network
 @preconcurrency import NNC
@@ -433,6 +435,35 @@ struct RemoteReferenceVideoTests {
 
   @Test func serversSayTheyTakeReferenceVideos() {
     #expect(RemoteProtocol.features.contains(RemoteProtocol.referenceVideoFeature))
+  }
+
+  /// Servers list Self-Refine; a client asks for it only when the job would refine something.
+  @Test func selfRefineNeedsTheFeatureOnlyWhenItRefines() throws {
+    #expect(RemoteProtocol.features.contains(RemoteProtocol.selfRefineFeature))
+    #expect(RemoteProtocol.selfRefineFeature == "self-refine")
+    let on = try #require(SelfRefine.Configuration(start: 2, end: 4, substeps: 3, threshold: 0.03, perturb: 1))
+    func refines(
+      _ selfRefine: SelfRefine.Configuration? = on, steps: Int = 6, sampler: DataModels.SamplerType = .dDIMTrailing,
+      version: ModelVersion = .minimaxH3Image, teaCache: Bool = false
+    ) -> Bool {
+      RemoteBackend.refines(selfRefine, steps: steps, sampler: sampler, version: version, teaCache: teaCache)
+    }
+    #expect(refines())
+    #expect(refines(sampler: .heun, version: .zImage))
+    #expect(refines(version: .cosmos2_5_2b))
+    #expect(refines(version: .flux1))
+    // Nothing the engine would ignore asks for the feature: off, past the steps, a sampler without
+    // sub-steps, a video model, SeedVR2, Stable Cascade, TeaCache on a model that has it.
+    #expect(!refines(nil))
+    #expect(!refines(steps: 2))
+    #expect(!refines(sampler: .uniPCTrailing))
+    for video in [ModelVersion.minimaxH3, .wan21_14b, .ltx2, .hunyuanVideo, .svdI2v, .longcatVideoAvatar1_5] {
+      #expect(!refines(version: video), "\(video)")
+    }
+    #expect(!refines(version: .seedvr2_3b))
+    #expect(!refines(version: .wurstchenStageC))
+    #expect(!refines(version: .flux1, teaCache: true))
+    #expect(refines(teaCache: true))
   }
 }
 

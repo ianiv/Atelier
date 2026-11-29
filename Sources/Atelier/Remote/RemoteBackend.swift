@@ -326,6 +326,20 @@ nonisolated struct RemoteBackend: GenerationBackend {
     return Prepared(request: remote, blobs: blobs)
   }
 
+  /// Whether a job's Self-Refine would refine anything, so an older server would make another
+  /// image: on with a range that starts within the steps, on a model and sampler the engine runs it
+  /// for. The rule is the inspector's (`ModelTraits.selfRefineIgnored`, for the job's model as
+  /// `RemoteModelTraits` knows it), so a setting the inspector hides or disables, and the user may
+  /// not be able to clear, never refuses a job.
+  static func refines(
+    _ selfRefine: SelfRefine.Configuration?, steps: Int, sampler: SamplerType, version: ModelVersion, teaCache: Bool
+  ) -> Bool {
+    guard let selfRefine, selfRefine.start < steps else { return false }
+    let traits = ModelTraits(
+      version: ModelZoo.humanReadableNameForVersion(version), sampler: sampler, teaCache: teaCache)
+    return traits.takesSelfRefine
+  }
+
   /// Uploads a job's inputs and submits it under the id `job`. Safe to repeat after a drop: the
   /// server keeps what it has, and takes a job once.
   func submit(
@@ -353,6 +367,16 @@ nonisolated struct RemoteBackend: GenerationBackend {
       let title = String(describing: request.configuration.sampler)
       throw RemoteError.server(
         "This server's Atelier is too old to use \(title). Update Atelier there, pick another sampler, or run on this device.")
+    }
+    // And one that predates Self-Refine would run without refining.
+    if Self.refines(
+         request.configuration.selfRefineConfiguration, steps: Int(request.configuration.steps),
+         sampler: request.configuration.sampler, version: RemoteModelTraits.version(of: request.model),
+         teaCache: request.configuration.teaCache && request.configuration.teaCacheThreshold > 0),
+      try await !catalog().features.contains(RemoteProtocol.selfRefineFeature)
+    {
+      throw RemoteError.server(
+        "This server's Atelier is too old to use Self-Refine. Update Atelier there, turn Self-Refine off, or run on this device.")
     }
     // And one that predates reference videos would make a video without the clip.
     if request.referenceVideo != nil,

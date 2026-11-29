@@ -113,6 +113,82 @@ struct ProjectMappingTests {
     #expect(ProjectMapping.dump(of: plain)["scheduler"] == .string("samplerDefault"))
   }
 
+  /// Self-Refine lives in the profile (`self_refine`) only when it was on; the dump gives all six
+  /// keys back then, and only `selfRefine: false` otherwise, so Use Settings on an off step turns
+  /// it off (its numbers then come from the model's recommended settings, as for any key a step
+  /// doesn't keep).
+  @MainActor @Test func selfRefineRoundTripsThroughTheProfile() throws {
+    let on: [String: JSONValue] = [
+      "selfRefine": .bool(true), "selfRefineStart": .number(1), "selfRefineEnd": .number(5),
+      "selfRefineSubsteps": .number(2), "selfRefineThreshold": .number(0.045), "selfRefinePerturb": .number(0.6),
+    ]
+    let node = ProjectMapping.node(for: step(), settings: on)
+    let record = try #require(ProjectMapping.Profile(node.profileData)?.selfRefine)
+    #expect(record == ProjectMapping.SelfRefineRecord(start: 1, end: 5, substeps: 2, threshold: 0.045, perturb: 0.6))
+    #expect(String(decoding: node.profileData, as: UTF8.self).contains("\"self_refine\":{"))
+    let dump = ProjectMapping.dump(of: node)
+    for (key, value) in on {
+      #expect(dump[key] == value, "\(key)")
+      #expect(SettingsRegistry.byID[key]?.read(dump) == value, "\(key)")
+    }
+
+    func fields(_ bytes: [UInt8]) -> NSDictionary? {
+      try? JSONSerialization.jsonObject(with: Data(bytes)) as? NSDictionary
+    }
+    let plain = ProjectMapping.node(for: step(), settings: [:])
+    var offSettings = on
+    offSettings["selfRefine"] = .bool(false)
+    let off = ProjectMapping.node(for: step(), settings: offSettings)
+    #expect(fields(off.profileData) != nil && fields(off.profileData) == fields(plain.profileData))
+    #expect(!String(decoding: off.profileData, as: UTF8.self).contains("self_refine"))
+    let offDump = ProjectMapping.dump(of: off)
+    #expect(offDump["selfRefine"] == .bool(false))
+    #expect(["selfRefineStart", "selfRefineEnd", "selfRefineSubsteps", "selfRefineThreshold", "selfRefinePerturb"]
+      .allSatisfy { offDump[$0] == nil })
+  }
+
+  /// A record from a project file is checked before use: ints clamp, a negative threshold or
+  /// perturb drops it, and a broken one leaves the rest of the profile alone.
+  /// A dump that says on without the numbers takes MGK's defaults (threshold 0.15).
+  @Test func selfRefineFallsBackToTheDefaults() throws {
+    let node = ProjectMapping.node(for: step(), settings: ["selfRefine": .bool(true)])
+    let record = try #require(ProjectMapping.Profile(node.profileData)?.selfRefine)
+    #expect(record == ProjectMapping.SelfRefineRecord(start: 2, end: 4, substeps: 3, threshold: 0.15, perturb: 1))
+  }
+
+  @Test func aHostileSelfRefineRecordIsCheckedOrDropped() throws {
+    func read(_ record: String) -> ProjectMapping.Profile? {
+      ProjectMapping.Profile([UInt8](#"{"duration":2,"parent_tensor_id":9,"self_refine":\#(record)}"#.utf8))
+    }
+    let clamped = try #require(read(#"{"start":-5,"end":9000,"substeps":99,"threshold":0.1,"perturb":3}"#)?.selfRefine)
+    #expect(clamped == ProjectMapping.SelfRefineRecord(start: 0, end: 150, substeps: 32, threshold: 0.1, perturb: 1))
+    #expect(read(#"{"start":0,"end":0,"substeps":0,"threshold":0.1,"perturb":1}"#)?.selfRefine?.substeps == 1)
+    for broken in [
+      #"{"start":2,"end":4,"substeps":3,"threshold":-1,"perturb":1}"#,
+      #"{"start":2,"end":4,"substeps":3,"threshold":0.03,"perturb":-0.5}"#,
+      #"{"start":2,"end":4,"substeps":3,"threshold":1e60,"perturb":1}"#,
+      #"{"start":2,"end":4,"threshold":0.03,"perturb":1}"#,
+      #"{"start":1e30,"end":4,"substeps":3,"threshold":0.03,"perturb":1}"#,
+      #""yes""#,
+    ] {
+      let profile = try #require(read(broken), "\(broken)")
+      #expect(profile.selfRefine == nil && profile.parentTensorId == 9, "\(broken)")
+    }
+  }
+
+  /// An image's description and JSON say Self-Refine ran, only when it was on.
+  @Test func imageMetadataNamesSelfRefine() throws {
+    var dump: [String: JSONValue] = [
+      "selfRefine": .bool(true), "selfRefineStart": .number(2), "selfRefineEnd": .number(4),
+      "selfRefineSubsteps": .number(3), "selfRefineThreshold": .number(0.15), "selfRefinePerturb": .number(1),
+    ]
+    let refine = try #require(ImageMetadata.selfRefine(in: dump))
+    #expect(refine.text == "Self-Refine: steps 2–4, 3 sub-steps, threshold 0.15, perturb 1")
+    dump["selfRefine"] = .bool(false)
+    #expect(ImageMetadata.selfRefine(in: dump) == nil)
+    #expect(ImageMetadata.selfRefine(in: ["selfRefine": .bool(true)]) == nil)
+  }
+
   /// Draw Things reads and writes the same field, as snake-case JSON.
   @Test func profileUsesDrawThingsKeys() throws {
     let text = String(decoding: ProjectMapping.Profile(duration: 1, inputTensorId: 5, parentTensorId: nil).bytes, as: UTF8.self)

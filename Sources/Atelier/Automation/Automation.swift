@@ -15,7 +15,13 @@ import SwiftUI
 ///           [--seed N] [--steps N] [--sampler NAME] [--scheduler NAME] [--shift X] [--num-frames N]
 ///           [--hires-fix true|false] [--audio FILE] [--refiner FILE|none] [--refiner-start X]
 ///           [--cancel-at-step N] [--download] [--lora FILE[@WEIGHT][,FILE…]]
-///           [--snapshot-dir DIR] [--quit]
+///           [--self-refine START-END[:SUBSTEPS]|off] [--self-refine-threshold X]
+///           [--self-refine-perturb P] [--snapshot-dir DIR] [--quit]
+///
+/// `--self-refine` takes KJNodes' plan syntax for one range, 0-based inclusive steps ("2-4:3"
+/// refines steps 2, 3 and 4 with 3 sub-steps each), or `off`; the threshold and perturb flags set
+/// the other two Self-Refine settings (unset, the model's defaults: threshold 0.15, perturb 1). The run logs the effective settings, one line per sub-step
+/// from the engine (`SelfRefine.logger`), and the job's timings, one duration per step.
 ///
 /// `--sampler` takes the engine's sampler name (`SamplerType` case, e.g. dDIMTrailing,
 /// eulerATrailing, LCM, dPMPP2MKarras, uniPCTrailing), its inspector title, or for the ComfyUI samplers
@@ -70,6 +76,38 @@ enum Automation {
     ("uniPCTrailing", .uniPCTrailing), ("uniPCAYS", .uniPCAYS), ("tCDTrailing", .tCDTrailing),
     ("DPMPP2MSDE", .DPMPP2MSDE), ("resMultistep", .resMultistep), ("heun", .heun), ("ERSDE", .ERSDE),
   ]
+
+  /// `--self-refine`'s value: KJNodes' plan syntax for one range, "START-END[:SUBSTEPS]" (0-based,
+  /// inclusive), a single step "N[:SUBSTEPS]", or "off". Nil when malformed.
+  nonisolated enum SelfRefineArgument: Equatable {
+    case off
+    case on(start: Int, end: Int, substeps: Int?)
+  }
+
+  nonisolated static func parseSelfRefine(_ text: String) -> SelfRefineArgument? {
+    let text = text.trimmingCharacters(in: .whitespaces).lowercased()
+    if text == "off" { return .off }
+    let parts = text.split(separator: ":", omittingEmptySubsequences: false)
+    guard parts.count <= 2 else { return nil }
+    var substeps: Int?
+    if parts.count == 2 {
+      guard let value = Int(parts[1]), value >= 1 else { return nil }
+      substeps = value
+    }
+    let range = parts[0].split(separator: "-", omittingEmptySubsequences: false)
+    guard range.count <= 2, let start = Int(range[0]), start >= 0 else { return nil }
+    let end = range.count == 2 ? Int(range[1]) : start
+    guard let end, end >= start else { return nil }
+    return .on(start: start, end: end, substeps: substeps)
+  }
+
+  /// The engine calls it from its own queue, so it is made outside the main actor.
+  nonisolated static func selfRefineLogger(started: Date) -> (String) -> Void {
+    { line in
+      print(String(format: "[%7.2fs] ", Date().timeIntervalSince(started)) + line)
+      fflush(stdout)
+    }
+  }
 
   /// Lowercased case names and inspector titles to samplers, for `--sampler`.
   static var samplerNames: [String: SamplerType] {
@@ -433,6 +471,37 @@ enum Automation {
       if let blur = value("--mask-blur").flatMap(Float.init) { settings.maskBlur = blur }
       if let outset = value("--mask-blur-outset").flatMap(Int.init) { settings.maskBlurOutset = outset }
       if let preserve = value("--preserve-original") { settings.preserveOriginalAfterInpaint = preserve == "true" }
+      if let text = value("--self-refine") {
+        switch Self.parseSelfRefine(text) {
+        case nil:
+          log("FAIL: --self-refine \(text): expected START-END[:SUBSTEPS] or off")
+          if args.contains("--quit") { AppLifecycle.quit() }
+          return
+        case .off:
+          settings.selfRefine = false
+        case .on(let start, let end, let substeps):
+          settings.selfRefine = true
+          settings.selfRefineStart = start
+          settings.selfRefineEnd = end
+          if let substeps { settings.selfRefineSubsteps = substeps }
+        }
+      }
+      if let threshold = value("--self-refine-threshold").flatMap(Float.init) { settings.selfRefineThreshold = threshold }
+      if let perturb = value("--self-refine-perturb").flatMap(Float.init) { settings.selfRefinePerturb = perturb }
+      // The engine's own gate (`ModelTraits.selfRefineIgnored`): say when it will leave it off.
+      let selfRefineIgnored = ModelTraits(
+        model.selectedModelInfo, sampler: settings.sampler,
+        teaCache: settings.teaCache && settings.teaCacheThreshold > 0
+      ).selfRefineIgnored
+      if let refine = settings.selfRefineConfiguration, let reason = selfRefineIgnored {
+        log("self-refine ignored by the engine (\(reason)): steps \(refine.start)-\(refine.end) not refined")
+      } else if let refine = settings.selfRefineConfiguration {
+        log("self-refine steps \(refine.start)-\(refine.end), \(refine.substeps) sub-steps, threshold \(String(format: "%g", refine.threshold)), perturb \(String(format: "%g", refine.perturb))")
+      } else {
+        log(settings.selfRefine ? "self-refine off (refines nothing)" : "self-refine off")
+      }
+      SelfRefine.logger = Self.selfRefineLogger(started: started)
+      defer { SelfRefine.logger = nil }
       // --lora FILE[@WEIGHT][,FILE…]: LoRAs from the models folder, weight 1 unless given.
       if let list = value("--lora") {
         settings.loras = list.split(separator: ",").map { entry in
@@ -543,6 +612,9 @@ enum Automation {
       }
       if let cancelRequestedAt {
         log(String(format: "stopped %.2fs after cancel", Date().timeIntervalSince(cancelRequestedAt)))
+      }
+      if let timings = model.queue.recent.first?.timings {
+        for line in timings.lines { log("timings: \(line)") }
       }
       if let error = model.errorMessage { log("error: \(error)") }
       if let step = model.lastSavedStep {
@@ -685,6 +757,9 @@ enum Automation {
       model.use(item, newSeed: newSeed)
       navigation.section = .create
       if !newSeed {
+        // Reproducing the step needs its seed, whatever Random the user left on (a scripted
+        // run doesn't save this).
+        model.seedLocked = true
         while model.isBusy { try? await Task.sleep(for: .milliseconds(100)) }
         let mismatched = registryMismatches(model, dump: item.sidecar.configuration)
         log("loaded: model \(model.selectedModel ?? "?") seed \(model.seed) locked \(model.seedLocked) registry fields differing from sidecar: \(mismatched)")
@@ -736,7 +811,12 @@ enum Automation {
 
   /// Registry settings whose current value differs from a sidecar's configuration dump.
   private static func registryMismatches(_ model: CreateModel, dump: [String: JSONValue]) -> [String] {
-    SettingsRegistry.all.compactMap { descriptor in
+    // A step made without Self-Refine keeps none of its numbers (`ProjectMapping.dump(of:)`).
+    let unkept: Set<String> =
+      dump["selfRefine"] == .bool(true)
+        ? [] : ["selfRefineStart", "selfRefineEnd", "selfRefineSubsteps", "selfRefineThreshold", "selfRefinePerturb"]
+    return SettingsRegistry.all.compactMap { descriptor in
+      if unkept.contains(descriptor.id) { return nil }
       guard let expected = descriptor.read(dump), let actual = model.value(descriptor) else {
         return "\(descriptor.id) (missing)"
       }
@@ -1198,6 +1278,10 @@ enum Automation {
   /// `ModelVersion`): only its prefix's first word starts on, in front of the generation prompt and
   /// `screenRequest`, turning the second on adds it (one undo step), a JSON prompt gets none, and restoring a saved
   /// prompt takes them back off into the toggles. Snapshots trigger-words.png and trigger-words-off.png show the chips.
+  /// Self-Refine: shown and enabled with DDIM Trailing, disabled with UniPC Trailing, hidden for a
+  /// video model, with Sub-steps' hint (snapshots self-refine.png and self-refine-disabled.png;
+  /// these renders draw every checkbox blank, Random's and the section headers' included, so the
+  /// check reads the toggle's value instead).
   /// The second form, run after a relaunch, checks the custom layout was restored.
   private static func inspectorCheck(
     _ model: CreateModel, navigation: Navigation, layouts: LayoutStore, presets: PresetStore,
@@ -1307,6 +1391,41 @@ enum Automation {
         model.resetToModelDefaults(undoManager: nil)
       } else {
         check(false, "Strength has a hint")
+      }
+
+      // Self-Refine: a section for image models, its header and rows disabled under a sampler
+      // without sub-steps, and Sub-steps' hint counting the passes.
+      if let toggle = SettingsRegistry.byID["selfRefine"], let substeps = SettingsRegistry.byID["selfRefineSubsteps"],
+         let sampler = SettingsRegistry.byID["sampler"]
+      {
+        let traits = model.traits
+        if traits.isEngineVideo || traits.isSeedVR {
+          check(!toggle.applies(traits), "Self-Refine is hidden for \(modelA), a video model")
+        } else {
+          let wasExpanded = layouts.isExpanded(.selfRefine)
+          layouts.setExpanded(.selfRefine, true)
+          model.set(toggle, to: .bool(true), undoManager: nil)
+          model.set(sampler, to: .string(String(describing: SamplerType.dDIMTrailing)), undoManager: nil)
+          let steps = model.settings?.steps ?? 0
+          let hint = substeps.hint?(model)
+          check(
+            toggle.applies(model.traits) && !toggle.hasNoEffect(model.traits) && layouts.current.isShown("selfRefine")
+              && model.value(toggle) == .bool(true),
+            "Self-Refine is shown, enabled and on for \(modelA) with DDIM Trailing")
+          check(
+            hint?.text.contains("model passes") == true || hint?.text == "No step in range",
+            "Sub-steps' hint at \(steps) steps: “\(hint?.text ?? "none")”")
+          await shot("self-refine.png")
+          model.set(sampler, to: .string(String(describing: SamplerType.uniPCTrailing)), undoManager: nil)
+          check(
+            toggle.hasNoEffect(model.traits) && substeps.hasNoEffect(model.traits)
+              && toggle.noEffectNote(model.traits, modelName: nil) == "Not run with UniPC Trailing.",
+            "Self-Refine is disabled with UniPC Trailing (“\(toggle.noEffectNote(model.traits, modelName: nil))”)")
+          await shot("self-refine-disabled.png")
+          layouts.setExpanded(.selfRefine, wasExpanded)
+        }
+        model.resetToModelDefaults(undoManager: nil)
+        check(model.settings?.selfRefine == false, "Reset turns Self-Refine off")
       }
 
       // Hide Shift, then change it the way a search result row does.
