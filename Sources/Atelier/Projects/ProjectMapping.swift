@@ -332,7 +332,7 @@ nonisolated enum ProjectMapping {
         selfRefine: d.bool("selfRefine", false)
           ? SelfRefineRecord(
             start: d.int("selfRefineStart", 2), end: d.int("selfRefineEnd", 4),
-            substeps: d.int("selfRefineSubsteps", 3), threshold: d.float("selfRefineThreshold", 0.3),
+            substeps: d.int("selfRefineSubsteps", 3), threshold: d.float("selfRefineThreshold", 0.15),
             perturb: d.float("selfRefinePerturb", 1)
           ).validated : nil
       ).bytes,

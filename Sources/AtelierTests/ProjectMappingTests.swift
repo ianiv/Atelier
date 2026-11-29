@@ -149,11 +149,11 @@ struct ProjectMappingTests {
 
   /// A record from a project file is checked before use: ints clamp, a negative threshold or
   /// perturb drops it, and a broken one leaves the rest of the profile alone.
-  /// A dump that says on without the numbers takes MGK's defaults (threshold 0.3).
+  /// A dump that says on without the numbers takes MGK's defaults (threshold 0.15).
   @Test func selfRefineFallsBackToTheDefaults() throws {
     let node = ProjectMapping.node(for: step(), settings: ["selfRefine": .bool(true)])
     let record = try #require(ProjectMapping.Profile(node.profileData)?.selfRefine)
-    #expect(record == ProjectMapping.SelfRefineRecord(start: 2, end: 4, substeps: 3, threshold: 0.3, perturb: 1))
+    #expect(record == ProjectMapping.SelfRefineRecord(start: 2, end: 4, substeps: 3, threshold: 0.15, perturb: 1))
   }
 
   @Test func aHostileSelfRefineRecordIsCheckedOrDropped() throws {
@@ -180,10 +180,10 @@ struct ProjectMappingTests {
   @Test func imageMetadataNamesSelfRefine() throws {
     var dump: [String: JSONValue] = [
       "selfRefine": .bool(true), "selfRefineStart": .number(2), "selfRefineEnd": .number(4),
-      "selfRefineSubsteps": .number(3), "selfRefineThreshold": .number(0.3), "selfRefinePerturb": .number(1),
+      "selfRefineSubsteps": .number(3), "selfRefineThreshold": .number(0.15), "selfRefinePerturb": .number(1),
     ]
     let refine = try #require(ImageMetadata.selfRefine(in: dump))
-    #expect(refine.text == "Self-Refine: steps 2–4, 3 sub-steps, threshold 0.3, perturb 1")
+    #expect(refine.text == "Self-Refine: steps 2–4, 3 sub-steps, threshold 0.15, perturb 1")
     dump["selfRefine"] = .bool(false)
     #expect(ImageMetadata.selfRefine(in: dump) == nil)
     #expect(ImageMetadata.selfRefine(in: ["selfRefine": .bool(true)]) == nil)
