@@ -962,30 +962,13 @@ struct H3ImageInstallSheet: View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Install MiniMax H3 Image").font(.headline)
       Text(
-        "MiniMax H3 Image makes images from text and edits pictures, in 6 steps. It's converted on this Mac from two downloads. The install needs about 90 GB of free space while it runs and about \(Self.totalSize(format)) afterwards: the \(Self.size(format)) model, the 1.2 GB VAE and the 26 GB text encoder, if you don't have it yet. Its license, the MiniMax-H3-Image Community License, doesn't cover use in the European Union, the United Kingdom, South Korea or the United States."
+        "MiniMax H3 Image makes images from text and edits pictures, in 6 steps. It's converted on this Mac from Comfy-Org's files on Hugging Face. The install needs about 105 GB of free space while it runs (90 GB with files you downloaded yourself) and about \(Self.totalSize(format)) afterwards: the \(Self.size(format)) model, the 1.2 GB VAE and the 26 GB text encoder, if you don't have it yet. Its license, the MiniMax-H3-Image Community License, doesn't cover use in the European Union, the United Kingdom, South Korea or the United States."
       )
       .font(.callout).foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)
       Link("Read the license", destination: Self.licenseURL).font(.callout)
 
       Divider()
-      Text("1. Download").font(.subheadline.bold())
-      VStack(alignment: .leading, spacing: 4) {
-        Link("minimax_h3_image_pruned_bf16.safetensors (40 GB)", destination: Self.modelURL)
-        Link("minimax_h3_image_vae_fp16.safetensors (1.2 GB)", destination: Self.vaeURL)
-      }
-      .font(.callout)
-
-      Divider()
-      Text("2. Import").font(.subheadline.bold())
-      HStack {
-        Button("Choose Downloaded Files…") { choosing = true }
-          .disabled(install.isRunning)
-        Text(picked.isEmpty ? "No files chosen" : picked.map(\.source.lastPathComponent).joined(separator: ", "))
-          .font(.callout).foregroundStyle(.secondary)
-          .lineLimit(2).truncationMode(.middle)
-        Spacer()
-      }
       Picker("Install", selection: $format) {
         ForEach(ModelLibrary.h3ImageFormats, id: \.self) { format in
           let installed = installedFormats.contains(format) && !install.isFinished
@@ -1005,6 +988,34 @@ struct H3ImageInstallSheet: View {
       AddFolderPicker()
         .disabled(install.isRunning)
 
+      Divider()
+      HStack {
+        Button("Download and Install") { startDownload() }
+          .disabled(!canStart)
+        Spacer()
+      }
+      Text("Downloads the model (40 GB) and, if you don't have it, the VAE (1.2 GB) from Hugging Face, installs, then deletes the downloads. A download that stops picks up where it was the next time.")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+
+      Divider()
+      Text("Or install from files you downloaded").font(.subheadline.bold())
+      VStack(alignment: .leading, spacing: 4) {
+        Link("minimax_h3_image_pruned_bf16.safetensors (40 GB)", destination: Self.modelURL)
+        Link("minimax_h3_image_vae_fp16.safetensors (1.2 GB)", destination: Self.vaeURL)
+      }
+      .font(.callout)
+      HStack {
+        Button("Choose Downloaded Files…") { choosing = true }
+          .disabled(install.isRunning)
+        Text(picked.isEmpty ? "No files chosen" : picked.map(\.source.lastPathComponent).joined(separator: ", "))
+          .font(.callout).foregroundStyle(.secondary)
+          .lineLimit(2).truncationMode(.middle)
+        Spacer()
+        Button("Install") { startInstall() }
+          .disabled(!canStart || picked.isEmpty)
+      }
+
       VStack(alignment: .leading, spacing: 6) {
         ForEach(ModelLibrary.H3ImageInstall.Stage.allCases, id: \.self) { stage in
           stageRow(stage)
@@ -1023,12 +1034,12 @@ struct H3ImageInstallSheet: View {
 
       HStack {
         Spacer()
-        Button(install.isFinished ? "Done" : "Cancel", role: install.isFinished ? nil : .cancel) { dismiss() }
-          .keyboardShortcut(install.isFinished ? .defaultAction : .cancelAction)
-          .disabled(install.isRunning)
-        Button("Install") { startInstall() }
-          .keyboardShortcut(install.isFinished ? nil : .defaultAction)
-          .disabled(!canInstall)
+        // While it downloads, Cancel stops the download (kept for next time); otherwise it closes.
+        Button(install.isFinished ? "Done" : "Cancel", role: install.isFinished ? nil : .cancel) {
+          if install.isRunning { library.cancelH3ImageDownload() } else { dismiss() }
+        }
+        .keyboardShortcut(install.isFinished ? .defaultAction : .cancelAction)
+        .disabled(install.isRunning && install.stage != .downloading)
       }
     }
     .sheetPadding()
@@ -1054,9 +1065,15 @@ struct H3ImageInstallSheet: View {
     .fileDialogDefaultDirectory(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first)
   }
 
-  /// Files are chosen, the format isn't installed yet, and no install has run in this sheet.
-  private var canInstall: Bool {
-    !picked.isEmpty && !install.isRunning && !install.isFinished && !installedFormats.contains(format)
+  /// The format isn't installed yet, and no install has run in this sheet.
+  private var canStart: Bool {
+    !install.isRunning && !install.isFinished && !installedFormats.contains(format)
+  }
+
+  private func startDownload() {
+    let trash = trashFullPrecision
+    let format = format
+    Task { await library.downloadAndInstallH3Image(format: format, trashFullPrecision: trash) }
   }
 
   private func startInstall() {
@@ -1108,6 +1125,10 @@ struct H3ImageInstallSheet: View {
       }
       Text(stage.title(install.isRunning || install.isFinished ? install.format : format))
       Spacer()
+      if install.stage == stage, let download = install.download, download.totalBytes > 0 {
+        Text("\(ModelsView.bytes(download.bytesWritten)) of \(ModelsView.bytes(download.totalBytes))")
+          .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+      }
       if install.stage == stage, let progress = install.progress {
         ProgressView(value: progress).frame(width: 120)
       }

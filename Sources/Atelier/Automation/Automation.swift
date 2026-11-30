@@ -864,6 +864,7 @@ enum Automation {
   ///           [--delete-lora FILE] [--download MODEL [--cancel-after-bytes N]]
   ///           [--import-model FILE [--model-name NAME]] [--generate-model [MODEL] [--steps N]]
   ///           [--install-h3-image MODEL.safetensors [--h3-image-vae VAE.safetensors] [--keep-full] [--4bit-s | --6bit-sh]]
+  ///           [--download-h3-image [--stop-download-after-bytes N] [--keep-full] [--4bit-s | --6bit-sh]]
   ///           [--make-8bit MODEL [--8bit-s | --4bit-s | --6bit-sh]] [--compare-weights REFERENCE [--compare-model MODEL]]
   ///           [--delete-model MODEL]
   ///           [--snapshot-dir DIR] [--quit]
@@ -1103,21 +1104,48 @@ enum Automation {
         }
       }
 
-      if let path = value("--install-h3-image") {
+      let downloadsH3Image = args.contains("--download-h3-image")
+      if downloadsH3Image || value("--install-h3-image") != nil {
         let started = Date()
         let keepFull = args.contains("--keep-full")
-        var sources = [URL(fileURLWithPath: path)]
+        var sources: [URL] = []
+        if let path = value("--install-h3-image") { sources.append(URL(fileURLWithPath: path)) }
         if let vae = value("--h3-image-vae") { sources.append(URL(fileURLWithPath: vae)) }
         let format: MOSSImporter.EightBit = args.contains("--6bit-sh") ? .rowwise6BitHadamard : args.contains("--4bit-s") ? .rowwise4Bit : .rowwise
-        let install = Task { await library.installH3Image(files: sources, format: format, trashFullPrecision: !keepFull) }
-        var lastLine = ""
-        while library.h3ImageInstall.isRunning || library.h3ImageInstall == .init() {
-          let state = library.h3ImageInstall
-          let line = "install: \(state.stage?.title(state.format) ?? "starting") \(state.progress.map { String(format: "%.0f%%", $0 * 100) } ?? "")"
-          if line != lastLine { log(line); lastLine = line }
-          try? await Task.sleep(for: .milliseconds(500))
+        // --stop-download-after-bytes N: Cancel once N bytes are in, then run again, which resumes.
+        var stopAfter = value("--stop-download-after-bytes").flatMap(Int64.init)
+        var finished = false
+        while true {
+          library.resetH3ImageInstall()
+          let install = Task {
+            downloadsH3Image
+              ? await library.downloadAndInstallH3Image(format: format, trashFullPrecision: !keepFull)
+              : await library.installH3Image(files: sources, format: format, trashFullPrecision: !keepFull)
+          }
+          var lastLine = ""
+          while library.h3ImageInstall.isRunning || library.h3ImageInstall == .init() {
+            let state = library.h3ImageInstall
+            let line = "install: \(state.stage?.title(state.format) ?? "starting") \(state.progress.map { String(format: "%.0f%%", $0 * 100) } ?? "")"
+            if line != lastLine { log(line); lastLine = line }
+            if let limit = stopAfter, let download = state.download, download.bytesWritten >= limit {
+              log("stopping the download at \(ModelsView.bytes(download.bytesWritten)) of \(download.file)")
+              library.cancelH3ImageDownload()
+              stopAfter = nil
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+          }
+          finished = await install.value
+          if !finished, library.h3ImageInstall.error == ModelLibrary.H3ImageInstallError.downloadStopped.localizedDescription {
+            let staging = library.addFolder.appendingPathComponent(ModelLibrary.stagingFolderName)
+              .appendingPathComponent(ModelLibrary.h3ImageRepo.replacingOccurrences(of: "/", with: "__"))
+            check(
+              ModelLibrary.allocatedSize(of: staging) > 0,
+              "stopped download kept \(ModelsView.bytes(ModelLibrary.allocatedSize(of: staging))) for next time")
+            log("running again to resume")
+            continue
+          }
+          break
         }
-        let finished = await install.value
         let state = library.h3ImageInstall
         if let error = state.error { log("error: \(error)") }
         check(finished, String(format: "install finished in %.0fs", Date().timeIntervalSince(started)))
@@ -1140,6 +1168,11 @@ enum Automation {
           keepFull ? "full-precision copy kept" : "full-precision copy trashed and unregistered")
         for source in sources {
           check(FileManager.default.fileExists(atPath: source.path), "\(source.lastPathComponent) left in place")
+        }
+        if downloadsH3Image {
+          let staging = library.addFolder.appendingPathComponent(ModelLibrary.stagingFolderName)
+            .appendingPathComponent(ModelLibrary.h3ImageRepo.replacingOccurrences(of: "/", with: "__"))
+          check(!FileManager.default.fileExists(atPath: staging.path), "downloads deleted after the install")
         }
         if let file = small?.file ?? full?.file {
           while library.downloads[file] != nil {

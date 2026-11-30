@@ -186,6 +186,8 @@ final class ModelLibrary {
   private(set) var importingModels: [ModelImport] = []
   /// 8-bit copies being written, by output file, with their progress.
   private(set) var quantizing: [String: Double] = [:]
+  /// The staging folder `downloadAndInstallH3Image` is downloading into, for its Cancel.
+  private var h3ImageDownloadFolder: String?
   /// The guided MiniMax H3 Image install (`installH3Image`), for its sheet.
   private(set) var h3ImageInstall = H3ImageInstall()
   /// A MiniMax H3 Image model and its VAE are both in the models folders. The Models list offers
@@ -1015,11 +1017,12 @@ final class ModelLibrary {
   /// the app does the rest.
   struct H3ImageInstall: Equatable {
     enum Stage: Int, CaseIterable {
-      case importingModel, convertingVAE, makingEightBit
+      case downloading, importingModel, convertingVAE, makingEightBit
 
       /// `format` is the copy the install makes.
       func title(_ format: MOSSImporter.EightBit) -> String {
         switch self {
+        case .downloading: "Downloading from Hugging Face"
         case .importingModel: "Importing model"
         case .convertingVAE: "Converting VAE"
         case .makingEightBit: "Making \(format.title) copy"
@@ -1034,6 +1037,8 @@ final class ModelLibrary {
     var stage: Stage?
     /// Progress of `stage` from 0 to 1, when it reports any.
     var progress: Double?
+    /// The file being downloaded, while `stage` is `downloading`.
+    var download: Download?
     /// Stages that are done, including ones a previous install finished.
     var completed: Set<Stage> = []
     var error: String?
@@ -1049,9 +1054,18 @@ final class ModelLibrary {
     case cantMakeCopy(String)
     case copyFailed(String, reason: String?)
     case fullInUse(String)
+    case notOnHuggingFace(String)
+    case downloadStopped
+    case downloadFailed(String)
 
     var errorDescription: String? {
       switch self {
+      case .notOnHuggingFace(let path):
+        "Hugging Face's \(ModelLibrary.h3ImageRepo) no longer has \(path). Download the files in your browser and choose them below."
+      case .downloadStopped:
+        "The download stopped. Download and Install picks it up where it was."
+      case .downloadFailed(let reason):
+        "Couldn't download from Hugging Face: \(reason)"
       case .notH3Image(let name):
         "\(name) isn't the MiniMax H3 Image model. Choose minimax_h3_image_pruned_bf16.safetensors."
       case .missingModel:
@@ -1124,17 +1138,55 @@ final class ModelLibrary {
   func installH3Image(
     files: [URL], format: MOSSImporter.EightBit = .rowwise, trashFullPrecision: Bool
   ) async -> Bool {
+    // Holds picked files open (iPad) until the install ends.
+    let held = files.map(ModelImport.init(source:))
+    defer { withExtendedLifetime(held) {} }
+    return await runH3ImageInstallSession(format: format) {
+      // The person downloaded the files themselves.
+      self.finishH3ImageStage(.downloading)
+      try await self.runH3ImageInstall(files: files, format: format, trashFullPrecision: trashFullPrecision)
+    }
+  }
+
+  /// Where the install downloads from: Comfy-Org's repo, which the sheet's links point at too.
+  nonisolated static let h3ImageRepo = "Comfy-Org/MiniMax-H3-Image"
+  nonisolated static let h3ImageModelPath = "diffusion_models/minimax_h3_image_pruned_bf16.safetensors"
+  nonisolated static let h3ImageVAEPath = "vae/minimax_h3_image_vae_fp16.safetensors"
+
+  /// `installH3Image` without the manual downloads: fetches the model, and the VAE when it isn't
+  /// installed, from `h3ImageRepo` (each file checked against its SHA-256), installs from them,
+  /// then deletes them. They download into a link-download staging folder in `addFolder`, so a
+  /// download that stops (Cancel, an error, a quit) is picked up again by the next run, and lists
+  /// under the Models screen's unfinished downloads meanwhile.
+  @discardableResult
+  func downloadAndInstallH3Image(format: MOSSImporter.EightBit, trashFullPrecision: Bool) async -> Bool {
+    await runH3ImageInstallSession(format: format) {
+      let (folder, files) = try await self.downloadH3ImageFiles()
+      try await self.runH3ImageInstall(files: files, format: format, trashFullPrecision: trashFullPrecision)
+      self.removeLinkStaging([folder])
+      await self.reloadUnfinishedLinkDownloads()
+    }
+  }
+
+  /// Stops `downloadAndInstallH3Image`'s download; what's downloaded stays for the next run.
+  func cancelH3ImageDownload() {
+    guard h3ImageInstall.stage == .downloading, let folder = h3ImageDownloadFolder else { return }
+    cancelLinkDownload(folder)
+  }
+
+  /// Runs `body` as the install the sheet follows: one at a time, never beside a model import or
+  /// move, with its outcome in `h3ImageInstall`.
+  private func runH3ImageInstallSession(
+    format: MOSSImporter.EightBit, _ body: () async throws -> Void
+  ) async -> Bool {
     guard !h3ImageInstall.isRunning else { return false }
     guard modelImportTask == nil, moving == nil else {
       h3ImageInstall = H3ImageInstall(format: format, error: H3ImageInstallError.busy.localizedDescription)
       return false
     }
     h3ImageInstall = H3ImageInstall(format: format, isRunning: true)
-    // Holds picked files open (iPad) until the install ends.
-    let held = files.map(ModelImport.init(source:))
-    defer { withExtendedLifetime(held) {} }
     do {
-      try await runH3ImageInstall(files: files, format: format, trashFullPrecision: trashFullPrecision)
+      try await body()
       h3ImageInstall.isFinished = true
     } catch {
       h3ImageInstall.error = error.localizedDescription
@@ -1142,7 +1194,81 @@ final class ModelLibrary {
     h3ImageInstall.isRunning = false
     h3ImageInstall.stage = nil
     h3ImageInstall.progress = nil
+    h3ImageInstall.download = nil
     return h3ImageInstall.isFinished
+  }
+
+  /// Downloads the files the install needs into a staging folder, resuming one an earlier run
+  /// left, and returns it with the downloaded files. Shown in `linkDownloads` like any link
+  /// download, so the Models screen lists it and its Cancel stops it.
+  private func downloadH3ImageFiles() async throws -> (folder: URL, files: [URL]) {
+    setH3ImageStage(.downloading)
+    let needsVAE = Self.folder(of: H3ImageVAEImporter.file, in: directories) == nil
+    let paths = [Self.h3ImageModelPath] + (needsVAE ? [Self.h3ImageVAEPath] : [])
+    let names = paths.map { ($0 as NSString).lastPathComponent }
+    await reloadUnfinishedLinkDownloads()
+    let record: LinkDownloadRecord
+    let folder: URL
+    if let unfinished = unfinishedLinkDownloads.first(where: {
+      $0.record.repo == Self.h3ImageRepo && Set($0.record.items.map(\.output)).isSuperset(of: names)
+    }) {
+      (record, folder) = (unfinished.record, unfinished.folder)
+    } else {
+      guard let link = HuggingFaceLink.parse("https://huggingface.co/\(Self.h3ImageRepo)") else {
+        throw HuggingFaceError.unexpectedResponse
+      }
+      let lookup = try await lookUp(link)
+      let files = lookup.listing.entries.flatMap(\.files)
+      let items = try paths.map { path in
+        guard let file = files.first(where: { $0.path == path }) else { throw H3ImageInstallError.notOnHuggingFace(path) }
+        return LinkDownloadRecord.Item(title: file.name, files: [file], index: nil, merges: false, output: file.name)
+      }
+      record = LinkDownloadRecord(
+        link: link.pageURL.absoluteString, repo: Self.h3ImageRepo, sha: lookup.info.sha, kind: .model,
+        items: items, created: Date())
+      folder = try Self.makeStagingFolder(for: record, in: addFolder)
+    }
+
+    let key = folder.path
+    let sizes = record.items.flatMap(\.files).map(\.size)
+    let total = Double(max(sizes.reduce(0, +), 1))
+    let token = huggingFace.token, user = huggingFace.userName
+    let download = Task<Error?, Never> {
+      do {
+        try await Self.performLinkDownload(record, in: folder, token: token, user: user) { download, _ in
+          Task { @MainActor in
+            guard self.h3ImageInstall.stage == .downloading else { return }
+            self.linkDownloads[key]?.download = download
+            self.h3ImageInstall.download = download
+            if let download {
+              let before = sizes.prefix(max(download.fileIndex - 1, 0)).reduce(0, +)
+              self.h3ImageInstall.progress = Double(before + download.bytesWritten) / total
+            }
+          }
+        }
+        return nil
+      } catch {
+        return error
+      }
+    }
+    h3ImageDownloadFolder = key
+    linkDownloads[key] = LinkDownloadProgress(title: record.title, kind: record.kind)
+    // As a link download's own task, so the Models screen's Cancel reaches it.
+    linkDownloadTasks[key] = Task {
+      await withTaskCancellationHandler { _ = await download.value } onCancel: { download.cancel() }
+    }
+    let failure = await download.value
+    linkDownloads[key] = nil
+    linkDownloadTasks[key] = nil
+    h3ImageDownloadFolder = nil
+    h3ImageInstall.download = nil
+    if let failure {
+      if Self.isCancellation(failure) || download.isCancelled { throw H3ImageInstallError.downloadStopped }
+      throw H3ImageInstallError.downloadFailed(
+        Self.describe(failure, repo: Self.h3ImageRepo, user: user, hasToken: token != nil))
+    }
+    finishH3ImageStage(.downloading)
+    return (folder, record.items.map { folder.appendingPathComponent($0.output) })
   }
 
   private func runH3ImageInstall(
