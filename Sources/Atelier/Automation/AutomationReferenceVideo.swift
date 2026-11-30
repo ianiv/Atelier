@@ -14,7 +14,8 @@ extension Automation {
   /// Strength 50% and a Length of 5 each disable
   /// Generate with a reason; the moodboard image is still Picture 1;
   /// `screenRequest()` names the clip and sends no canvas image; generate's `reference_video`
-  /// refuses what the screen refuses; the queued job comes back from a saved queue with its clip
+  /// refuses what the screen refuses, lists of clips and audio files past Ref2VA's limits included,
+  /// and get_create_screen lists the screen's labels; the queued job comes back from a saved queue with its clip
   /// in its own project only; and a run with the reference reads its frames when it starts and
   /// makes 73 frames after the clip, the engine given the 56-frame clip unpadded at its own 768×768
   /// canvas, with its soundtrack (`Audio 1 · Video 1, Picture 1`). Steps default
@@ -222,12 +223,34 @@ extension Automation {
         let notVideo = await refusal(["reference_video": ["history_step": Int(still.id.logicalTime)]])
         check(notVideo?.contains("not a video") == true, "reference_video naming an image is refused (\(notVideo ?? "ran"))")
       }
+      // Several clips and audio files: refused past Ref2VA's limits, as the screen refuses them.
+      let tooMany = await refusal(["reference_video": Array(repeating: ["history_step": step], count: 4)])
+      check(tooMany?.contains("at most 3 reference videos") == true, "four reference videos are refused (\(tooMany ?? "ran"))")
+      let shortAudio = URL.temporaryDirectory.appending(path: "Atelier-AgentAudio-\(UUID().uuidString).wav")
+      try? AudioClip.writeWAV(
+        Tensor<Float>(Array(repeating: 0, count: 16_000), .CPU, .WC(1, 16_000)), sampleRate: 16_000, to: shortAudio)
+      let fourAudio = await refusal(["audio": Array(repeating: shortAudio.path, count: 4)])
+      check(fourAudio?.contains("at most 3 audio files") == true, "four audio files are refused (\(fourAudio ?? "ran"))")
+      let oneSecond = await refusal([
+        "reference_video": [["history_step": step], ["history_step": step]], "audio": [shortAudio.path, shortAudio.path],
+      ])
+      check(oneSecond?.contains("2 to 15 s") == true, "a 1 s audio file among several is refused (\(oneSecond ?? "ran"))")
+      let notBoolean = await refusal(["use_clip_sound": "yes"])
+      check(notBoolean?.contains("use_clip_sound") == true, "use_clip_sound must be true or false (\(notBoolean ?? "ran"))")
+      try? FileManager.default.removeItem(at: shortAudio)
+      let screenLabels = (screen["labels"] as? [[String: Any]])?.map { ($0["labels"] as? [String] ?? []).joined(separator: " · ") }
+      check(
+        screenLabels == ["Audio 1 · Video 1", "Picture 1"], "get_create_screen lists the screen's labels (\(screenLabels ?? []))")
       check(model.queue.recent.count == jobsBefore && model.queue.isEmpty, "nothing was queued by the refusals")
       let listed = (try? await tools.call("list_models", arguments: [:]) { _ in })
         .flatMap { ($0["content"] as? [[String: Any]])?.first?["text"] as? String }
         .flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [[String: Any]] }
       let inputs = listed?.first { $0["file"] as? String == file }?["video_inputs"] as? [String]
       check(inputs?.contains("reference_video") == true, "list_models says it takes a reference_video (\(inputs ?? []))")
+      let limits = listed?.first { $0["file"] as? String == file }?["reference_limits"] as? [String: Any]
+      check(
+        inputs?.contains("use_clip_sound") == true && (limits?["reference_videos"] as? NSNumber)?.intValue == 3,
+        "list_models gives use_clip_sound and Ref2VA's limits (\(limits.map { "\($0)" } ?? "none"))")
 
       // Queued and saved, it comes back with its clip in its own project only.
       // The run is longer than the clip: the reference stays the clip's frames, never padded.

@@ -437,15 +437,28 @@ extension AgentTools {
     // first picture, the board's images the ones after.
     let canvasSent = create.effectiveCanvasMode == .edit && create.image != nil && create.canvasClip == nil
     var number = canvasSent ? 1 : 0
-    // A video's or audio file's entry (H3 Ref2VA's) is no picture: listed with its kind, unnumbered.
+    // A video's or audio file's entry (H3 Ref2VA's) is no picture: listed with its kind, unnumbered,
+    // and with H3 Ref2VA every entry with the labels the screen badges it with.
+    let roles = create.ref2vaRoles
     let images = create.moodboard.items.enumerated().map { index, item -> [String: Any] in
       let sent = item.isImage && item.weight > 0
       if sent { number += 1 }
-      return [
+      var entry: [String: Any] = [
         "position": index + 1, "id": item.id.uuidString, "width": item.image.width, "height": item.image.height,
         "weight": Double(item.weight), "sent": sent, "picture": sent ? number : NSNull(),
         "kind": item.isImage ? "image" : item.isClip ? "video" : "audio",
       ]
+      if let roles, roles.board.indices.contains(index) { entry["label"] = roles.board[index] ?? NSNull() }
+      switch item.kind {
+      case .clip(let project, let tensorId):
+        entry["history_step"] = project == create.history.project.name
+          ? create.history.item(tensorId: tensorId).map { $0.id.logicalTime as Any } ?? NSNull() : NSNull()
+      case .audio(let audio):
+        entry["name"] = audio.name
+        entry["seconds"] = audio.duration
+      case .image: break
+      }
+      return entry
     }
     var state: [String: Any] = ["images": images, "model_takes_references": takes, "canvas_is_picture_1": canvasSent]
     if !takes {
