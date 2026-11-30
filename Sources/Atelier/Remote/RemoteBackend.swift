@@ -348,6 +348,12 @@ nonisolated struct RemoteBackend: GenerationBackend {
         model: request.model, hasInput: request.canvas != nil, moodboardCount: request.moodboard.count)
   }
 
+  /// Whether a job runs Sol attention on MiniMax H3 Image, which an older server would ignore.
+  static func takesImageSolAttention(_ request: GenerationEngine.Request) -> Bool {
+    request.configuration.usesSolAttention
+      && RemoteModelTraits.version(of: request.model) == .minimaxH3Image
+  }
+
   /// Uploads a job's inputs and submits it under the id `job`. Safe to repeat after a drop: the
   /// server keeps what it has, and takes a job once.
   func submit(
@@ -392,6 +398,12 @@ nonisolated struct RemoteBackend: GenerationBackend {
     {
       throw RemoteError.server(
         "This server's Atelier is too old to use Empty Picture. Update Atelier there, set Empty Picture Steps to 0, or run on this device.")
+    }
+    if Self.takesImageSolAttention(request),
+       try await !catalog().features.contains(RemoteProtocol.imageSolAttentionFeature)
+    {
+      throw RemoteError.server(
+        "This server's Atelier is too old to use Sol Attention with MiniMax H3 Image. Update Atelier there, turn Sol Attention off, or run on this device.")
     }
     // And one that predates reference videos would make a video without the clip.
     if request.referenceVideo != nil,

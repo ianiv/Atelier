@@ -16,7 +16,8 @@ import SwiftUI
 ///           [--hires-fix true|false] [--audio FILE] [--refiner FILE|none] [--refiner-start X]
 ///           [--cancel-at-step N] [--download] [--lora FILE[@WEIGHT][,FILE…]]
 ///           [--self-refine START-END[:SUBSTEPS]|off] [--self-refine-threshold X]
-///           [--self-refine-perturb P] [--empty-picture STEPS] [--snapshot-dir DIR] [--quit]
+///           [--self-refine-perturb P] [--empty-picture STEPS] [--sol-attention START:TAU|off]
+///           [--snapshot-dir DIR] [--quit]
 ///
 /// `--self-refine` takes KJNodes' plan syntax for one range, 0-based inclusive steps ("2-4:3"
 /// refines steps 2, 3 and 4 with 3 sub-steps each), or `off`; the threshold and perturb flags set
@@ -494,6 +495,20 @@ enum Automation {
         settings.emptyPictureSteps = max(steps, 0)
         log("empty picture for the first \(settings.emptyPictureSteps) steps")
       }
+      // MiniMax H3 and H3 Image: Sol attention from step START with TAU, or off.
+      if let text = value("--sol-attention") {
+        let parts = text.split(separator: ":")
+        if text == "off" {
+          settings.usesSolAttention = false
+        } else if parts.count == 2, let start = Int(parts[0]), let tau = Float(parts[1]) {
+          settings.usesSolAttention = true
+          settings.solAttentionStart = start
+          settings.solAttentionTau = tau
+        } else {
+          log("FAIL --sol-attention takes START:TAU or off, not \(text)")
+        }
+        log("sol attention \(settings.usesSolAttention ? "from step \(settings.solAttentionStart), tau \(settings.solAttentionTau)" : "off")")
+      }
       // The engine's own gate (`ModelTraits.selfRefineIgnored`): say when it will leave it off.
       let selfRefineIgnored = ModelTraits(
         model.selectedModelInfo, sampler: settings.sampler,
@@ -848,8 +863,9 @@ enum Automation {
   ///            [--input FILE] [--guidance G]]
   ///           [--delete-lora FILE] [--download MODEL [--cancel-after-bytes N]]
   ///           [--import-model FILE [--model-name NAME]] [--generate-model [MODEL] [--steps N]]
-  ///           [--install-h3-image MODEL.safetensors [--h3-image-vae VAE.safetensors] [--keep-full] [--4bit-s]]
-  ///           [--make-8bit MODEL [--8bit-s | --4bit-s]] [--compare-weights REFERENCE [--compare-model MODEL]]
+  ///           [--install-h3-image MODEL.safetensors [--h3-image-vae VAE.safetensors] [--keep-full] [--4bit-s | --6bit-sh]]
+  ///           [--download-h3-image [--stop-download-after-bytes N] [--keep-full] [--4bit-s | --6bit-sh]]
+  ///           [--make-8bit MODEL [--8bit-s | --4bit-s | --6bit-sh]] [--compare-weights REFERENCE [--compare-model MODEL]]
   ///           [--delete-model MODEL]
   ///           [--snapshot-dir DIR] [--quit]
   ///
@@ -858,7 +874,7 @@ enum Automation {
   /// cancels) a model download, and imports a model checkpoint and generates with it.
   /// --install-h3-image runs the guided MiniMax H3 Image install (`ModelLibrary.installH3Image`)
   /// on the model file, with the VAE given or found beside it: imports and registers the model,
-  /// converts the VAE, makes the 8-bit S copy (4-bit S with --4bit-s) and, unless --keep-full is given, trashes the
+  /// converts the VAE, makes the 8-bit S copy (4-bit S with --4bit-s, 6-bit SH with --6bit-sh) and, unless --keep-full is given, trashes the
   /// full-precision copy (never the .safetensors). Needs about 90 GB free and takes many minutes;
   /// the text encoder downloads afterwards if it's missing, and the run waits for that.
   private static func libraryCheck(
@@ -1088,21 +1104,48 @@ enum Automation {
         }
       }
 
-      if let path = value("--install-h3-image") {
+      let downloadsH3Image = args.contains("--download-h3-image")
+      if downloadsH3Image || value("--install-h3-image") != nil {
         let started = Date()
         let keepFull = args.contains("--keep-full")
-        var sources = [URL(fileURLWithPath: path)]
+        var sources: [URL] = []
+        if let path = value("--install-h3-image") { sources.append(URL(fileURLWithPath: path)) }
         if let vae = value("--h3-image-vae") { sources.append(URL(fileURLWithPath: vae)) }
-        let format: MOSSImporter.EightBit = args.contains("--4bit-s") ? .rowwise4Bit : .rowwise
-        let install = Task { await library.installH3Image(files: sources, format: format, trashFullPrecision: !keepFull) }
-        var lastLine = ""
-        while library.h3ImageInstall.isRunning || library.h3ImageInstall == .init() {
-          let state = library.h3ImageInstall
-          let line = "install: \(state.stage?.title(state.format) ?? "starting") \(state.progress.map { String(format: "%.0f%%", $0 * 100) } ?? "")"
-          if line != lastLine { log(line); lastLine = line }
-          try? await Task.sleep(for: .milliseconds(500))
+        let format: MOSSImporter.EightBit = args.contains("--6bit-sh") ? .rowwise6BitHadamard : args.contains("--4bit-s") ? .rowwise4Bit : .rowwise
+        // --stop-download-after-bytes N: Cancel once N bytes are in, then run again, which resumes.
+        var stopAfter = value("--stop-download-after-bytes").flatMap(Int64.init)
+        var finished = false
+        while true {
+          library.resetH3ImageInstall()
+          let install = Task {
+            downloadsH3Image
+              ? await library.downloadAndInstallH3Image(format: format, trashFullPrecision: !keepFull)
+              : await library.installH3Image(files: sources, format: format, trashFullPrecision: !keepFull)
+          }
+          var lastLine = ""
+          while library.h3ImageInstall.isRunning || library.h3ImageInstall == .init() {
+            let state = library.h3ImageInstall
+            let line = "install: \(state.stage?.title(state.format) ?? "starting") \(state.progress.map { String(format: "%.0f%%", $0 * 100) } ?? "")"
+            if line != lastLine { log(line); lastLine = line }
+            if let limit = stopAfter, let download = state.download, download.bytesWritten >= limit {
+              log("stopping the download at \(ModelsView.bytes(download.bytesWritten)) of \(download.file)")
+              library.cancelH3ImageDownload()
+              stopAfter = nil
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+          }
+          finished = await install.value
+          if !finished, library.h3ImageInstall.error == ModelLibrary.H3ImageInstallError.downloadStopped.localizedDescription {
+            let staging = library.addFolder.appendingPathComponent(ModelLibrary.stagingFolderName)
+              .appendingPathComponent(ModelLibrary.h3ImageRepo.replacingOccurrences(of: "/", with: "__"))
+            check(
+              ModelLibrary.allocatedSize(of: staging) > 0,
+              "stopped download kept \(ModelsView.bytes(ModelLibrary.allocatedSize(of: staging))) for next time")
+            log("running again to resume")
+            continue
+          }
+          break
         }
-        let finished = await install.value
         let state = library.h3ImageInstall
         if let error = state.error { log("error: \(error)") }
         check(finished, String(format: "install finished in %.0fs", Date().timeIntervalSince(started)))
@@ -1126,6 +1169,11 @@ enum Automation {
         for source in sources {
           check(FileManager.default.fileExists(atPath: source.path), "\(source.lastPathComponent) left in place")
         }
+        if downloadsH3Image {
+          let staging = library.addFolder.appendingPathComponent(ModelLibrary.stagingFolderName)
+            .appendingPathComponent(ModelLibrary.h3ImageRepo.replacingOccurrences(of: "/", with: "__"))
+          check(!FileManager.default.fileExists(atPath: staging.path), "downloads deleted after the install")
+        }
         if let file = small?.file ?? full?.file {
           while library.downloads[file] != nil {
             if let progress = library.downloads[file] { log("dependencies: \(ModelStatus.describe(progress))") }
@@ -1138,7 +1186,7 @@ enum Automation {
 
       if let file = value("--make-8bit"), let entry = library.catalog.first(where: { $0.file == file }) {
         let format: MOSSImporter.EightBit =
-          args.contains("--4bit-s") ? .rowwise4Bit : args.contains("--8bit-s") ? .rowwise : .palettized
+          args.contains("--6bit-sh") ? .rowwise6BitHadamard : args.contains("--4bit-s") ? .rowwise4Bit : args.contains("--8bit-s") ? .rowwise : .palettized
         let started = Date()
         let copy = ModelLibrary.eightBitFile(for: file, format)
         library.make8BitCopy(entry, format)
