@@ -949,7 +949,7 @@ struct H3ImageInstallSheet: View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Install MiniMax H3 Image").font(.headline)
       Text(
-        "MiniMax H3 Image makes images from text and edits pictures, in 6 steps. It's converted on this Mac from two downloads. The install needs about 90 GB of free space while it runs and about \(format == .rowwise4Bit ? "40" : "50") GB afterwards: the \(Self.size(format)) model, the 1.2 GB VAE and the 26 GB text encoder, if you don't have it yet. Its license, the MiniMax-H3-Image Community License, doesn't cover use in the European Union, the United Kingdom, South Korea or the United States."
+        "MiniMax H3 Image makes images from text and edits pictures, in 6 steps. It's converted on this Mac from two downloads. The install needs about 90 GB of free space while it runs and about \(Self.totalSize(format)) afterwards: the \(Self.size(format)) model, the 1.2 GB VAE and the 26 GB text encoder, if you don't have it yet. Its license, the MiniMax-H3-Image Community License, doesn't cover use in the European Union, the United Kingdom, South Korea or the United States."
       )
       .font(.callout).foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)
@@ -972,6 +972,7 @@ struct H3ImageInstallSheet: View {
       }
       Picker("Install", selection: $format) {
         Text("8-bit S (\(Self.size(.rowwise)))").tag(MOSSImporter.EightBit.rowwise)
+        Text("6-bit SH (\(Self.size(.rowwise6BitHadamard)), closer to full precision than 8-bit S)").tag(MOSSImporter.EightBit.rowwise6BitHadamard)
         Text("4-bit S (\(Self.size(.rowwise4Bit)), for Macs with less memory; takes a few hours to write)").tag(MOSSImporter.EightBit.rowwise4Bit)
       }
       .disabled(install.isRunning)
@@ -1022,7 +1023,20 @@ struct H3ImageInstallSheet: View {
 
   /// The size of the copy the install makes in `format`.
   private static func size(_ format: MOSSImporter.EightBit) -> String {
-    format == .rowwise4Bit ? "12 GB" : "21 GB"
+    switch format {
+    case .rowwise4Bit: "12 GB"
+    case .rowwise6BitHadamard: "17 GB"
+    default: "21 GB"
+    }
+  }
+
+  /// The model, VAE and text encoder together after an install in `format`.
+  private static func totalSize(_ format: MOSSImporter.EightBit) -> String {
+    switch format {
+    case .rowwise4Bit: "40 GB"
+    case .rowwise6BitHadamard: "45 GB"
+    default: "50 GB"
+    }
   }
 
   private func stageRow(_ stage: ModelLibrary.H3ImageInstall.Stage) -> some View {

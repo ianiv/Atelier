@@ -300,6 +300,11 @@ actor GenerationEngine {
     }
     pipeline.configuration = request.configuration.base
     pipeline.configuration.seed = request.seed
+    // Sol attention lives with the app's settings; MGK passes it on, and the engine uses it only
+    // for MiniMax H3 Image here (`LocalImageGenerator.sampler`; H3 video runs `generateVideo`).
+    pipeline.configuration.usesSolAttention = request.configuration.usesSolAttention
+    pipeline.configuration.solAttentionStart = request.configuration.solAttentionStart
+    pipeline.configuration.solAttentionTau = request.configuration.solAttentionTau
     pipeline.configuration.batchCount = 1
     pipeline.configuration.batchSize = 1
     // MGK takes encoded images; PNG keeps the canvas's transparency.

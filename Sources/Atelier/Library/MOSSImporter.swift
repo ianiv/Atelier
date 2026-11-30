@@ -102,8 +102,8 @@ nonisolated enum MOSSImporter {
     }
   }
 
-  /// Draw Things' two 8-bit formats for MOSS, and its 4-bit S format, which only the MiniMax H3
-  /// Image install writes.
+  /// Draw Things' two 8-bit formats for MOSS, and the 4-bit S and 6-bit SH formats, which only the
+  /// MiniMax H3 Image install writes.
   enum EightBit: CaseIterable {
     /// Palettized ("8-bit", `_q8p.ckpt`): slow to write (k-means per tensor).
     case palettized
@@ -112,12 +112,20 @@ nonisolated enum MOSSImporter {
     /// Row-wise 4-bit ("4-bit S", `_i4x.ckpt`, the i8x codec's Q4_K format, as Draw Things'
     /// `moss_image_sft_i4x.ckpt`): about half the size of 8-bit S, for Macs with less memory.
     case rowwise4Bit
+    /// Row-wise 6-bit with rotation ("6-bit SH", `_i6xh.ckpt`): the i8x codec's Q6_K format with
+    /// its Hadamard-256 modifier (`CCV_NNC_QX_8I_ROWWISE_HADAMARD_256`, ccv's form of ComfyUI's
+    /// ConvRot), so the weights are stored as W·R and the GEMM rotates the activations. For MiniMax
+    /// H3 Image it's 17 GB against 8-bit S's 21 GB and closer to full precision (28.9 against
+    /// 26.6 dB PSNR at 1024 x 1024 on an M5 Max), at about the same speed. Matrices whose rows
+    /// don't divide into 256 fall back to the next codec, as with Q4_K.
+    case rowwise6BitHadamard
 
     var fileSuffix: String {
       switch self {
       case .palettized: "q8p.ckpt"
       case .rowwise: "i8x.ckpt"
       case .rowwise4Bit: "i4x.ckpt"
+      case .rowwise6BitHadamard: "i6xh.ckpt"
       }
     }
 
@@ -126,6 +134,7 @@ nonisolated enum MOSSImporter {
       case .palettized: "8-bit"
       case .rowwise: "8-bit S"
       case .rowwise4Bit: "4-bit S"
+      case .rowwise6BitHadamard: "6-bit SH"
       }
     }
 
@@ -136,6 +145,7 @@ nonisolated enum MOSSImporter {
       case .palettized: [.q8p, .ezm7]
       case .rowwise: [.i8x, .ezm7]
       case .rowwise4Bit: [.i8x(.q4k), .ezm7]
+      case .rowwise6BitHadamard: [.i8x([.q6k, .hadamard256]), .ezm7]
       }
     }
   }

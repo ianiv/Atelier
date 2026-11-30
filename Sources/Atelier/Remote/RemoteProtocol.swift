@@ -20,7 +20,7 @@ nonisolated enum RemoteProtocol {
   /// server (which lists none) apart without refusing it outright.
   static let features = [
     maskFeature, schedulerFeature, comfySamplersFeature, referenceVideoFeature, selfRefineFeature,
-    emptyPictureFeature, referenceVideoAudioFeature,
+    emptyPictureFeature, referenceVideoAudioFeature, imageSolAttentionFeature,
   ]
   /// Runs a job's inpainting mask (`RemoteJobRequest.mask`). A server without it would ignore the
   /// mask and regenerate the whole frame.
@@ -44,6 +44,9 @@ nonisolated enum RemoteProtocol {
   /// `<Audio 1>`). A server without it refuses the pair (`ReferenceVideo.problem` used to), so the
   /// client says the server is too old before uploading anything.
   static let referenceVideoAudioFeature = "reference-video-audio"
+  /// Runs Sol attention for MiniMax H3 Image (the settings' `usesSolAttention…`). A server without
+  /// it would run full attention and make another image.
+  static let imageSolAttentionFeature = "image-sol-attention"
 }
 
 nonisolated struct RemoteModelInfo: Codable, Hashable, Sendable {
