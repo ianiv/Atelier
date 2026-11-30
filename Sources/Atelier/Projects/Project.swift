@@ -854,6 +854,13 @@ final nonisolated class Project: Sendable {
       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
   }
 
+  /// A step's `profile_data`, decoded (and checked, `ProjectMapping.Profile`).
+  func profile(at id: StepID) -> ProjectMapping.Profile? {
+    workspace.fetch(for: TensorHistoryNode.self).where(
+      TensorHistoryNode.lineage == id.lineage && TensorHistoryNode.logicalTime == id.logicalTime
+    ).first.flatMap { ProjectMapping.Profile($0.profileData) }
+  }
+
   /// A step's image tensor, if it has one.
   func imageTensorId(at id: StepID) -> Int64? {
     workspace.fetch(for: TensorHistoryNode.self).where(
@@ -935,14 +942,14 @@ final nonisolated class Project: Sendable {
     frames: [Tensor<FloatType>], clip: ClipContent, model: String, prompt: String,
     negativePrompt: String, seed: UInt32, settings: [String: JSONValue], createdAt: Date,
     duration: Double, timings: GenerationTimings? = nil, moodboard: [MoodboardTensor] = [],
-    inputTensorId: Int64? = nil, after parentTensorId: Int64? = nil
+    inputTensorId: Int64? = nil, after parentTensorId: Int64? = nil, references: [RunReference] = []
   ) async throws -> HistoryItem {
     try await append(
       frames: frames, clip: clip, model: model, prompt: prompt, negativePrompt: negativePrompt,
       seed: seed, settings: settings, createdAt: createdAt, duration: duration, timings: timings,
       reason: .generate,
       generated: true, moodboard: moodboard, inputTensorId: inputTensorId, after: parentTensorId, refined: nil,
-      colorMatch: nil, edit: nil, depthMap: nil)
+      colorMatch: nil, edit: nil, depthMap: nil, references: references)
   }
 
   /// What an input entry's canvas holds.
@@ -1095,8 +1102,8 @@ final nonisolated class Project: Sendable {
         }
         // So are the audio tensors shared: some entry still names each.
         if !placed.reused.isEmpty {
-          let named = Set(rows.nodes.flatMap { Self.moodboardMedia(of: $0).compactMap(\.audioId) })
-          guard placed.reused.isSubset(of: named) else {
+          let named = Set(rows.nodes.flatMap(Self.boardAudioNames(of:)))
+          guard Set(placed.reused.map { "audio_\($0)" }).isSubset(of: named) else {
             lostShared = true
             return
           }
@@ -1258,15 +1265,77 @@ final nonisolated class Project: Sendable {
     return hasher.finalize().map { String(format: "%02x", $0) }.joined()
   }
 
-  /// A step's moodboard clips and audio files, from its `profile_data`; empty for steps without,
-  /// read without decoding the profile of a step that doesn't name any.
+  /// A step's moodboard clips and audio files, from its `profile_data`: an input entry's own
+  /// (`moodboard_media`), else an H3 Ref2VA run's moodboard entries (`ref2va_references`, at their
+  /// places among its pictures). Empty for steps without, read without decoding the profile of a
+  /// step that names neither.
   fileprivate static func moodboardMedia(of node: TensorHistoryNode) -> [ProjectMapping.MoodboardMediaRecord] {
-    let marker = Array("moodboard_media".utf8)
     let bytes = node.profileData
-    guard bytes.count >= marker.count,
-          (0...(bytes.count - marker.count)).contains(where: { bytes[$0] == marker[0] && Array(bytes[$0..<($0 + marker.count)]) == marker })
+    guard contains(bytes, "moodboard_media") || contains(bytes, "ref2va_references"), let profile = ProjectMapping.Profile(bytes)
     else { return [] }
-    return ProjectMapping.Profile(bytes)?.moodboardMedia ?? []
+    return profile.moodboardMedia ?? profile.ref2vaReferences.map(ProjectMapping.Ref2VAReferenceRecord.boardMedia) ?? []
+  }
+
+  /// Whether `bytes` hold `marker`'s UTF-8.
+  private static func contains(_ bytes: [UInt8], _ marker: String) -> Bool {
+    let marker = Array(marker.utf8)
+    guard bytes.count >= marker.count else { return false }
+    return (0...(bytes.count - marker.count)).contains { bytes[$0] == marker[0] && Array(bytes[$0..<($0 + marker.count)]) == marker }
+  }
+
+  /// The moodboard `audio_<id>` tensors a step names: an entry's or an H3 Ref2VA run's, which
+  /// share them by content (`placeMoodboardAudio`) and let one go with the last step naming it.
+  fileprivate static func boardAudioNames(of node: TensorHistoryNode) -> [String] {
+    let bytes = node.profileData
+    guard contains(bytes, "moodboard_media") || contains(bytes, "ref2va_references"), let profile = ProjectMapping.Profile(bytes)
+    else { return [] }
+    return (profile.moodboardMedia ?? []).compactMap(\.audioTensorName) + (profile.ref2vaReferences ?? []).compactMap(\.audioTensorName)
+  }
+
+  /// A run's references going into its step (`ProjectMapping.Ref2VAReferenceRecord`): a record as
+  /// it is, or a moodboard audio file's sound, kept as an entry's is (`placeMoodboardAudio`).
+  enum RunReference: @unchecked Sendable {
+    case record(ProjectMapping.Ref2VAReferenceRecord)
+    case audio(Tensor<Float>, sampleRate: Int, name: String)
+  }
+
+  /// `references`' records, each audio file's sound written (or shared) first; names written are
+  /// added to `written`, with the sound by name, to put back if a delete takes it meanwhile.
+  private func placeRunReferences(
+    _ references: [RunReference], written: inout [String]
+  ) throws -> (records: [ProjectMapping.Ref2VAReferenceRecord], sounds: [String: Tensor<Float>]) {
+    let media = references.enumerated().compactMap { index, reference -> EntryMedia? in
+      if case .audio(let samples, let rate, let name) = reference { return .audio(samples, sampleRate: rate, name: name, index: index) }
+      return nil
+    }
+    let placed = try placeMoodboardAudio(media, sharing: true, written: &written)
+    var byIndex: [Int: ProjectMapping.MoodboardMediaRecord] = [:]
+    for record in placed.records { byIndex[record.index] = record }
+    var sounds: [String: Tensor<Float>] = [:]
+    let records = references.enumerated().map { index, reference -> ProjectMapping.Ref2VAReferenceRecord in
+      switch reference {
+      case .record(let record):
+        return record
+      case .audio(let samples, let rate, let name):
+        guard let placed = byIndex[index], let id = placed.audioId else { return .leftOut(name: name) }
+        sounds["audio_\(id)"] = samples
+        return .audio(id: id, sampleRate: rate, name: name)
+      }
+    }
+    return (records, sounds)
+  }
+
+  /// Writes back any of `sounds` (by tensor name) the store no longer has: a delete of the last
+  /// other step naming one may have let it go between placing it and this step's commit.
+  private func putBackSounds(_ sounds: [String: Tensor<Float>]) {
+    guard !sounds.isEmpty else { return }
+    storeAccess.withLock { _ in
+      _ = withWritableStore { store in
+        for (name, samples) in sounds where store.read(name, codec: [.fpzip, .zip]) == nil {
+          store.write(name, tensor: samples, codec: [.fpzip, .zip])
+        }
+      }
+    }
   }
 
   /// The longest sound an entry keeps (`MoodboardMediaRecord`): far past what H3 Ref2VA takes
@@ -1297,7 +1366,8 @@ final nonisolated class Project: Sendable {
     duration: Double, timings: GenerationTimings?, reason: ProjectFormat.Reason, generated: Bool,
     moodboard: [MoodboardTensor], inputTensorId: Int64?,
     after parentTensorId: Int64?, refined: RefinedStep?, colorMatch: ColorMatch.Record?,
-    edit editToSave: (record: Edit.Record, blobs: Edit.Blobs)?, depthMap: DepthMap.Record?, media: Media.Record? = nil
+    edit editToSave: (record: Edit.Record, blobs: Edit.Blobs)?, depthMap: DepthMap.Record?, media: Media.Record? = nil,
+    references: [RunReference] = []
   ) async throws -> HistoryItem {
     // Each frame's thumbnails, a few frames at a time across the cores (a clip's frames
     // together are large, so each image is dropped once its thumbnails are made).
@@ -1336,6 +1406,8 @@ final nonisolated class Project: Sendable {
     let layered = refined?.layers.flatMap { layeredRefine($0, frameTensorId: tensorIds[0]) }
     // The record as saved, naming its data's tensors.
     var edit: Edit.Record?
+    // H3 Ref2VA's references as saved, naming their sound's tensors.
+    var runReferences: (records: [ProjectMapping.Ref2VAReferenceRecord], sounds: [String: Tensor<Float>])?
     var written: [String] = []
     do {
       try writeTensors(
@@ -1363,6 +1435,7 @@ final nonisolated class Project: Sendable {
       if let editToSave {
         edit = try storeEditBlobs(editToSave.record, editToSave.blobs, written: &written)
       }
+      if !references.isEmpty { runReferences = try placeRunReferences(references, written: &written) }
     } catch {
       removeTensors(written)
       throw error
@@ -1429,7 +1502,7 @@ final nonisolated class Project: Sendable {
             layerCount: index == 0 ? layered.map { Int32($0.rows.count) } : nil,
             contentOffset: index == 0 ? layered.map { ($0.rows.last!.x, $0.rows.last!.y) } : nil,
             canvasScale: index == 0 ? layered.map { $0.rows.last!.scaleFactorBy120 } : nil,
-            media: index == 0 ? media : nil)
+            media: index == 0 ? media : nil, ref2vaReferences: index == 0 ? runReferences?.records : nil)
           let node = ProjectMapping.node(for: step, settings: settings)
           if index == 0 { appended = node }
           transaction.try(submit: TensorHistoryNodeChangeRequest.upsertRequest(node))
@@ -1483,6 +1556,7 @@ final nonisolated class Project: Sendable {
     // A delete of the last other step using the same data can decide to remove it between the
     // check above and this step's commit: put back what's gone.
     if let edit, let editToSave { _ = try? storeEditBlobs(edit, editToSave.blobs, written: &written) }
+    if let runReferences { putBackSounds(runReferences.sounds) }
     // As pushHistory: the new step is the newest, which is where an open starts by default.
     setCurrentStep(nil)
     return HistoryItem(
@@ -1772,9 +1846,9 @@ final nonisolated class Project: Sendable {
           names += inputAudio.subtracting(otherInputAudio).map { "audio_\($0)" }
         }
         // An entry's moodboard audio goes with the last entry naming it.
-        let boardAudio = Set(nodes.flatMap { Self.moodboardMedia(of: $0).compactMap(\.audioTensorName) })
+        let boardAudio = Set(nodes.flatMap(Self.boardAudioNames(of:)))
         if !boardAudio.isEmpty {
-          names += boardAudio.subtracting(others.flatMap { Self.moodboardMedia(of: $0).compactMap(\.audioTensorName) })
+          names += boardAudio.subtracting(others.flatMap(Self.boardAudioNames(of:)))
         }
         // An edit's data goes with the last step naming it, as an input's audio does.
         let editData = Set(nodes.flatMap { ProjectMapping.Profile($0.profileData)?.edit?.tensorNames ?? [] })
@@ -1991,9 +2065,9 @@ final nonisolated class Project: Sendable {
           names.append("audio_\(inputAudioId)")
         }
         // An entry's moodboard audio goes with the last entry naming it.
-        let boardAudio = Self.moodboardMedia(of: node).compactMap(\.audioTensorName)
+        let boardAudio = Self.boardAudioNames(of: node)
         if !boardAudio.isEmpty {
-          let otherAudio = Set(others.flatMap { Self.moodboardMedia(of: $0).compactMap(\.audioTensorName) })
+          let otherAudio = Set(others.flatMap(Self.boardAudioNames(of:)))
           names += boardAudio.filter { !otherAudio.contains($0) }
         }
         // An edit's data goes with the last step naming it, as an input's audio does.

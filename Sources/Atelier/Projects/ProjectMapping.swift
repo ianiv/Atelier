@@ -72,6 +72,9 @@ nonisolated enum ProjectMapping {
     /// An input entry's moodboard clips and audio files (`MoodboardMediaRecord`). Kept in
     /// `profile_data`.
     var moodboardMedia: [MoodboardMediaRecord]?
+    /// An H3 Ref2VA run's references in request order (`Ref2VAReferenceRecord`). Kept in
+    /// `profile_data`, first frame only.
+    var ref2vaReferences: [Ref2VAReferenceRecord]?
   }
 
   /// `profile_data`: Draw Things' `GenerationProfile` as snake-case JSON (timings and duration),
@@ -147,6 +150,10 @@ nonisolated enum ProjectMapping {
     /// its images (`MoodboardMediaRecord`): the images are its moodboard rows, as Draw Things
     /// keeps them; these are Atelier's, which Draw Things has no rows for.
     var moodboardMedia: [MoodboardMediaRecord]?
+    /// An H3 Ref2VA run's references in the order it took them (`ref2va_references`,
+    /// `Ref2VAReferenceRecord`): what its labels counted, and what Use Settings puts back on the
+    /// moodboard. Small: ids and places, the sound in the store.
+    var ref2vaReferences: [Ref2VAReferenceRecord]?
 
     /// The band entry keys come from: above the audio tensors' (`Project.append`), so a key is
     /// never a tensor's id.
@@ -182,9 +189,10 @@ nonisolated enum ProjectMapping {
       edit: Edit.Record? = nil, depthMap: DepthMap.Record? = nil, entryKey: Int64? = nil, entryMask: CanvasMask? = nil,
       inputEntry: Bool? = nil, sketch: Bool? = nil, scheduler: String? = nil, media: Media.Record? = nil,
       selfRefine: SelfRefineRecord? = nil, emptyPictureSteps: Int? = nil, useClipSound: Bool? = nil,
-      moodboardMedia: [MoodboardMediaRecord]? = nil
+      moodboardMedia: [MoodboardMediaRecord]? = nil, ref2vaReferences: [Ref2VAReferenceRecord]? = nil
     ) {
       self.moodboardMedia = moodboardMedia
+      self.ref2vaReferences = ref2vaReferences
       self.media = media
       self.selfRefine = selfRefine
       self.emptyPictureSteps = emptyPictureSteps
@@ -208,7 +216,7 @@ nonisolated enum ProjectMapping {
     private enum CodingKeys: String, CodingKey {
       case timings, duration, inputTensorId, parentTensorId, inputAudioId, refineRect, refineScale, refineOffset
       case refineMask, colorMatch, edit, depthMap, entryKey, entryMask, inputEntry, sketch, scheduler, media
-      case selfRefine, emptyPictureSteps, useClipSound, moodboardMedia
+      case selfRefine, emptyPictureSteps, useClipSound, moodboardMedia, ref2vaReferences
     }
 
     /// Lenient past `duration`: a key that doesn't read (written by a later version, say) is left
@@ -241,6 +249,9 @@ nonisolated enum ProjectMapping {
       useClipSound = lenient(Bool.self, .useClipSound)
       // Read from a project file: each record checked, and no more than a board could hold.
       moodboardMedia = MoodboardMediaRecord.validated(lenient([LenientMediaRecord].self, .moodboardMedia)?.compactMap(\.record))
+      ref2vaReferences = lenient([LenientReference].self, .ref2vaReferences).flatMap { list in
+        list.contains { $0.record == nil } ? nil : Ref2VAReferenceRecord.validated(list.compactMap(\.record))
+      }
     }
 
     /// A record, or nil for one that doesn't read, so one bad record doesn't lose the rest.
@@ -249,12 +260,117 @@ nonisolated enum ProjectMapping {
       init(from decoder: Decoder) throws { record = try? MoodboardMediaRecord(from: decoder) }
     }
 
+    /// As `LenientMediaRecord`; a list with a bad record is dropped whole (`Ref2VAReferenceRecord.validated`).
+    private struct LenientReference: Decodable {
+      var record: Ref2VAReferenceRecord?
+      init(from decoder: Decoder) throws { record = try? Ref2VAReferenceRecord(from: decoder) }
+    }
+
     init?(_ bytes: [UInt8]) {
       guard !bytes.isEmpty else { return nil }
       let decoder = JSONDecoder()
       decoder.keyDecodingStrategy = .convertFromSnakeCase
       guard let profile = try? decoder.decode(Profile.self, from: Data(bytes)) else { return nil }
       self = profile
+    }
+  }
+
+  /// One reference of an H3 Ref2VA run, in the order the run took them (`Profile.ref2vaReferences`):
+  /// the canvas (`canvas_clip`, its tensor, or `canvas_picture`, the step's input), the moodboard's
+  /// entries (`picture`, the step's `picture_index`-th moodboard row; `clip`, the project's clip
+  /// whose first frame is `tensor_id`; `audio`, an `audio_<audio_id>` tensor at `sample_rate`,
+  /// shared as an entry's is, or `left_out` when it couldn't be kept), and the Audio box last
+  /// (`audio_box`, the step's `input_audio_id`). `sound` says whether a clip's soundtrack went in,
+  /// which its label counted.
+  struct Ref2VAReferenceRecord: Codable, Equatable, Sendable {
+    var kind: String
+    var tensorId: Int64?
+    var audioId: Int64?
+    var pictureIndex: Int?
+    var sound: Bool?
+    var sampleRate: Int?
+    var name: String?
+
+    static func canvasClip(tensorId: Int64, sound: Bool) -> Self { Self(kind: "canvas_clip", tensorId: tensorId, sound: sound) }
+    static let canvasPicture = Self(kind: "canvas_picture")
+    static func picture(_ index: Int) -> Self { Self(kind: "picture", pictureIndex: index) }
+    static func clip(tensorId: Int64, sound: Bool) -> Self { Self(kind: "clip", tensorId: tensorId, sound: sound) }
+    static func audio(id: Int64, sampleRate: Int, name: String) -> Self {
+      Self(kind: "audio", audioId: id, sampleRate: sampleRate, name: name)
+    }
+
+    static func leftOut(name: String) -> Self { Self(kind: "left_out", name: name) }
+    static let audioBox = Self(kind: "audio_box")
+
+    /// The audio's tensor name in the store.
+    var audioTensorName: String? { kind == "audio" ? audioId.map { "audio_\($0)" } : nil }
+    /// Whether it was one of the moodboard's entries.
+    var isBoardEntry: Bool { ["picture", "clip", "audio", "left_out"].contains(kind) }
+
+    /// More than a run takes (`Ref2VAReferences.maximumFiles`, the canvas and Audio box among them,
+    /// with room to spare): a list past it isn't one Atelier wrote.
+    static let maximumCount = 32
+
+    /// This record as a project file may give it, checked: a known kind with what it needs (a
+    /// clip's tensor, an audio file's id in `MoodboardMediaRecord.audioIds` and a rate audio could
+    /// have, a picture's row), nothing else kept. Nil for one that doesn't hold up.
+    var validated: Self? {
+      func named() -> String {
+        let name = String((name ?? "").prefix(255))
+        return name.isEmpty ? "Audio" : name
+      }
+      switch kind {
+      case "canvas_clip":
+        guard let tensorId, tensorId > 0 else { return nil }
+        return .canvasClip(tensorId: tensorId, sound: sound == true)
+      case "canvas_picture": return .canvasPicture
+      case "picture":
+        guard let pictureIndex, (0..<MoodboardMediaRecord.maximumCount).contains(pictureIndex) else { return nil }
+        return .picture(pictureIndex)
+      case "clip":
+        guard let tensorId, tensorId > 0 else { return nil }
+        return .clip(tensorId: tensorId, sound: sound == true)
+      case "audio":
+        guard let audioId, MoodboardMediaRecord.audioIds.contains(audioId), let sampleRate, (1_000...768_000).contains(sampleRate)
+        else { return nil }
+        return .audio(id: audioId, sampleRate: sampleRate, name: named())
+      case "left_out": return .leftOut(name: named())
+      case "audio_box": return .audioBox
+      default: return nil
+      }
+    }
+
+    /// `records` as a project file gives them, or nil: the order is what the labels counted, so a
+    /// list with a record that doesn't hold up, one too long, a canvas anywhere but first, or an
+    /// Audio box anywhere but last, isn't trusted at all.
+    static func validated(_ records: [Self]?) -> [Self]? {
+      guard let records, !records.isEmpty, records.count <= maximumCount else { return nil }
+      let checked = records.compactMap(\.validated)
+      guard checked.count == records.count else { return nil }
+      for (index, record) in checked.enumerated() {
+        if record.kind.hasPrefix("canvas_"), index != 0 { return nil }
+        if record.kind == "audio_box", index != checked.count - 1 { return nil }
+      }
+      return checked
+    }
+
+    /// The moodboard entries of `records` as an input entry records them (`MoodboardMediaRecord`),
+    /// each at its place among the run's moodboard entries, its pictures (the step's moodboard
+    /// rows, in order) filling the rest: what Use Settings puts back on the board.
+    static func boardMedia(_ records: [Self]) -> [MoodboardMediaRecord] {
+      var media: [MoodboardMediaRecord] = []
+      for (index, record) in records.filter(\.isBoardEntry).enumerated() {
+        switch record.kind {
+        case "clip": if let tensorId = record.tensorId { media.append(.clip(tensorId: tensorId, index: index)) }
+        case "audio":
+          if let id = record.audioId, let rate = record.sampleRate {
+            media.append(.audio(id: id, sampleRate: rate, name: record.name ?? "Audio", index: index))
+          }
+        case "left_out": media.append(.leftOut(name: record.name ?? "Audio", index: index))
+        default: break
+        }
+      }
+      return media
     }
   }
 
@@ -439,7 +555,8 @@ nonisolated enum ProjectMapping {
           && d.int("emptyPictureSteps", 0) > 0 ? min(d.int("emptyPictureSteps", 0), 1_000) : nil,
         useClipSound: takesClipSound(model: step.model, loras: d.objects("loras").compactMap { $0.string("file") })
           ? d.bool("useClipSound", true) : nil,
-        moodboardMedia: step.moodboardMedia.flatMap { $0.isEmpty ? nil : $0 }
+        moodboardMedia: step.moodboardMedia.flatMap { $0.isEmpty ? nil : $0 },
+        ref2vaReferences: step.ref2vaReferences.flatMap { $0.isEmpty ? nil : $0 }
       ).bytes,
       teaCacheStart: i32("teaCacheStart", 5), teaCacheEnd: i32("teaCacheEnd", -1),
       teaCacheThreshold: d.float("teaCacheThreshold", 0.06), teaCache: d.bool("teaCache", false),

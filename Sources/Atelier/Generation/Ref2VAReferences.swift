@@ -29,10 +29,12 @@ nonisolated enum Ref2VAReferences {
   enum BoardEntry: Sendable {
     case picture
     case clip(ReferenceVideo)
-    case audio(URL)
+    /// The file (a job's own copy, `CreateModel.snapshotBoardAudio`) and the name it was added
+    /// under, which the step's record keeps.
+    case audio(URL, name: String)
 
     /// The audio file's URL, for an audio entry.
-    var audioURL: URL? { if case .audio(let url) = self { url } else { nil } }
+    var audioURL: URL? { if case .audio(let url, _) = self { url } else { nil } }
   }
 
   /// Whether a run's references need the engine's ordered layout (`MiniMaxH3References`): a

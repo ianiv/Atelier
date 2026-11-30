@@ -202,26 +202,33 @@ extension Automation {
     }
   }
 
-  /// `--reference-video-run --model FILE --video FILE --project NAME [--image FILE] [--audio FILE]
-  /// [--no-clip-sound] [--prompt-file FILE] [--width W --height H] [--frames N] [--steps N] [--seed N]
-  /// [--digest] [--frames-dir DIR] [--quit]`
-  /// makes one H3 Ref2VA video from a video file of the user's: imports it into the scratch
-  /// project, puts `--image` on the moodboard (Picture 1) and `--audio` in the Audio slot (the
-  /// last reference, `<Audio 1>`, or `<Audio 2>` after the clip's sound), and runs with the model's own
-  /// settings but for the size, length and (only when given) steps. Use Clip's Sound is on, so a
-  /// video with a soundtrack goes in with it (`<Audio 1>: <Video 1>`), unless `--no-clip-sound`
-  /// turns it off. It prints the labels the references took in the prompt, the reference's
-  /// frame count and canvas size as the engine got them, whether the job took the audio and the
-  /// result has sound, the step and how long it took, and writes frames 0, the middle and the last
-  /// of the result as PNGs to `--frames-dir`. `--seed` fixes the seed, and `--digest` prints a
-  /// SHA-256 of the result's frame tensors and soundtrack, so runs before and after an engine
-  /// change can be compared exactly; with `--frames-dir` it also writes those bytes there
-  /// (`frames.f16`, `audio.f32`) for a tolerance comparison when they differ.
+  /// `--reference-video-run --model FILE --video FILE [--video FILE …] --project NAME [--image FILE]
+  /// [--audio FILE …] [--no-clip-sound] [--prompt-file FILE] [--width W --height H] [--frames N]
+  /// [--steps N] [--seed N] [--digest] [--frames-dir DIR] [--quit]`
+  /// makes one H3 Ref2VA video from video files of the user's: imports the first `--video` into the
+  /// scratch project as the canvas's reference clip (in Edit), puts `--image` on the moodboard
+  /// (Picture 1), then each further `--video` (imported too, linked as a moodboard clip) and each
+  /// `--audio` after the first (a moodboard audio entry), in that order, and the first `--audio` in
+  /// the Audio box (the last reference). It runs with the model's own settings but for the size,
+  /// length and (only when given) steps. Use Clip's Sound is on, so a video with a soundtrack goes
+  /// in with it (`<Audio 1>: <Video 1>`), unless `--no-clip-sound` turns it off. It prints the
+  /// labels the references took in the prompt (as the screen shows them, and as the engine got
+  /// them), each input's shape and digest, the canvas reference's frame count and canvas size,
+  /// whether the job took the audio and the result has sound, the step and how long it took, and
+  /// writes frames 0, the middle and the last of the result as PNGs to `--frames-dir`. `--seed`
+  /// fixes the seed, and `--digest` prints a SHA-256 of the result's frame tensors and soundtrack,
+  /// so runs before and after an engine change can be compared exactly; with `--frames-dir` it
+  /// also writes those bytes there (`frames.f16`, `audio.f32`) for a tolerance comparison when
+  /// they differ. The made step's `ref2va_references` record is printed too.
   static func referenceVideoRun(_ model: CreateModel, navigation: Navigation, layouts: LayoutStore, presets: PresetStore) {
     let args = CommandLine.arguments
     func value(_ name: String) -> String? {
       guard let index = args.firstIndex(of: name), index + 1 < args.count else { return nil }
       return args[index + 1]
+    }
+    /// Every value of a flag that may repeat, in order.
+    func values(_ name: String) -> [String] {
+      args.indices.filter { args[$0] == name && $0 + 1 < args.count }.map { args[$0 + 1] }
     }
     Task { @MainActor in
       let started = Date()
@@ -281,7 +288,8 @@ extension Automation {
         }
         model.moodboard.add(ImageLoader.fitted(image, maxSide: Moodboard.maxSide))
       }
-      if let path = value("--audio") {
+      let audioPaths = values("--audio")
+      if let path = audioPaths.first {
         do {
           try model.audio.set(URL(fileURLWithPath: path))
           log("audio \(model.audio.name), \(model.audio.duration) s")
@@ -300,6 +308,27 @@ extension Automation {
       log("imported “\(media.name)”: \(media.width)×\(media.height), \(media.frameCount) frames at \(String(format: "%.3f", media.framesPerSecond)) fps, step \(item.id.logicalTime)")
       model.canvasMode = .edit
       _ = await wait(seconds: 10) { model.referenceClip?.tensorId == item.tensorId }
+      // The moodboard after Picture 1: each further video, linked once it's in the project, then
+      // each further audio file.
+      let moreVideos = values("--video").dropFirst().map { URL(fileURLWithPath: $0) }
+      if !moreVideos.isEmpty {
+        let before = model.moodboard.items.count
+        model.importVideosToMoodboard(moreVideos.map { ($0, $0.deletingPathExtension().lastPathComponent, false, nil) })
+        await model.videoImportFinished()
+        guard model.moodboard.items.count == before + moreVideos.count else {
+          log("FAIL the moodboard videos weren't all added (\(model.errorMessage ?? model.statusNote ?? ""))")
+          return finish(false)
+        }
+        log("moodboard videos: \(moreVideos.map(\.lastPathComponent).joined(separator: ", "))")
+      }
+      let moreAudio = audioPaths.dropFirst().map { URL(fileURLWithPath: $0) }
+      if !moreAudio.isEmpty {
+        guard await model.addAudioToMoodboard(moreAudio.map { ($0, nil) }) == moreAudio.count else {
+          log("FAIL the moodboard audio files weren't all added (\(model.errorMessage ?? model.statusNote ?? ""))")
+          return finish(false)
+        }
+        log("moodboard audio: \(moreAudio.map(\.lastPathComponent).joined(separator: ", "))")
+      }
       if let problem = model.referenceVideoProblem {
         log("FAIL \(problem)")
         return finish(false)
@@ -346,6 +375,10 @@ extension Automation {
       }
       log(String(format: "made step %lld (tensor %lld): %d frames in %.1f s", made.id.logicalTime, made.tensorId, clip.frames.count, seconds))
       log(clip.audioId != nil ? "the result has sound" : "the result has no sound")
+      let record = await model.history.project.read { project -> [ProjectMapping.Ref2VAReferenceRecord]? in
+        project.profile(at: made.id)?.ref2vaReferences
+      }
+      log("step record: \(record.map { $0.map { "\($0.kind)\($0.sound == true ? "+sound" : "")" }.joined(separator: ", ") } ?? "none")")
       if args.contains("--digest") {
         let project = model.history.project
         let frameIds = clip.frames

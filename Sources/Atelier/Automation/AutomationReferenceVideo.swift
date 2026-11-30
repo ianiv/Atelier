@@ -310,7 +310,7 @@ extension Automation {
   /// same clip, linked) and an audio entry take their labels in request order ("Audio 2 · Video 2",
   /// "Audio 3", the Audio box "Audio 4"); `screenRequest()` sends them in board order; a clip of
   /// another project is shown and left out; a fourth audio file is refused; the Moodboard entry
-  /// History records brings them back, and a saved queue flags the job it can't keep yet. Leaves
+  /// History records brings them back, and a saved queue brings back a job with them. Leaves
   /// the board as it found it.
   static func boardMediaChecks(
     _ model: CreateModel, clip: HistoryItem, settings: PipelineConfiguration, check: (Bool, String) -> Void,
@@ -354,7 +354,7 @@ extension Automation {
       switch entry {
       case .picture: "picture"
       case .clip(let video): video.sourceTensorId == clip.tensorId && video.project == project ? "clip" : "other clip"
-      case .audio(let url): FileManager.default.fileExists(atPath: url.path) ? "audio" : "missing audio"
+      case .audio(let url, _): FileManager.default.fileExists(atPath: url.path) ? "audio" : "missing audio"
       }
     }
     check(sent == ["picture", "clip", "audio"], "screenRequest sends them in board order (\(sent))")
@@ -417,7 +417,26 @@ extension Automation {
     if let job {
       let folder = URL.temporaryDirectory.appending(path: "Atelier-BoardMediaQueue-\(UUID().uuidString)", directoryHint: .isDirectory)
       SavedQueue.save([job], in: folder)
-      check(SavedQueue.load(from: folder).first?.leavesOutBoardReferences == true, "a saved queue flags it rather than run it without them")
+      let saved = SavedQueue.load(from: folder)
+      let restored = await model.savedRequests(saved).first?.request
+      let kept = restored?.references.map { entry -> String in
+        switch entry {
+        case .picture: "picture"
+        case .clip(let video): video.sourceTensorId == clip.tensorId && video.project == project ? "clip" : "other clip"
+        case .audio(let url, _): copies.contains(url) && FileManager.default.fileExists(atPath: url.path) ? "audio" : "other audio"
+        }
+      } ?? []
+      check(
+        saved.first?.leavesOutBoardReferences == false && kept == ["picture", "clip", "audio"],
+        "a saved queue brings it back with its clip and its audio copy (\(kept))")
+      // Its copy gone, it can't come back as it was queued: left out at launch.
+      if let copy = copies.first {
+        let aside = copy.appendingPathExtension("aside")
+        try? FileManager.default.moveItem(at: copy, to: aside)
+        SavedQueue.save([job], in: folder)
+        check(SavedQueue.load(from: folder).first?.leavesOutBoardReferences == true, "without its audio copy it's left out")
+        try? FileManager.default.moveItem(at: aside, to: copy)
+      }
       try? FileManager.default.removeItem(at: folder)
       _ = model.queue.removeWaiting(job.id)
     }

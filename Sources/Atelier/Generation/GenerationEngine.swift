@@ -601,7 +601,7 @@ actor GenerationEngine {
               "A moodboard clip has \(clip.frameCount) frames, which isn't a whole reference (17 n + 5, at least 22) for a \(numFrames)-frame run.")
           }
           items.append(.clip(tensor, soundtrack: clip.soundtrack))
-        case .audio(let url):
+        case .audio(let url, _):
           items.append(.audio(try waveform(url, sampleRate: sampleRate)))
         }
       }

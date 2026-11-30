@@ -69,4 +69,39 @@ struct MoodboardTests {
     #expect(board.items.map(\.kind) == [.clip(project: "A2", tensorId: 7), .image, .clip(project: "A2", tensorId: 5), .clip(project: "B", tensorId: 6)])
     #expect(!board.renameProject(from: "A", to: "A2") && changes == 0)
   }
+
+  /// A board kept from before renames (an undo step's) follows them in order, and a name follows
+  /// a chain of renames; another project's clips stay.
+  @Test func snapshotsFollowRenames() throws {
+    let thumbnail = try CanvasRefineTests.pattern(width: 16, height: 16)
+    let items = [
+      MoodboardItem(image: thumbnail, kind: .clip(project: "A", tensorId: 1)), MoodboardItem(image: thumbnail),
+      MoodboardItem(image: thumbnail, kind: .clip(project: "B", tensorId: 2)),
+    ]
+    let renames = [(old: "A", new: "A2"), (old: "C", new: "D"), (old: "A2", new: "A3")]
+    #expect(Moodboard.relabeled(items, renames: renames).map(\.kind) == [.clip(project: "A3", tensorId: 1), .image, .clip(project: "B", tensorId: 2)])
+    #expect(Moodboard.relabeled(items, renames: renames.dropFirst()).map(\.kind) == items.map(\.kind), "renames before it don't apply")
+    #expect(CreateModel.following("A", renames: renames) == "A3" && CreateModel.following("B", renames: renames) == "B")
+  }
+
+  /// A drop's videos go after whatever came before them in the drop, however their imports went:
+  /// a video that wasn't added hands its place to the next, and an item gone since puts it at the end.
+  @Test func dropAnchorsKeepTheDropsOrder() {
+    let (x, image, audio) = (UUID(), UUID(), UUID())
+    let v0 = UUID(), v2 = UUID()
+    // Board before the drop: [x]. Dropped: video 0, image, video 1 (failed), video 2, audio.
+    let anchors: [Moodboard.Anchor] = [.after(x), .after(image), .afterVideo(1)]
+    func index(_ video: Int, board: [UUID], added: [UUID?]) -> Int {
+      Moodboard.insertionIndex(for: anchors[video], board: board, videos: added, anchors: anchors)
+    }
+    #expect(index(0, board: [x, image, audio], added: []) == 1)
+    #expect(index(1, board: [x, v0, image, audio], added: [v0]) == 3)
+    // Video 1 wasn't added: video 2 goes where it would have.
+    #expect(index(2, board: [x, v0, image, audio], added: [v0, nil]) == 3)
+    // The image was removed meanwhile: the end.
+    #expect(index(1, board: [x, v0, audio], added: [v0]) == 3)
+    // An empty board: the front.
+    #expect(Moodboard.insertionIndex(for: .after(nil), board: [image], videos: [], anchors: []) == 0)
+    _ = v2
+  }
 }

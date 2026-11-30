@@ -136,7 +136,7 @@ struct Ref2VAReferencesTests {
     #expect(!Ref2VAReferences.needsOrder(canvasHasSound: false, board: []))
     #expect(!Ref2VAReferences.needsOrder(canvasHasSound: false, board: [.picture, .picture]))
     #expect(Ref2VAReferences.needsOrder(canvasHasSound: true, board: []))
-    #expect(Ref2VAReferences.needsOrder(canvasHasSound: false, board: [.picture, .audio(URL(fileURLWithPath: "/tmp/a.wav"))]))
+    #expect(Ref2VAReferences.needsOrder(canvasHasSound: false, board: [.picture, .audio(URL(fileURLWithPath: "/tmp/a.wav"), name: "a.wav")]))
     #expect(Ref2VAReferences.needsOrder(canvasHasSound: false, board: [.clip(ReferenceVideo(sourceTensorId: 1, project: "P"))]))
   }
 

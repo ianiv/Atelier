@@ -422,4 +422,40 @@ struct InputEntryTests {
     #expect(!HistoryStore.isDuplicate(HistoryStore.EntrySignature(canvasTensorId: nil, mask: nil, moodboard: [mood], media: [unwritten]), of: entry))
     #expect(!HistoryStore.isDuplicate(HistoryStore.EntrySignature(canvasTensorId: nil, mask: nil, moodboard: [mood]), of: entry))
   }
+
+  /// A Ref2VA run's step records its references (`ref2va_references`): its moodboard audio is the
+  /// same `audio_<id>` tensor an entry holding that sound has, kept while either names it, and its
+  /// board comes back from it (`Project.moodboardMedia`).
+  @Test func runReferencesShareAudioWithEntries() async throws {
+    let project = try Self.project()
+    let first = try await Self.generated(project, after: nil)
+    var samples = Tensor<Float>(.CPU, .WC(1, 300))
+    for index in 0..<300 { samples[0, index] = Float(index % 11) }
+    let entry = try await project.appendEntry(
+      reason: .moodboard, keyed: true, canvas: .step(tensorId: first.tensorId), mask: nil, moodboard: [],
+      media: [.audio(samples, sampleRate: 16_000, name: "voice.wav", index: 0)],
+      thumbnail: CanvasRefineTests.pattern(width: 8, height: 8), model: "m", prompt: "", negativePrompt: "", seed: 0,
+      settings: [:], createdAt: Date(), after: first.tensorId)
+    let shared = try #require(entry.media.first?.audioTensorName)
+    let run = try await project.appendClip(
+      frames: [Self.tensor(), Self.tensor()], clip: Project.ClipContent(framesPerSecond: 24), model: "m", prompt: "run",
+      negativePrompt: "", seed: 1, settings: [:], createdAt: Date(), duration: 1,
+      moodboard: [Project.MoodboardTensor(tensor: Self.tensor(4), weight: 1)], after: entry.key,
+      references: [
+        .record(.canvasClip(tensorId: first.tensorId, sound: true)), .record(.picture(0)),
+        .audio(samples, sampleRate: 16_000, name: "voice.wav"), .record(.audioBox),
+      ])
+    let records = await project.read { $0.profile(at: run.id)?.ref2vaReferences }
+    #expect(records?.map(\.kind) == ["canvas_clip", "picture", "audio", "audio_box"])
+    #expect(records?[2].audioTensorName == shared, "the run shares the entry's sound")
+    #expect(records?.first?.sound == true)
+    let board = await project.read { $0.moodboardMedia(at: run.id) }
+    #expect(board.map(\.record.index) == [1] && board.first?.audio?.shape == [1, 300])
+
+    // The entry goes: the run keeps the sound. The run goes: so does the sound.
+    try await project.delete(tensorId: entry.key)
+    #expect(await project.read { $0.storedTensorNames() }.contains(shared))
+    _ = try await project.deleteClip(frames: try #require(run.clip?.frames))
+    #expect(!(await project.read { $0.storedTensorNames() }.contains(shared)))
+  }
 }

@@ -454,7 +454,7 @@ struct RemoteReferenceVideoTests {
     request.referenceVideo?.soundtrack = Tensor<Float>(Array(repeating: 0, count: 4), .CPU, .NC(1, 4))
     #expect(RemoteBackend.sendsRef2VAReferences(request))
     request.referenceVideo = nil
-    request.references = [.picture, .audio(URL(fileURLWithPath: "/tmp/a.wav"))]
+    request.references = [.picture, .audio(URL(fileURLWithPath: "/tmp/a.wav"), name: "a.wav")]
     #expect(RemoteBackend.sendsRef2VAReferences(request))
   }
 

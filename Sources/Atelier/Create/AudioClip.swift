@@ -20,7 +20,7 @@ final class AudioClip {
   private(set) var waveform: [Float] = []
 
   /// Scripted runs keep their own, so they leave the user's audio and queued jobs alone.
-  private static var folder: URL {
+  private nonisolated static var folder: URL {
     SessionState.isEnabled
       ? URL.applicationSupportDirectory.appending(path: "Atelier/Audio", directoryHint: .isDirectory)
       : URL.temporaryDirectory.appending(path: "Atelier-Automation-Audio", directoryHint: .isDirectory)
@@ -94,7 +94,7 @@ final class AudioClip {
     return failure == nil ? copy : nil
   }
 
-  private static var snapshots: URL {
+  private nonisolated static var snapshots: URL {
     folder.appending(path: "Jobs", directoryHint: .isDirectory)
   }
 
@@ -102,6 +102,11 @@ final class AudioClip {
   static func newSnapshotFile(extension fileExtension: String) -> URL {
     try? FileManager.default.createDirectory(at: snapshots, withIntermediateDirectories: true)
     return snapshots.appending(path: UUID().uuidString).appendingPathExtension(fileExtension)
+  }
+
+  /// Whether `url` is one of the copies jobs take (`newSnapshotFile`).
+  nonisolated static func isSnapshot(_ url: URL) -> Bool {
+    url.deletingLastPathComponent().standardizedFileURL == snapshots.standardizedFileURL
   }
 
   /// Removes a job's copy. Any other file (a saved job's audio can be elsewhere) stays.

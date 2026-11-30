@@ -216,14 +216,16 @@ final class Moodboard {
 
   /// Adds a link to the History clip `tensorId` of `project`, shown by `thumbnail` (its first
   /// frame), at `index` (the end by default; a drop's place among what it brought). A clip already
-  /// on the board isn't added again.
-  func addClip(project: String, tensorId: Int64, thumbnail: CGImage, at index: Int? = nil) {
-    guard !items.contains(where: { $0.kind == .clip(project: project, tensorId: tensorId) }) else { return }
+  /// on the board isn't added again. Returns the new item's id.
+  @discardableResult
+  func addClip(project: String, tensorId: Int64, thumbnail: CGImage, at index: Int? = nil) -> MoodboardItem.ID? {
+    guard !items.contains(where: { $0.kind == .clip(project: project, tensorId: tensorId) }) else { return nil }
     let item = MoodboardItem(
       image: ImageLoader.fitted(thumbnail, maxSide: Self.maxSide), kind: .clip(project: project, tensorId: tensorId))
     items.insert(item, at: min(max(index ?? items.count, 0), items.count))
     save()
     onChange?()
+    return item.id
   }
 
   /// Why an audio file wasn't added.
@@ -320,14 +322,54 @@ final class Moodboard {
   @discardableResult
   func renameProject(from old: String, to name: String) -> Bool {
     guard old != name else { return false }
-    var changed = false
-    for index in items.indices {
-      guard case .clip(let project, let tensorId) = items[index].kind, project == old else { continue }
-      items[index].kind = .clip(project: name, tensorId: tensorId)
-      changed = true
+    let relabeled = Self.relabeled(items, renames: [(old, name)])
+    guard relabeled.map(\.kind) != items.map(\.kind) else { return false }
+    items = relabeled
+    save()
+    return true
+  }
+
+  /// `items` with their clips' project names following `renames`, in the order they were made
+  /// (a board kept from before them, such as an undo step's).
+  nonisolated static func relabeled(_ items: [MoodboardItem], renames: some Sequence<(old: String, new: String)>) -> [MoodboardItem] {
+    items.map { item in
+      guard case .clip(var project, let tensorId) = item.kind else { return item }
+      for rename in renames where rename.old == project { project = rename.new }
+      var item = item
+      item.kind = .clip(project: project, tensorId: tensorId)
+      return item
     }
-    if changed { save() }
-    return changed
+  }
+
+  /// Where an entry goes on the board relative to what was there or added before it (a drop's
+  /// videos, which join after their import, `CreateModel.importVideosToMoodboard`).
+  nonisolated enum Anchor: Equatable, Sendable {
+    /// After the item `id`; the front for nil.
+    case after(UUID?)
+    /// After the `index`-th video of the same import, or where that one would have gone.
+    case afterVideo(Int)
+  }
+
+  /// The board index `anchor` puts an entry at: after its item when that's still on the board
+  /// (the end when it's gone), after a video of the same import that was added, else where that
+  /// one was anchored. `videos` is the id each video of the import was added as (nil for one that
+  /// wasn't: failed, or already on the board), `anchors` theirs.
+  nonisolated static func insertionIndex(for anchor: Anchor, board: [UUID], videos: [UUID?], anchors: [Anchor]) -> Int {
+    var anchor = anchor
+    // Each video anchors to an earlier one, so this ends; the bound only guards a bad list.
+    for _ in 0...anchors.count {
+      switch anchor {
+      case .after(nil):
+        return 0
+      case .after(let id?):
+        return board.firstIndex(of: id).map { $0 + 1 } ?? board.count
+      case .afterVideo(let index):
+        guard videos.indices.contains(index), anchors.indices.contains(index) else { return board.count }
+        if let id = videos[index], let found = board.firstIndex(of: id) { return found + 1 }
+        anchor = anchors[index]
+      }
+    }
+    return board.count
   }
 
   /// Puts an image at `index` (the front, for MiniMax H3 FL2VA's last frame).
@@ -765,20 +807,24 @@ struct MoodboardColumn: View {
     guard !providers.isEmpty else { return false }
     shown = true
     Task {
-      // Videos come in last (each is brought into the project first): each keeps its place among
-      // what was dropped, counting the videos before it, so the board follows the drop's order.
-      var videos: [(url: URL, name: String, moving: Bool, index: Int?)] = []
+      // Videos come in last (each is brought into the project first): each is anchored after
+      // whatever came before it in the drop, so the board follows the drop's order however the
+      // imports go.
+      var videos: [(url: URL, name: String, moving: Bool, anchor: Moodboard.Anchor?)] = []
+      var previous = Moodboard.Anchor.after(model.moodboard.items.last?.id)
       var failed = 0
       for provider in providers {
         switch try? await MoodboardDrop.load(provider) {
         case .clip(let link):
-          await model.addClipToMoodboard(project: link.project, tensorId: link.tensorId)
+          if let id = await model.addClipToMoodboard(project: link.project, tensorId: link.tensorId) { previous = .after(id) }
         case .image(let image):
           model.moodboard.add(image.image)
+          previous = .after(model.moodboard.items.last?.id)
         case .video(let url, let name):
-          videos.append((url, name, true, model.moodboard.items.count + videos.count))
+          videos.append((url, name, true, previous))
+          previous = .afterVideo(videos.count - 1)
         case .audio(let url, let name):
-          await model.addAudioToMoodboard([(url, name)])
+          if await model.addAudioToMoodboard([(url, name)]) > 0 { previous = .after(model.moodboard.items.last?.id) }
           try? FileManager.default.removeItem(at: url)
         case nil:
           failed += 1

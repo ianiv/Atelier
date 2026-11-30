@@ -52,14 +52,21 @@ struct SavedQueueTests {
     }
   }
 
-  /// A job that took clips or audio files from the moodboard (H3 Ref2VA) says so, since this file
-  /// doesn't keep them yet: restoring leaves it out rather than run it without them.
-  @Test func boardReferencesAreFlagged() throws {
+  /// Moodboard references read from a saved queue are checked: an audio file anywhere but the
+  /// queue's own copies, a clip without a step, an unknown kind, or pictures that don't match the
+  /// images kept with it leave the job out.
+  @Test func hostileBoardReferencesLeaveTheJobOut() throws {
     try withTestFolder { folder in
-      let flagged = entry().replacingOccurrences(of: #""moodboardWeights":[]"#, with: #""moodboardWeights":[],"boardReferences":2"#)
-      try write([entry(), flagged], to: folder)
+      func with(_ references: String) -> String {
+        entry().replacingOccurrences(of: #""moodboardWeights":[]"#, with: #""moodboardWeights":[],"references":\#(references)"#)
+      }
+      try write(
+        [
+          entry(), with(#"[{"kind":"audio","audio":"file:///etc/passwd"}]"#), with(#"[{"kind":"clip"}]"#),
+          with(#"[{"kind":"script"}]"#), with(#"[{"kind":"picture"}]"#), with(#"[{"kind":"clip","tensorId":9}]"#),
+        ], to: folder)
       let jobs = SavedQueue.load(from: folder, projectExists: { _ in true })
-      #expect(jobs.map(\.leavesOutBoardReferences) == [false, true])
+      #expect(jobs.map(\.leavesOutBoardReferences) == [false, true, true, true, true, false])
     }
   }
 

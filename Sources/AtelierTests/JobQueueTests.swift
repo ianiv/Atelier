@@ -86,7 +86,7 @@ struct JobQueueTests {
     var request = try await request()
     request.references = [
       .picture, .clip(ReferenceVideo(sourceTensorId: 3, project: "A")), .clip(ReferenceVideo(sourceTensorId: 4, project: "B")),
-      .audio(URL(filePath: "/tmp/a.wav")),
+      .audio(URL(filePath: "/tmp/a.wav"), name: "a.wav"),
     ]
     let queue = JobQueue()
     queue.append([request, request], currentTensorId: nil, project: "A")
@@ -99,6 +99,41 @@ struct JobQueueTests {
       #expect(projects == [nil, "A2", "B", nil])
     }
     #expect(running.project == "A")
+  }
+
+  /// A saved queue keeps a job's moodboard references (H3 Ref2VA's): its pictures, clips (by step,
+  /// in its project) and audio files (the job's own copies, kept where they are), in board order;
+  /// one whose audio copy is gone is left out rather than run under other labels.
+  @Test func aSavedQueueKeepsMoodboardReferences() async throws {
+    var request = try await request()
+    request.moodboard = [GenerationEngine.Reference(image: smallImage(), weight: 1)]
+    let copy = AudioClip.newSnapshotFile(extension: "wav")
+    try Data("RIFF".utf8).write(to: copy)
+    defer { AudioClip.removeSnapshot(copy) }
+    request.references = [.clip(ReferenceVideo(sourceTensorId: 3, project: "A")), .picture, .audio(copy, name: "voice.wav")]
+    let queue = JobQueue()
+    queue.append([request], currentTensorId: nil, project: "A")
+    #expect(queue.waiting.first?.request?.audioCopies == [copy])
+    try withTestFolder { folder in
+      SavedQueue.save(queue.waiting, in: folder)
+      let saved = try #require(SavedQueue.load(from: folder, projectExists: { _ in true }).first)
+      #expect(!saved.leavesOutBoardReferences)
+      let restored = saved.request(configuration: request.configuration)
+      let kinds = restored.references.map { entry -> String in
+        switch entry {
+        case .picture: "picture"
+        case .clip(let clip): "clip \(clip.sourceTensorId ?? 0) \(clip.project ?? "")"
+        case .audio(let url, let name): url == copy ? "audio \(name)" : "other audio"
+        }
+      }
+      #expect(kinds == ["clip 3 A", "picture", "audio voice.wav"])
+      #expect(restored.moodboard.count == 1 && restored.audioCopies == [copy])
+
+      // Its copy gone, it can't come back as queued.
+      SavedQueue.save(queue.waiting, in: folder)
+      try FileManager.default.removeItem(at: copy)
+      #expect(SavedQueue.load(from: folder, projectExists: { _ in true }).first?.leavesOutBoardReferences == true)
+    }
   }
 
   @Test func runAgainKeepsTheProjectUnlessItWasDeleted() async throws {

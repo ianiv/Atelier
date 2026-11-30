@@ -915,7 +915,7 @@ final class CreateModel {
       switch item.kind {
       case .image: entries.append(.picture)
       case .clip(let project, let tensorId): entries.append(.clip(ReferenceVideo(sourceTensorId: tensorId, project: project)))
-      case .audio(let audio): entries.append(.audio(audio.file))
+      case .audio(let audio): entries.append(.audio(audio.file, name: audio.name))
       }
     }
     return entries.contains { if case .picture = $0 { false } else { true } } ? entries : []
@@ -1530,20 +1530,22 @@ final class CreateModel {
   /// Adds the History clip `tensorId` of `project` to the moodboard as a link (a drag from History
   /// or the Recent strip): H3 Ref2VA's next reference video, read from the project when a run
   /// starts. Only a clip of the open project: a run reads its references from its own project.
-  func addClipToMoodboard(project: String, tensorId: Int64) async {
+  /// Returns the new entry's id.
+  @discardableResult
+  func addClipToMoodboard(project: String, tensorId: Int64) async -> MoodboardItem.ID? {
     guard takesBoardMedia else {
       statusNote = Self.boardMediaNote
-      return
+      return nil
     }
     guard project == history.project.name, let item = history.item(tensorId: tensorId), item.isVideo else {
       errorMessage = "Only a video of this project can go on the moodboard."
-      return
+      return nil
     }
     guard let thumbnail = await history.image(for: item), project == history.project.name else {
       errorMessage = "Couldn't read the video's first frame."
-      return
+      return nil
     }
-    moodboard.addClip(project: project, tensorId: tensorId, thumbnail: thumbnail)
+    return moodboard.addClip(project: project, tensorId: tensorId, thumbnail: thumbnail)
   }
 
   /// Audio files picked or dropped for the moodboard (H3 Ref2VA's audio references), each copied
@@ -1582,12 +1584,14 @@ final class CreateModel {
   /// video dropped on the canvas is (`HistoryStore.importVideo`), and the moodboard links to it,
   /// a reference read from the project when a run starts. The canvas and the step the next run
   /// follows stay as they were. `moving` files are the app's own copies (a drop's), moved in.
-  /// In the background with a note in the status bar; another import or project stops it.
+  /// In the background with a note in the status bar; another import or project stops it, but a
+  /// video already in the project still joins the board, and one stopped before is said. A rename
+  /// meanwhile is followed (`projectRenames`).
   ///
-  /// `index`, when given, is each video's place on the board (a drop's, among the images and audio
-  /// it brought, which go on at once): the videos follow in order, so the board, and its labels,
-  /// keep the drop's order.
-  func importVideosToMoodboard(_ files: [(url: URL, name: String, moving: Bool, index: Int?)]) {
+  /// `anchor`, when given, is where each video goes among what came with it (a drop's images and
+  /// audio, which go on at once, and its other videos: `Moodboard.Anchor`), so the board, and its
+  /// labels, keep the drop's order; nil puts it at the end.
+  func importVideosToMoodboard(_ files: [(url: URL, name: String, moving: Bool, anchor: Moodboard.Anchor?)]) {
     guard !files.isEmpty else { return }
     guard takesBoardMedia else {
       for file in files where file.moving { try? FileManager.default.removeItem(at: file.url) }
@@ -1598,33 +1602,78 @@ final class CreateModel {
     statusNote = Self.importingVideoNote
     let history = history
     let projectName = history.project.name
+    let renamesBefore = projectRenames.count
+    let anchors = files.map { $0.anchor ?? .after(nil) }
     let id = UUID()
     let task = Task { [weak self] in
       defer { for file in files where file.moving { try? FileManager.default.removeItem(at: file.url) } }
       var failures: [String] = []
-      for file in files {
+      var added: [MoodboardItem.ID?] = []
+      var stopped = 0
+      for (index, file) in files.enumerated() {
+        guard !Task.isCancelled else {
+          stopped = files.count - index
+          break
+        }
+        let item: HistoryItem
         do {
           let current = history.currentTensorId
-          let item = try await history.importVideo(file.url, name: file.name, moving: file.moving, after: current)
+          item = try await history.importVideo(file.url, name: file.name, moving: file.moving, after: current)
           // A reference, not where the next run starts: the step it follows stays.
           if let current, history.currentTensorId == item.tensorId { history.setCurrent(tensorId: current, exact: true) }
-          guard let self, !Task.isCancelled, self.videoImport?.id == id, history.project.name == projectName else { return }
-          if let thumbnail = await history.image(for: item) {
-            self.moodboard.addClip(project: projectName, tensorId: item.tensorId, thumbnail: thumbnail, at: file.index)
-          } else {
-            failures.append("\(file.name): its first frame didn't read")
-          }
         } catch {
-          guard !Task.isCancelled else { return }
+          if Task.isCancelled {
+            stopped = files.count - index
+            break
+          }
           failures.append("\(file.name): \(error.localizedDescription)")
+          added.append(nil)
+          continue
         }
+        // In the project now: it joins the board even if the import was stopped meanwhile, under
+        // the project's name now (a rename since is followed).
+        guard let self else { return }
+        let name = Self.following(projectName, renames: self.projectRenames.dropFirst(renamesBefore))
+        // Another project is open now: the rest aren't brought in, and that's said.
+        guard history.project.name == name else {
+          stopped = files.count - index
+          break
+        }
+        guard let thumbnail = await history.image(for: item) else {
+          failures.append("\(file.name): its first frame didn't read")
+          added.append(nil)
+          continue
+        }
+        let at = file.anchor.map { _ in
+          Moodboard.insertionIndex(for: anchors[index], board: self.moodboard.items.map(\.id), videos: added, anchors: anchors)
+        }
+        added.append(self.moodboard.addClip(project: name, tensorId: item.tensorId, thumbnail: thumbnail, at: at))
       }
-      guard let self, self.videoImport?.id == id else { return }
-      self.videoImport = nil
-      self.finishVideoImport()
+      guard let self else { return }
+      if self.videoImport?.id == id {
+        self.videoImport = nil
+        self.finishVideoImport()
+      }
       if !failures.isEmpty { self.errorMessage = "Couldn't bring in \(failures.joined(separator: "; "))." }
+      // Stopped by another project or import: the videos it didn't get to are said, not dropped unseen.
+      if stopped > 0 {
+        self.statusNote = stopped == 1
+          ? "A video for the moodboard wasn't brought in: the import stopped. Add it again."
+          : "\(stopped) videos for the moodboard weren't brought in: the import stopped. Add them again."
+      }
     }
     videoImport = (id, task)
+  }
+
+  /// The renames made since a task began, in order (`projectRenamed`), so one that outlasts a
+  /// rename (a video import, an undo step) names the project as it's called now.
+  @ObservationIgnored private(set) var projectRenames: [(old: String, new: String)] = []
+
+  /// `name` after `renames`, in order.
+  nonisolated static func following(_ name: String, renames: some Sequence<(old: String, new: String)>) -> String {
+    var name = name
+    for rename in renames where rename.old == name { name = rename.new }
+    return name
   }
 
   /// Images chosen in the Open panel: one for the canvas, any number for the moodboard.
@@ -1898,14 +1947,14 @@ final class CreateModel {
     guard SessionState.isEnabled else { return }
     await waitUntil { [history] in history.isLoaded }
     var saved = SavedQueue.load()
-    // A job that took clips or audio files from the moodboard can't come back as it was queued yet:
-    // left out, and said so, rather than run without them.
+    // A job whose moodboard clips or audio files can't all come back (an audio file's copy gone)
+    // would run under other labels than it was queued with: left out, and said so.
     let leftOut = saved.filter(\.leavesOutBoardReferences).count
     saved.removeAll(where: \.leavesOutBoardReferences)
     if leftOut > 0 {
       errorMessage = leftOut == 1
-        ? "A queued video that took clips or audio from the moodboard wasn't kept across the quit. Queue it again."
-        : "\(leftOut) queued videos that took clips or audio from the moodboard weren't kept across the quit. Queue them again."
+        ? "A queued video couldn't come back: an audio file it took from the moodboard is gone. Queue it again."
+        : "\(leftOut) queued videos couldn't come back: audio files they took from the moodboard are gone. Queue them again."
     }
     let requests = await savedRequests(saved)
     AudioClip.removeSnapshots(keeping: requests.flatMap(\.request.audioCopies))
@@ -2362,12 +2411,16 @@ final class CreateModel {
   /// controls aren't undoable, so after an image was added, removed or reweighted by hand the
   /// snapshot is stale: restoring it would silently take that back too. The step then does
   /// nothing, as a settings step from another model does (`registerUndo(restoring:)`).
+  ///
+  /// A project renamed since is followed: its clips in `snapshot` are relabelled (`projectRenames`).
   private func registerMoodboardUndo(
     restoring snapshot: [MoodboardItem], from made: [MoodboardItem], _ undoManager: UndoManager, actionName: String
   ) {
+    let renames = projectRenames.count
     undoManager.registerUndo(withTarget: self) { target in
       MainActor.assumeIsolated {
         let current = target.moodboard.items
+        let snapshot = Moodboard.relabeled(snapshot, renames: target.projectRenames.dropFirst(renames))
         guard current.count == made.count, zip(current, made).allSatisfy({ $0.id == $1.id && $0.weight == $1.weight }),
               target.moodboard.set(snapshot)
         else { return }
@@ -2511,13 +2564,13 @@ final class CreateModel {
     var copies: [URL] = []
     var references = request.references
     for (index, entry) in references.enumerated() {
-      guard let url = entry.audioURL else { continue }
+      guard case .audio(let url, let name) = entry else { continue }
       guard let copy = Moodboard.snapshot(url) else {
         copies.forEach(AudioClip.removeSnapshot)
         return false
       }
       copies.append(copy)
-      references[index] = .audio(copy)
+      references[index] = .audio(copy, name: name)
     }
     request.references = references
     return true
@@ -3947,6 +4000,7 @@ final class CreateModel {
     if configuration.useClipSound {
       reference.soundtrack = try await referenceSoundtrack(reference, configuration: configuration, job: job)
     }
+    reference.tookSound = reference.soundtrack != nil
     guard local else { return reference }
     let read = reference
     guard let made = await Task.detached(operation: { read.withTensor() }).value else {
@@ -4763,8 +4817,10 @@ extension CreateModel {
     pinnedProjects[old] = nil
     clientJobs.renameProject(from: old, to: name)
     // The moodboard's clips link to the project by name: they follow it, or they'd read as
-    // another project's and stop being sent.
+    // another project's and stop being sent. What was taken before (undo steps, imports under way)
+    // follows it through `projectRenames`.
     moodboard.renameProject(from: old, to: name)
+    projectRenames.append((old, name))
     guard let step = imageStep, step.project == old else { return }
     relabelsImageStep = true
     imageStep = (name, step.tensorId)
@@ -5084,17 +5140,6 @@ extension CreateModel {
   /// preview alone), its mask, and the whole moodboard. Nil until the project has loaded.
   func entryInput(_ reason: HistoryItem.EntryReason) -> HistoryStore.EntryInput? {
     guard history.isLoaded else { return nil }
-    // An audio file History can't keep (too long, or its copy gone) is recorded as left out: said
-    // now, and again if the entry is opened (`restoreMoodboard`).
-    let unkept = moodboard.items.filter { item in
-      guard case .audio(let audio) = item.kind else { return false }
-      return audio.duration > Project.maximumEntryAudioSeconds || !FileManager.default.fileExists(atPath: audio.file.path)
-    }.count
-    if unkept > 0 {
-      statusNote = unkept == 1
-        ? "An audio file on the moodboard is too long or unreadable to keep in History, so its Moodboard entry leaves it out."
-        : "\(unkept) audio files on the moodboard are too long or unreadable to keep in History, so its Moodboard entry leaves them out."
-    }
     let canvas = entryCanvas()
     let styled = generationPrompts
     return HistoryStore.EntryInput(
@@ -5176,6 +5221,14 @@ extension CreateModel {
         let item = try await history.saveEntry(
           input, after: parent, makeCurrent: followsCurrent, write: write, claim: claim)
         if let item { lastEntryKey = item.tensorId }
+        // An audio file History couldn't keep (too long, or it didn't read) is recorded as left
+        // out: said once, as the entry is written, and again if it's opened (`restoreMoodboard`).
+        let unkept = item?.entryMedia.count { $0.kind == "left_out" } ?? 0
+        if unkept > 0 {
+          statusNote = unkept == 1
+            ? "An audio file on the moodboard is too long or unreadable to keep in History, so its Moodboard entry leaves it out."
+            : "\(unkept) audio files on the moodboard are too long or unreadable to keep in History, so its Moodboard entry leaves them out."
+        }
         landed?(item)
       } catch {
         errorMessage = "Couldn't record the change in History: \(error.localizedDescription)"

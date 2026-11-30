@@ -697,7 +697,7 @@ final class HistoryStore {
         model: request.model, prompt: request.prompt, negativePrompt: request.negativePrompt,
         seed: request.seed, settings: dump, createdAt: finishedAt,
         duration: finishedAt.timeIntervalSince(startedAt), timings: timings, moodboard: moodboard,
-        inputTensorId: inputTensorId, after: parentTensorId)
+        inputTensorId: inputTensorId, after: parentTensorId, references: await Self.runReferences(request))
     } else {
       // A layered refine's bottom layer is its input's image, the step just found or saved.
       var refined = refined
@@ -762,6 +762,43 @@ final class HistoryStore {
       let tree = project.tree(items: false)
       return tree.step(tensorId: key).flatMap { tree.steps[$0]?.tensorId }
     }
+  }
+
+  /// An H3 Ref2VA run's references for its step's record (`ProjectMapping.Ref2VAReferenceRecord`),
+  /// in the order it took them: the canvas (its reference clip, whether its sound went in, or the
+  /// canvas picture), the moodboard's entries (`request.references`, else its pictures), the Audio
+  /// box last. A moodboard audio file's sound is read from the job's copy, to be kept in the
+  /// project; one that doesn't read is recorded as left out. Empty for other models.
+  @concurrent nonisolated static func runReferences(_ request: GenerationEngine.Request) async -> [Project.RunReference] {
+    guard request.configuration.videoModel?.takesReferences == true else { return [] }
+    var references: [Project.RunReference] = []
+    if let video = request.referenceVideo, let id = video.sourceTensorId {
+      references.append(.record(.canvasClip(tensorId: id, sound: video.tookSound)))
+    } else if request.canvas != nil {
+      references.append(.record(.canvasPicture))
+    }
+    if request.references.isEmpty {
+      references += request.moodboard.indices.map { .record(.picture($0)) }
+    } else {
+      var pictures = 0
+      for entry in request.references {
+        switch entry {
+        case .picture:
+          references.append(.record(.picture(pictures)))
+          pictures += 1
+        case .clip(let video):
+          if let id = video.sourceTensorId { references.append(.record(.clip(tensorId: id, sound: video.tookSound))) }
+        case .audio(let url, let name):
+          if let read = EntryAudio.samples(of: url) {
+            references.append(.audio(read.samples, sampleRate: read.sampleRate, name: name))
+          } else {
+            references.append(.record(.leftOut(name: name)))
+          }
+        }
+      }
+    }
+    if request.audio != nil { references.append(.record(.audioBox)) }
+    return references
   }
 
   /// A step's moodboard images and weights (empty when it had none).

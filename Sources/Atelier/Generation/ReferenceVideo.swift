@@ -36,6 +36,10 @@ nonisolated struct ReferenceVideo: Sendable {
   /// samples] PCM at the run's model's sample rate, from the clip's start. Read with the frames
   /// when the job starts (`CreateModel.run`); the engine cuts it to the run's length.
   var soundtrack: Tensor<Float>?
+  /// Whether its soundtrack went in with it (read when the job started): what its labels counted,
+  /// kept once the sound itself is let go (`released`), for the step's record
+  /// (`ProjectMapping.Ref2VAReferenceRecord.sound`).
+  var tookSound = false
 
   /// The shortest clip the engine takes as a reference rather than a first frame (17 + 5).
   static let minimumFrames = 22
