@@ -372,7 +372,12 @@ struct InputEntryTests {
     let a = try await entry(
       [.clip(tensorId: run.tensorId, index: 0), .audio(sound(1), sampleRate: 16_000, name: "voice.wav", index: 1)], after: run.tensorId)
     let b = try await entry([.audio(sound(1), sampleRate: 16_000, name: "again.wav", index: 0)], after: a.key)
-    let c = try await entry([.audio(sound(2), sampleRate: 16_000, name: "other.wav", index: 0)], after: b.key)
+    let c = try await entry(
+      [.audio(sound(2), sampleRate: 16_000, name: "other.wav", index: 0), .leftOut(name: "long.wav", index: 1)], after: b.key)
+    // One it couldn't keep is recorded by its place alone, and read back without sound.
+    #expect(c.media.last == .leftOut(name: "long.wav", index: 1))
+    let lost = await project.read { $0.moodboardMedia(at: $0.tree(items: false).step(tensorId: c.key)!) }
+    #expect(lost.map(\.record.kind) == ["audio", "left_out"] && lost.last?.audio == nil)
     let shared = try #require(a.media.last?.audioTensorName)
     let other = try #require(c.media.first?.audioTensorName)
     #expect(a.media.first == .clip(tensorId: run.tensorId, index: 0))

@@ -297,8 +297,10 @@ struct ProjectMappingTests {
   @Test func moodboardMediaIsValidated() throws {
     let clip = ProjectMapping.MoodboardMediaRecord.clip(tensorId: 123_456_789, index: 2)
     let audio = ProjectMapping.MoodboardMediaRecord.audio(id: 4_100_000_000, sampleRate: 48_000, name: "voice.wav", index: 0)
-    let written = ProjectMapping.Profile(duration: 0, inputTensorId: nil, parentTensorId: 0, moodboardMedia: [clip, audio])
-    #expect(ProjectMapping.Profile(written.bytes)?.moodboardMedia == [audio, clip])
+    let lost = ProjectMapping.MoodboardMediaRecord.leftOut(name: "long.wav", index: 1)
+    let written = ProjectMapping.Profile(duration: 0, inputTensorId: nil, parentTensorId: 0, moodboardMedia: [clip, audio, lost])
+    #expect(ProjectMapping.Profile(written.bytes)?.moodboardMedia == [audio, lost, clip])
+    #expect(lost.audioTensorName == nil && !lost.isClip)
     #expect(String(decoding: written.bytes, as: UTF8.self).contains("\"moodboard_media\""))
 
     let hostile = """

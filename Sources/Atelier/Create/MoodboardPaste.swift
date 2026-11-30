@@ -283,13 +283,13 @@ struct MoodboardPasteButton: View {
         if takesAudio {
           PasteButton(payloadType: PastedMedia.self) { media in
             Task { @MainActor in
-              model.pasteIntoMoodboard(PastedMedia.Batch(media: media))
+              await model.pasteIntoMoodboard(PastedMedia.Batch(media: media))
             }
           }
         } else {
           PasteButton(payloadType: PastedImage.self) { images in
             Task { @MainActor in
-              model.pasteIntoMoodboard(PastedMedia.Batch(media: images.map { .image($0.image) }))
+              await model.pasteIntoMoodboard(PastedMedia.Batch(media: images.map { .image($0.image) }))
             }
           }
         }
@@ -302,7 +302,7 @@ struct MoodboardPasteButton: View {
     private func paste(takesAudio: Bool) {
       let items = Clipboard.items(takesAudio: takesAudio)
       let audioLimit = model.pastedAudioLimit
-      Task { model.pasteIntoMoodboard(await PastedMedia.load(items, takesAudio: takesAudio, audioLimit: audioLimit)) }
+      Task { await model.pasteIntoMoodboard(await PastedMedia.load(items, takesAudio: takesAudio, audioLimit: audioLimit)) }
     }
   #endif
 }

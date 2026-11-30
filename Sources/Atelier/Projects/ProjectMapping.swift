@@ -281,6 +281,11 @@ nonisolated enum ProjectMapping {
       MoodboardMediaRecord(kind: "audio", index: index, audioId: id, sampleRate: sampleRate, name: name)
     }
 
+    /// An audio file the entry couldn't keep (`Project.EntryMedia.leftOut`): only its place and name.
+    static func leftOut(name: String, index: Int) -> MoodboardMediaRecord {
+      MoodboardMediaRecord(kind: "left_out", index: index, name: name)
+    }
+
     var isClip: Bool { kind == "clip" }
     /// The audio's tensor name in the store.
     var audioTensorName: String? { kind == "audio" ? audioId.map { "audio_\($0)" } : nil }
@@ -305,6 +310,9 @@ nonisolated enum ProjectMapping {
         guard let audioId, Self.audioIds.contains(audioId), let sampleRate, (1_000...768_000).contains(sampleRate) else { return nil }
         let name = String((name ?? "").prefix(255))
         return .audio(id: audioId, sampleRate: sampleRate, name: name.isEmpty ? "Audio" : name, index: index)
+      case "left_out":
+        let name = String((name ?? "").prefix(255))
+        return .leftOut(name: name.isEmpty ? "Audio" : name, index: index)
       default:
         return nil
       }

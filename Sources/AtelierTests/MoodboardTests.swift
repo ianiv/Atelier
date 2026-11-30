@@ -52,4 +52,21 @@ struct MoodboardTests {
     board.set([])
     #expect(board.items.isEmpty && changes == 3)
   }
+
+  /// A renamed project's clips on the board follow it, so they're still its own (and sent); other
+  /// projects' clips and the images stay as they are; it isn't a change made on the board.
+  @Test func clipsFollowARename() throws {
+    let board = Moodboard()
+    board.add(try CanvasRefineTests.pattern(width: 32, height: 32))
+    let thumbnail = try CanvasRefineTests.pattern(width: 16, height: 16)
+    board.addClip(project: "A", tensorId: 5, thumbnail: thumbnail)
+    board.addClip(project: "B", tensorId: 6, thumbnail: thumbnail)
+    // A clip goes where it's put: a drop's place.
+    board.addClip(project: "A", tensorId: 7, thumbnail: thumbnail, at: 0)
+    var changes = 0
+    board.onChange = { changes += 1 }
+    #expect(board.renameProject(from: "A", to: "A2"))
+    #expect(board.items.map(\.kind) == [.clip(project: "A2", tensorId: 7), .image, .clip(project: "A2", tensorId: 5), .clip(project: "B", tensorId: 6)])
+    #expect(!board.renameProject(from: "A", to: "A2") && changes == 0)
+  }
 }

@@ -894,7 +894,11 @@ final class HistoryStore {
       switch item.kind {
       case .image: nil
       case .clip(_, let tensorId): .clip(tensorId: tensorId, index: index)
-      case .audio: ProjectMapping.MoodboardMediaRecord(kind: "audio", index: index, audioId: moodboardAudio[item.id] ?? -1)
+      case .audio(let audio):
+        // One History can't keep is recorded as left out (`EntryMediaSource`), as here.
+        audio.duration > Project.maximumEntryAudioSeconds || !FileManager.default.fileExists(atPath: audio.file.path)
+          ? ProjectMapping.MoodboardMediaRecord(kind: "left_out", index: index)
+          : ProjectMapping.MoodboardMediaRecord(kind: "audio", index: index, audioId: moodboardAudio[item.id] ?? -1)
       }
     }
     return EntrySignature(
@@ -1067,8 +1071,8 @@ final class HistoryStore {
       case .clip(let tensorId, let index):
         return .clip(tensorId: tensorId, index: index)
       case .audio(let url, let name, let index):
-        // A file that won't read, or longer than an entry keeps, is left out of it.
-        guard let read = EntryAudio.samples(of: url) else { return nil }
+        // A file that won't read, or longer than an entry keeps, is left out of it, its place kept.
+        guard let read = EntryAudio.samples(of: url) else { return .leftOut(name: name, index: index) }
         return .audio(read.samples, sampleRate: read.sampleRate, name: name, index: index)
       }
     }

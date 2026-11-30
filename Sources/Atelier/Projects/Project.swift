@@ -971,6 +971,9 @@ final nonisolated class Project: Sendable {
     case clip(tensorId: Int64, index: Int)
     /// Sound as PCM in [channels, samples] order at `sampleRate`, kept as an `audio_<id>` tensor.
     case audio(Tensor<Float>, sampleRate: Int, name: String, index: Int)
+    /// An audio file the entry couldn't keep (too long, or it didn't read): its place is recorded,
+    /// so opening the entry says it's missing rather than leave it out unseen.
+    case leftOut(name: String, index: Int)
   }
 
   /// What `appendEntry` wrote: the step, what finds it (its key, else its image), its image and
@@ -1215,6 +1218,8 @@ final nonisolated class Project: Sendable {
           switch item {
           case .clip(let tensorId, let index):
             records.append(.clip(tensorId: tensorId, index: index))
+          case .leftOut(let name, let index):
+            records.append(.leftOut(name: name, index: index))
           case .audio(let samples, let sampleRate, let name, let index):
             let digest = Self.audioDigest(samples)
             let band = ProjectMapping.MoodboardMediaRecord.audioIds

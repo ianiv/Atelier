@@ -331,7 +331,7 @@ extension Automation {
     model.settings = settings
     await model.addClipToMoodboard(project: project, tensorId: clip.tensorId)
     if let voice = audioFile(seconds: 3, name: "voice.wav") {
-      model.addAudioToMoodboard([voice])
+      await model.addAudioToMoodboard([voice])
       try? FileManager.default.removeItem(at: voice)
     }
     let kinds = model.moodboard.items.map { $0.isImage ? "image" : $0.isClip ? "clip" : "audio" }
@@ -371,7 +371,7 @@ extension Automation {
 
     // A fourth audio file is more than Ref2VA takes: Generate says so.
     let extra = (0..<2).compactMap { audioFile(seconds: 2.5, name: "extra\($0).wav") }
-    model.addAudioToMoodboard(extra)
+    await model.addAudioToMoodboard(extra)
     extra.forEach { try? FileManager.default.removeItem(at: $0) }
     check(
       !model.canGenerate && model.referenceVideoProblem?.contains("at most 3 audio files") == true,

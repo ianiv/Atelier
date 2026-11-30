@@ -1454,7 +1454,7 @@ final class CreateModel {
   /// it's empty, and the rest (all of them, with a file in the box) become moodboard audio entries,
   /// up to `pastedAudioLimit`. Like a drop it isn't undoable; the board's change is recorded in
   /// History as one Moodboard entry (`recordMoodboardChange`). The audio copies are removed.
-  func pasteIntoMoodboard(_ batch: PastedMedia.Batch) {
+  func pasteIntoMoodboard(_ batch: PastedMedia.Batch) async {
     defer { PastedMedia.removeCopies(batch.media) }
     var images = 0
     var audioFiles: [(url: URL, name: String)] = []
@@ -1474,10 +1474,12 @@ final class CreateModel {
     if let first = audioFiles.first {
       // The model may have changed since the clipboard was read.
       if takesBoardMedia {
-        let limit = pastedAudioLimit
-        var files = Array(audioFiles.prefix(limit))
-        let past = audioFiles.count - files.count + batch.moreAudio
-        if audio.url == nil {
+        // H3 Ref2VA takes `maximumAudioFiles` in all, the Audio box's and the board's: only as many
+        // as are left are added.
+        let onBoard = moodboard.items.filter { if case .audio = $0.kind { true } else { false } }.count
+        var room = max(Ref2VAReferences.maximumAudioFiles - onBoard - (audio.url != nil ? 1 : 0), 0)
+        var files = audioFiles
+        if audio.url == nil, room > 0 {
           do {
             try audio.set(first.url, name: first.name)
             audioUsed = true
@@ -1485,16 +1487,15 @@ final class CreateModel {
             problems.append("Couldn't use the audio: \(error.localizedDescription)")
           }
           files.removeFirst()
+          room -= 1
         }
-        for file in files {
-          do {
-            try moodboard.addAudio(file.url, name: file.name)
-            audioUsed = true
-          } catch {
-            problems.append("Couldn't add \(file.name): \(error.localizedDescription)")
-          }
+        let added = await addAudioToMoodboard(files.prefix(room).map { ($0.url, $0.name) })
+        if added > 0 { audioUsed = true }
+        let left = files.count - min(files.count, room) + batch.moreAudio
+        if left > 0 {
+          notes.append(
+            "Left out \(left) audio file\(left == 1 ? "" : "s"): MiniMax H3 Ref2VA takes \(Ref2VAReferences.maximumAudioFiles) in all, the Audio box's and the moodboard's.")
         }
-        if past > 0 { notes.append("Used the first \(limit) of \(audioFiles.count + batch.moreAudio) audio files.") }
       } else if videoModel?.takesAudio == true {
         do {
           try audio.set(first.url, name: first.name)
@@ -1546,19 +1547,35 @@ final class CreateModel {
   }
 
   /// Audio files picked or dropped for the moodboard (H3 Ref2VA's audio references), each copied
-  /// in as it's added.
-  func addAudioToMoodboard(_ urls: [URL]) {
+  /// in as it's added, in order. One too long for the board is left out with a note
+  /// (`Moodboard.AudioFailure`); one that won't read, with an error. Returns how many were added.
+  @discardableResult
+  func addAudioToMoodboard(_ files: [(url: URL, name: String?)]) async -> Int {
     guard takesBoardMedia else {
       statusNote = Self.boardMediaNote
-      return
+      return 0
     }
-    for url in urls {
+    var added = 0
+    var notes: [String] = []
+    var problems: [String] = []
+    for file in files {
       do {
-        try moodboard.addAudio(url)
+        try await moodboard.addAudio(file.url, name: file.name)
+        added += 1
+      } catch let failure as Moodboard.AudioFailure {
+        notes.append(failure.localizedDescription)
       } catch {
-        errorMessage = "Couldn't add \(url.lastPathComponent): \(error.localizedDescription)"
+        problems.append("Couldn't add \(file.name ?? file.url.lastPathComponent): \(error.localizedDescription)")
       }
     }
+    if !problems.isEmpty { errorMessage = problems.joined(separator: " ") }
+    if !notes.isEmpty { statusNote = notes.joined(separator: " ") }
+    return added
+  }
+
+  /// `addAudioToMoodboard` for files picked in an Open panel, under their own names.
+  func addAudioToMoodboard(_ urls: [URL]) async {
+    await addAudioToMoodboard(urls.map { ($0, nil) })
   }
 
   /// Videos for the moodboard (Add Videos…, a drop): each is brought into the project first, as a
@@ -1566,7 +1583,11 @@ final class CreateModel {
   /// a reference read from the project when a run starts. The canvas and the step the next run
   /// follows stay as they were. `moving` files are the app's own copies (a drop's), moved in.
   /// In the background with a note in the status bar; another import or project stops it.
-  func importVideosToMoodboard(_ files: [(url: URL, name: String, moving: Bool)]) {
+  ///
+  /// `index`, when given, is each video's place on the board (a drop's, among the images and audio
+  /// it brought, which go on at once): the videos follow in order, so the board, and its labels,
+  /// keep the drop's order.
+  func importVideosToMoodboard(_ files: [(url: URL, name: String, moving: Bool, index: Int?)]) {
     guard !files.isEmpty else { return }
     guard takesBoardMedia else {
       for file in files where file.moving { try? FileManager.default.removeItem(at: file.url) }
@@ -1589,7 +1610,7 @@ final class CreateModel {
           if let current, history.currentTensorId == item.tensorId { history.setCurrent(tensorId: current, exact: true) }
           guard let self, !Task.isCancelled, self.videoImport?.id == id, history.project.name == projectName else { return }
           if let thumbnail = await history.image(for: item) {
-            self.moodboard.addClip(project: projectName, tensorId: item.tensorId, thumbnail: thumbnail)
+            self.moodboard.addClip(project: projectName, tensorId: item.tensorId, thumbnail: thumbnail, at: file.index)
           } else {
             failures.append("\(file.name): its first frame didn't read")
           }
@@ -4741,6 +4762,9 @@ extension CreateModel {
     // The project held for it was closed by the rename; the next lookup finds the renamed one.
     pinnedProjects[old] = nil
     clientJobs.renameProject(from: old, to: name)
+    // The moodboard's clips link to the project by name: they follow it, or they'd read as
+    // another project's and stop being sent.
+    moodboard.renameProject(from: old, to: name)
     guard let step = imageStep, step.project == old else { return }
     relabelsImageStep = true
     imageStep = (name, step.tensorId)
@@ -5060,6 +5084,17 @@ extension CreateModel {
   /// preview alone), its mask, and the whole moodboard. Nil until the project has loaded.
   func entryInput(_ reason: HistoryItem.EntryReason) -> HistoryStore.EntryInput? {
     guard history.isLoaded else { return nil }
+    // An audio file History can't keep (too long, or its copy gone) is recorded as left out: said
+    // now, and again if the entry is opened (`restoreMoodboard`).
+    let unkept = moodboard.items.filter { item in
+      guard case .audio(let audio) = item.kind else { return false }
+      return audio.duration > Project.maximumEntryAudioSeconds || !FileManager.default.fileExists(atPath: audio.file.path)
+    }.count
+    if unkept > 0 {
+      statusNote = unkept == 1
+        ? "An audio file on the moodboard is too long or unreadable to keep in History, so its Moodboard entry leaves it out."
+        : "\(unkept) audio files on the moodboard are too long or unreadable to keep in History, so its Moodboard entry leaves them out."
+    }
     let canvas = entryCanvas()
     let styled = generationPrompts
     return HistoryStore.EntryInput(

@@ -215,34 +215,55 @@ final class Moodboard {
   }
 
   /// Adds a link to the History clip `tensorId` of `project`, shown by `thumbnail` (its first
-  /// frame). A clip already on the board isn't added again.
-  func addClip(project: String, tensorId: Int64, thumbnail: CGImage) {
+  /// frame), at `index` (the end by default; a drop's place among what it brought). A clip already
+  /// on the board isn't added again.
+  func addClip(project: String, tensorId: Int64, thumbnail: CGImage, at index: Int? = nil) {
     guard !items.contains(where: { $0.kind == .clip(project: project, tensorId: tensorId) }) else { return }
-    items.append(
-      MoodboardItem(image: ImageLoader.fitted(thumbnail, maxSide: Self.maxSide), kind: .clip(project: project, tensorId: tensorId)))
+    let item = MoodboardItem(
+      image: ImageLoader.fitted(thumbnail, maxSide: Self.maxSide), kind: .clip(project: project, tensorId: tensorId))
+    items.insert(item, at: min(max(index ?? items.count, 0), items.count))
     save()
     onChange?()
   }
 
+  /// Why an audio file wasn't added.
+  enum AudioFailure: LocalizedError {
+    /// Longer than an entry keeps in History (`Project.maximumEntryAudioSeconds`), far past what H3
+    /// Ref2VA takes (15 s).
+    case tooLong(name: String, seconds: Double)
+
+    var errorDescription: String? {
+      switch self {
+      case .tooLong(let name, let seconds):
+        "\(name) is \(Int(seconds.rounded())) s long: the moodboard takes audio files of up to \(Int(Project.maximumEntryAudioSeconds)) s (MiniMax H3 Ref2VA uses 2 to 15 s)."
+      }
+    }
+  }
+
   /// Copies the audio file at `source` onto the board as an entry, named `name` (the file's own
   /// name by default). Read inside its security scope, once, as it's added (a file picked on
-  /// iPad): the entry uses its own copy from then on. A file AVFoundation can't read throws.
-  func addAudio(_ source: URL, name: String? = nil) throws {
-    let item = try Self.audioItem(copying: source, name: name ?? source.lastPathComponent)
+  /// iPad): the entry uses its own copy from then on. Read, copied and measured off the main
+  /// actor. A file AVFoundation can't read, or longer than an entry keeps (`AudioFailure`), throws.
+  func addAudio(_ source: URL, name: String? = nil) async throws {
+    let folder = Self.mediaFolder
+    let name = name ?? source.lastPathComponent
+    let item = try await Task.detached { try Self.audioItem(copying: source, name: name, into: folder) }.value
     items.append(item)
     save()
     onChange?()
   }
 
-  /// A new audio entry for a copy of `source` in `mediaFolder`.
-  static func audioItem(copying source: URL, name: String) throws -> MoodboardItem {
+  /// A new audio entry for a copy of `source` in `folder`.
+  nonisolated static func audioItem(copying source: URL, name: String, into folder: URL) throws -> MoodboardItem {
     let access = source.startAccessingSecurityScopedResource()
     defer { if access { source.stopAccessingSecurityScopedResource() } }
-    _ = try AVAudioFile(forReading: source)
+    let file = try AVAudioFile(forReading: source)
+    let seconds = Double(file.length) / file.processingFormat.sampleRate
+    guard seconds <= Project.maximumEntryAudioSeconds else { throw AudioFailure.tooLong(name: name, seconds: seconds) }
     let id = UUID()
     let fileExtension = isAudioExtension(source.pathExtension) ? source.pathExtension : "wav"
-    let target = mediaFolder.appending(path: "\(id.uuidString).\(fileExtension)")
-    try FileManager.default.createDirectory(at: mediaFolder, withIntermediateDirectories: true)
+    let target = folder.appending(path: "\(id.uuidString).\(fileExtension)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     try FileManager.default.copyItem(at: source, to: target)
     guard let item = audioItem(id: id, file: target, name: name) else {
       try? FileManager.default.removeItem(at: target)
@@ -291,6 +312,22 @@ final class Moodboard {
       try FileManager.default.copyItem(at: audio, to: copy)
     }
     return failure == nil ? copy : nil
+  }
+
+  /// Relabels the clips linking to the project renamed from `old` to `name`, and saves the board.
+  /// Not a change made on the board: History's entries name clips by tensor alone, so nothing is
+  /// recorded. Whether any was relabelled.
+  @discardableResult
+  func renameProject(from old: String, to name: String) -> Bool {
+    guard old != name else { return false }
+    var changed = false
+    for index in items.indices {
+      guard case .clip(let project, let tensorId) = items[index].kind, project == old else { continue }
+      items[index].kind = .clip(project: name, tensorId: tensorId)
+      changed = true
+    }
+    if changed { save() }
+    return changed
   }
 
   /// Puts an image at `index` (the front, for MiniMax H3 FL2VA's last frame).
@@ -728,7 +765,9 @@ struct MoodboardColumn: View {
     guard !providers.isEmpty else { return false }
     shown = true
     Task {
-      var videos: [(url: URL, name: String, moving: Bool)] = []
+      // Videos come in last (each is brought into the project first): each keeps its place among
+      // what was dropped, counting the videos before it, so the board follows the drop's order.
+      var videos: [(url: URL, name: String, moving: Bool, index: Int?)] = []
       var failed = 0
       for provider in providers {
         switch try? await MoodboardDrop.load(provider) {
@@ -737,13 +776,9 @@ struct MoodboardColumn: View {
         case .image(let image):
           model.moodboard.add(image.image)
         case .video(let url, let name):
-          videos.append((url, name, true))
+          videos.append((url, name, true, model.moodboard.items.count + videos.count))
         case .audio(let url, let name):
-          if model.takesBoardMedia {
-            do { try model.moodboard.addAudio(url, name: name) } catch { failed += 1 }
-          } else {
-            model.statusNote = CreateModel.boardMediaNote
-          }
+          await model.addAudioToMoodboard([(url, name)])
           try? FileManager.default.removeItem(at: url)
         case nil:
           failed += 1
@@ -757,12 +792,12 @@ struct MoodboardColumn: View {
 
   private func chooseVideos() {
     fileDialogs.open = FileDialogs.Open(types: [.movie], multiple: true) { urls in
-      model.importVideosToMoodboard(urls.map { ($0, $0.deletingPathExtension().lastPathComponent, false) })
+      model.importVideosToMoodboard(urls.map { ($0, $0.deletingPathExtension().lastPathComponent, false, nil) })
     }
   }
 
   private func chooseAudio() {
-    fileDialogs.open = FileDialogs.Open(types: [.audio], multiple: true) { urls in model.addAudioToMoodboard(urls) }
+    fileDialogs.open = FileDialogs.Open(types: [.audio], multiple: true) { urls in Task { await model.addAudioToMoodboard(urls) } }
   }
 
   /// Whether the next run takes `item`: an image with a weight, for any model that takes

@@ -80,6 +80,27 @@ struct JobQueueTests {
     #expect(queue.projectName(of: running.id) == "A2" && queue.jobs(in: "A").isEmpty && queue.jobs(in: "A2").count == 2)
   }
 
+  /// H3 Ref2VA's moodboard clips name their project too: a rename relabels them, another
+  /// project's stay as they are.
+  @Test func aRenameRelabelsMoodboardClips() async throws {
+    var request = try await request()
+    request.references = [
+      .picture, .clip(ReferenceVideo(sourceTensorId: 3, project: "A")), .clip(ReferenceVideo(sourceTensorId: 4, project: "B")),
+      .audio(URL(filePath: "/tmp/a.wav")),
+    ]
+    let queue = JobQueue()
+    queue.append([request, request], currentTensorId: nil, project: "A")
+    let running = try #require(queue.startNext())
+    queue.renameProject(from: "A", to: "A2")
+    for job in [queue.running, queue.waiting.first].compactMap(\.self) {
+      let projects = job.request?.references.map { entry -> String? in
+        if case .clip(let clip) = entry { clip.project } else { nil }
+      }
+      #expect(projects == [nil, "A2", "B", nil])
+    }
+    #expect(running.project == "A")
+  }
+
   @Test func runAgainKeepsTheProjectUnlessItWasDeleted() async throws {
     let request = try await request()
     let queue = JobQueue()

@@ -1405,7 +1405,8 @@ final class AgentTools {
       "count": create.count,
       "settings": create.settings == nil ? NSNull() : Self.jsonObject(DrawThingsJSON.encode(all, model: nil, seed: nil)),
       "changed_from_defaults": Self.jsonObject(DrawThingsJSON.encode(changed, model: nil, seed: nil)),
-      "reference_images": create.moodboard.items.count,
+      // Images only: a video's or audio file's entry (H3 Ref2VA's) is no reference image.
+      "reference_images": create.moodboard.items.filter(\.isImage).count,
       "moodboard": moodboardState(),
       "layout_editor": create.layout != nil ? "open" : create.layoutFormat == nil ? "not available for this model" : "closed",
       "canvas_has_image": create.image != nil,
