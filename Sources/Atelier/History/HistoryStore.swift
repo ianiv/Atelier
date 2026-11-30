@@ -2027,6 +2027,7 @@ nonisolated enum JSONValue: Codable, Hashable, Sendable {
       fields["usesSolAttention"] = .bool(configuration.usesSolAttention)
       fields["solAttentionStart"] = JSONValue(configuration.solAttentionStart)
       fields["solAttentionTau"] = JSONValue(configuration.solAttentionTau)
+      fields["useClipSound"] = .bool(configuration.useClipSound)
       return fields
     }
     var fields: [String: JSONValue] = [:]

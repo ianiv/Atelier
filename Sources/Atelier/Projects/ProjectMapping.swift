@@ -136,6 +136,10 @@ nonisolated enum ProjectMapping {
     /// Empty Picture's step count (`empty_picture_steps`), only for a MiniMax H3 Image text-to-image
     /// step that ran with it (`ProjectMapping.takesEmptyPicture`). Draw Things has no such setting.
     var emptyPictureSteps: Int?
+    /// Use Clip's Sound (`use_clip_sound`), for a MiniMax H3 Ref2VA step only
+    /// (`ProjectMapping.takesClipSound`), on or off. Draw Things has no such setting; a step without
+    /// it was made before the setting existed, and Use Settings leaves the setting as it is.
+    var useClipSound: Bool?
 
     /// The band entry keys come from: above the audio tensors' (`Project.append`), so a key is
     /// never a tensor's id.
@@ -170,11 +174,12 @@ nonisolated enum ProjectMapping {
       timings: [Timing] = [], refine: RefineRecord? = nil, colorMatch: ColorMatch.Record? = nil,
       edit: Edit.Record? = nil, depthMap: DepthMap.Record? = nil, entryKey: Int64? = nil, entryMask: CanvasMask? = nil,
       inputEntry: Bool? = nil, sketch: Bool? = nil, scheduler: String? = nil, media: Media.Record? = nil,
-      selfRefine: SelfRefineRecord? = nil, emptyPictureSteps: Int? = nil
+      selfRefine: SelfRefineRecord? = nil, emptyPictureSteps: Int? = nil, useClipSound: Bool? = nil
     ) {
       self.media = media
       self.selfRefine = selfRefine
       self.emptyPictureSteps = emptyPictureSteps
+      self.useClipSound = useClipSound
       self.timings = timings
       self.duration = duration
       self.inputTensorId = inputTensorId
@@ -194,7 +199,7 @@ nonisolated enum ProjectMapping {
     private enum CodingKeys: String, CodingKey {
       case timings, duration, inputTensorId, parentTensorId, inputAudioId, refineRect, refineScale, refineOffset
       case refineMask, colorMatch, edit, depthMap, entryKey, entryMask, inputEntry, sketch, scheduler, media
-      case selfRefine, emptyPictureSteps
+      case selfRefine, emptyPictureSteps, useClipSound
     }
 
     /// Lenient past `duration`: a key that doesn't read (written by a later version, say) is left
@@ -224,6 +229,7 @@ nonisolated enum ProjectMapping {
       media = lenient(Media.Record.self, .media).flatMap { $0.isValid ? $0 : nil }
       selfRefine = lenient(SelfRefineRecord.self, .selfRefine).flatMap(\.validated)
       emptyPictureSteps = lenient(Int.self, .emptyPictureSteps).flatMap { (1...1_000).contains($0) ? $0 : nil }
+      useClipSound = lenient(Bool.self, .useClipSound)
     }
 
     init?(_ bytes: [UInt8]) {
@@ -342,7 +348,9 @@ nonisolated enum ProjectMapping {
           ).validated : nil,
         emptyPictureSteps: takesEmptyPicture(
           model: step.model, hasInput: step.inputTensorId != nil, moodboardCount: step.moodboardCount)
-          && d.int("emptyPictureSteps", 0) > 0 ? min(d.int("emptyPictureSteps", 0), 1_000) : nil
+          && d.int("emptyPictureSteps", 0) > 0 ? min(d.int("emptyPictureSteps", 0), 1_000) : nil,
+        useClipSound: takesClipSound(model: step.model, loras: d.objects("loras").compactMap { $0.string("file") })
+          ? d.bool("useClipSound", true) : nil
       ).bytes,
       teaCacheStart: i32("teaCacheStart", 5), teaCacheEnd: i32("teaCacheEnd", -1),
       teaCacheThreshold: d.float("teaCacheThreshold", 0.06), teaCache: d.bool("teaCache", false),
@@ -536,7 +544,19 @@ nonisolated enum ProjectMapping {
     {
       dump["emptyPictureSteps"] = n(profile?.emptyPictureSteps ?? 0)
     }
+    // Use Clip's Sound only from a Ref2VA step that kept it: one made before it existed says
+    // nothing about it.
+    if let useClipSound = profile?.useClipSound {
+      dump["useClipSound"] = .bool(useClipSound)
+    }
     return dump
+  }
+
+  /// Whether a step's model and LoRAs are MiniMax H3 Ref2VA (`VideoModel.takesReferences`), whose
+  /// steps keep Use Clip's Sound. Asks `RemoteModelTraits`, which knows a server's models too.
+  static func takesClipSound(model: String?, loras: [String]) -> Bool {
+    guard let model else { return false }
+    return VideoModel(model: model, loras: loras)?.takesReferences == true
   }
 
   /// Whether a step's model and inputs are where the engine runs Empty Picture

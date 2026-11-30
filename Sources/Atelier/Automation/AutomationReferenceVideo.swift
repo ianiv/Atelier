@@ -6,15 +6,18 @@ import Foundation
 extension Automation {
   /// `--reference-video-check --model FILE --project NAME [--steps N] [--quit]` checks H3
   /// Ref2VA's reference video (`ReferenceVideo`) with real runs, as PASS/FAIL lines. FILE is an H3
-  /// Ref2VA model. In the scratch project it makes a 22-frame clip at 256×256 (Generate mode, a
-  /// synthetic moodboard image as Picture 1, which Ref2VA needs), puts it on the canvas in Edit
-  /// and checks: it's the reference clip, labelled Video 1; an audio file leaves Generate on (it's
-  /// `<Audio 1>`, a reference beside the clip); Strength 50% and a Length of 5 each disable
+  /// Ref2VA model. In the scratch project it makes a 56-frame clip at 256×256 (2.3 s: Ref2VA takes
+  /// reference clips of 2 to 15 s; Generate mode, a synthetic moodboard image as Picture 1, which
+  /// Ref2VA needs), puts it on the canvas in Edit and checks: it's the reference clip, labelled
+  /// `Audio 1 · Video 1` (H3 made it with sound, and Use Clip's Sound is on) or `Video 1` with it
+  /// off; an audio file leaves Generate on (it's `<Audio 2>`, a reference after the clip's sound);
+  /// Strength 50% and a Length of 5 each disable
   /// Generate with a reason; the moodboard image is still Picture 1;
   /// `screenRequest()` names the clip and sends no canvas image; generate's `reference_video`
   /// refuses what the screen refuses; the queued job comes back from a saved queue with its clip
   /// in its own project only; and a run with the reference reads its frames when it starts and
-  /// makes 39 frames after the clip, the engine given the 22-frame clip unpadded at its own 768×768 canvas. Steps default
+  /// makes 73 frames after the clip, the engine given the 56-frame clip unpadded at its own 768×768
+  /// canvas, with its soundtrack (`Audio 1 · Video 1, Picture 1`). Steps default
   /// to 2. `--probe-no-pictures` then runs once more with an empty moodboard and logs what
   /// happens (the distilled Ref2VA models need a picture), as no PASS or FAIL.
   static func referenceVideoCheck(_ model: CreateModel, presets: PresetStore) {
@@ -108,7 +111,11 @@ extension Automation {
       model.moodboard.removeAll()
       model.moodboard.add(context.makeImage()!)
 
-      // The clip: text and Picture 1 only.
+      // The clip: text and Picture 1 only, long enough to be a reference (2 s or more).
+      let clipFrames = video.snapped(56)
+      var clipSettings = settings
+      clipSettings.numFrames = clipFrames
+      model.settings = clipSettings
       model.canvasMode = .generate
       model.prompt = "A blue ball rolls slowly across a red table, like the ball in Picture 1."
       check(model.referenceClip == nil && model.screenRequest()?.referenceVideo == nil, "Generate mode sends no reference video")
@@ -120,7 +127,7 @@ extension Automation {
         return finish()
       }
       log(String(format: "clip %lld: %d frames in %.1f s", clip.tensorId, clip.clip?.frames.count ?? 0, Date().timeIntervalSince(clipStart)))
-      check(clip.clip?.frames.count == ReferenceVideo.minimumFrames, "the clip has \(ReferenceVideo.minimumFrames) frames (\(clip.clip?.frames.count ?? 0))")
+      check(clip.clip?.frames.count == clipFrames, "the clip has \(clipFrames) frames (\(clip.clip?.frames.count ?? 0))")
       if model.canvasClip?.tensorId != clip.tensorId { model.use(clip, restoreInput: false) }
       _ = await wait(seconds: 10) { model.canvasClip?.tensorId == clip.tensorId }
       // Use brings back the clip's settings; the next run is the same size and length.
@@ -128,13 +135,25 @@ extension Automation {
       model.canvasMode = .edit
       check(model.referenceClip?.tensorId == clip.tensorId, "in Edit, the clip on the canvas is the reference video")
       check(model.referenceVideoProblem == nil && model.canGenerate, "Generate can take it (\(model.referenceVideoProblem ?? "no problem"))")
+      // Its sound goes with it, unless Use Clip's Sound is off.
+      @MainActor func labels() -> String {
+        model.ref2vaOrder?.entries.map { $0.labels.joined(separator: " · ") }.joined(separator: ", ") ?? "none"
+      }
+      check(labels() == "Audio 1 · Video 1, Picture 1", "the clip is Audio 1 · Video 1 with its sound (\(labels()))")
+      var silent = settings
+      silent.useClipSound = false
+      model.settings = silent
+      check(labels() == "Video 1, Picture 1", "with Use Clip's Sound off, Video 1 only (\(labels()))")
+      model.settings = settings
 
       // An audio file goes with the clip: Ref2VA takes both as references.
+      // 3 s: Ref2VA takes audio references of 2 to 15 s.
       try? model.audio.set(
-        samples: Tensor<Float>(Array(repeating: 0, count: 16_000), .CPU, .NC(1, 16_000)), sampleRate: 16_000, name: "silence.wav")
+        samples: Tensor<Float>(Array(repeating: 0, count: 48_000), .CPU, .NC(1, 48_000)), sampleRate: 16_000, name: "silence.wav")
       check(
         model.audio.url != nil && model.canGenerate && model.referenceVideoProblem == nil,
         "an audio file leaves Generate on (\(model.referenceVideoProblem ?? "no problem"))")
+      check(labels() == "Audio 1 · Video 1, Picture 1, Audio 2", "the audio file comes last, Audio 2 (\(labels()))")
       model.audio.clear()
 
       // What the settings can't take disables Generate, with a reason.
@@ -169,7 +188,7 @@ extension Automation {
       let reference = screen["reference_video"] as? [String: Any]
       check(
         (reference?["history_step"] as? NSNumber)?.int64Value == clip.id.logicalTime
-          && (reference?["frames"] as? NSNumber)?.intValue == ReferenceVideo.minimumFrames,
+          && (reference?["frames"] as? NSNumber)?.intValue == clipFrames,
         "get_create_screen names the reference video (\(reference.map { "\($0)" } ?? "none"))")
 
       // The request names the clip and sends no canvas image; its frames come when it starts.
@@ -208,9 +227,10 @@ extension Automation {
       check(inputs?.contains("reference_video") == true, "list_models says it takes a reference_video (\(inputs ?? []))")
 
       // Queued and saved, it comes back with its clip in its own project only.
-      // The run is longer than the clip: the reference stays 22 frames, never padded.
+      // The run is longer than the clip: the reference stays the clip's frames, never padded.
+      let longerFrames = video.snapped(clipFrames + 17)
       var longer = settings
-      longer.numFrames = 39
+      longer.numFrames = longerFrames
       model.settings = longer
       model.setQueuePaused(true)
       known = knownJobs()
@@ -231,7 +251,7 @@ extension Automation {
         try? FileManager.default.removeItem(at: folder)
       }
 
-      // The run: frames read as it starts, 22 frames after the clip.
+      // The run: frames and sound read as it starts, `longerFrames` frames after the clip.
       var sawReading = false
       let runStart = Date()
       model.setQueuePaused(false)
@@ -246,7 +266,9 @@ extension Automation {
       watcher.cancel()
       log(String(format: "reference run: %.1f s", Date().timeIntervalSince(runStart)))
       check(sawReading, "the job read the clip's frames when it started")
-      check(made?.isVideo == true && made?.clip?.frames.count == 39, "the run made 39 frames from a 22-frame clip (\(made?.clip?.frames.count ?? 0))")
+      check(
+        made?.isVideo == true && made?.clip?.frames.count == longerFrames,
+        "the run made \(longerFrames) frames from a \(clipFrames)-frame clip (\(made?.clip?.frames.count ?? 0))")
       if let made {
         let parent = model.history.parent(of: made)
         check(parent?.tensorId == clip.tensorId, "it follows the clip (parent \(parent.map { "\($0.tensorId)" } ?? "none"))")
@@ -254,7 +276,13 @@ extension Automation {
       }
       let shape = await model.engine.lastVideoImageShape
       // A 256×256 clip goes on MiniMax's 768×768 canvas, its own shape.
-      check(shape == [ReferenceVideo.minimumFrames, 768, 768, 3], "the engine got the clip as 22 frames at its own 768×768 canvas, not padded to 39 (\(shape.map { "\($0)" } ?? "none"))")
+      check(
+        shape == [clipFrames, 768, 768, 3],
+        "the engine got the clip as \(clipFrames) frames at its own 768×768 canvas, not padded to \(longerFrames) (\(shape.map { "\($0)" } ?? "none"))")
+      let engineLabels = await model.engine.lastVideoLabels
+      check(engineLabels == "Audio 1 · Video 1, Picture 1", "the engine got the clip with its sound (\(engineLabels ?? "no references"))")
+      let soundtrack = await model.engine.lastVideoReferences.first { $0.hasPrefix("canvas") }
+      check(soundtrack?.contains("soundtrack") == true, "and its soundtrack (\(soundtrack ?? "none"))")
       model.moodboard.removeAll()
       if args.contains("--probe-no-pictures") {
         // Only the reference video: what the model makes of it is logged, not judged.

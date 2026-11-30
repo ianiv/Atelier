@@ -203,12 +203,14 @@ extension Automation {
   }
 
   /// `--reference-video-run --model FILE --video FILE --project NAME [--image FILE] [--audio FILE]
-  /// [--prompt-file FILE] [--width W --height H] [--frames N] [--steps N] [--seed N] [--digest]
-  /// [--frames-dir DIR] [--quit]`
+  /// [--no-clip-sound] [--prompt-file FILE] [--width W --height H] [--frames N] [--steps N] [--seed N]
+  /// [--digest] [--frames-dir DIR] [--quit]`
   /// makes one H3 Ref2VA video from a video file of the user's: imports it into the scratch
-  /// project, puts `--image` on the moodboard (Picture 1) and `--audio` in the Audio slot
-  /// (`<Audio 1>`, a reference beside the clip's `<Video 1>`), and runs with the model's own
-  /// settings but for the size, length and (only when given) steps. It prints the reference's
+  /// project, puts `--image` on the moodboard (Picture 1) and `--audio` in the Audio slot (the
+  /// last reference, `<Audio 1>`, or `<Audio 2>` after the clip's sound), and runs with the model's own
+  /// settings but for the size, length and (only when given) steps. Use Clip's Sound is on, so a
+  /// video with a soundtrack goes in with it (`<Audio 1>: <Video 1>`), unless `--no-clip-sound`
+  /// turns it off. It prints the labels the references took in the prompt, the reference's
   /// frame count and canvas size as the engine got them, whether the job took the audio and the
   /// result has sound, the step and how long it took, and writes frames 0, the middle and the last
   /// of the result as PNGs to `--frames-dir`. `--seed` fixes the seed, and `--digest` prints a
@@ -260,6 +262,7 @@ extension Automation {
       if let frames = value("--frames").flatMap(Int.init) { settings.numFrames = video.snapped(frames) }
       if let steps = value("--steps").flatMap(Int.init) { settings.steps = steps }
       settings.strength = 1
+      settings.useClipSound = !args.contains("--no-clip-sound")
       model.settings = settings
       if let seed = value("--seed").flatMap(UInt32.init) {
         model.seed = seed
@@ -301,7 +304,10 @@ extension Automation {
         log("FAIL \(problem)")
         return finish(false)
       }
-      log("model \(file): \(settings.width)×\(settings.height), \(video.snapped(settings.numFrames)) frames, \(settings.steps) steps, sampler \(settings.sampler), seed \(model.seed), seed mode \(settings.seedMode), Sol Attention \(settings.usesSolAttention)")
+      log("model \(file): \(settings.width)×\(settings.height), \(video.snapped(settings.numFrames)) frames, \(settings.steps) steps, sampler \(settings.sampler), seed \(model.seed), seed mode \(settings.seedMode), Sol Attention \(settings.usesSolAttention), Use Clip's Sound \(settings.useClipSound)")
+      if let order = model.ref2vaOrder {
+        log("screen labels: \(order.entries.map { $0.labels.joined(separator: " · ") }.joined(separator: ", "))")
+      }
       // As a user would: once the canvas shows the video and History has the moodboard.
       _ = await wait(seconds: 30) { !model.isLoadingCanvasImage && model.canPressGenerate }
       await model.recordEntriesBeforeRun()
@@ -331,6 +337,7 @@ extension Automation {
       for reference in await model.engine.lastVideoReferences {
         log("engine input: \(reference)")
       }
+      log("engine labels: \(await model.engine.lastVideoLabels ?? "none (no references argument)")")
       guard case .finished(let tensorId)? = model.queue.recent.first(where: { $0.id == id })?.status,
             let made = model.history.item(tensorId: tensorId), let clip = made.clip
       else {

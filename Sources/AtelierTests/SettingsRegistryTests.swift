@@ -62,6 +62,32 @@ struct SettingsRegistryTests {
     #expect(InspectorLayout.standard.isShown("emptyPictureSteps"))
   }
 
+  /// Use Clip's Sound is MiniMax H3 Ref2VA's alone (a modifier, not a version: `isRef2VA`), a
+  /// Video toggle on by default that Standard and Video show.
+  @Test func useClipSoundIsForRef2VAOnly() async throws {
+    let setting = try #require(SettingsRegistry.byID["useClipSound"])
+    #expect(setting.section == .video)
+    if case .toggle = setting.control {} else { Issue.record("not a toggle") }
+    var ref2va = traits("MiniMax H3")
+    ref2va.isRef2VA = true
+    #expect(setting.applies(ref2va))
+    for other in ["MiniMax H3", "MiniMax H3 Image", "LongCat-Video Avatar 1.5", "LTX-2.3", ""] {
+      #expect(!setting.applies(traits(other)), "\(other)")
+    }
+    #expect(InspectorLayout.standard.isShown("useClipSound") && InspectorLayout.video.isShown("useClipSound"))
+    // On by default; it goes into a settings dump (saved steps, presets, saved queues) and comes
+    // back from one under its own name.
+    var configuration = try await RemoteBackend.blankConfiguration(for: "settings-registry-tests.ckpt")
+    #expect(setting.get(configuration) == .bool(true))
+    setting.set(&configuration, .bool(false))
+    #expect(!configuration.useClipSound)
+    #expect(JSONValue.fields(of: configuration)["useClipSound"] == .bool(false))
+    var restored = try await RemoteBackend.blankConfiguration(for: "settings-registry-tests.ckpt")
+    SettingsRegistry.apply(dump: JSONValue.fields(of: configuration), to: &restored)
+    #expect(!restored.useClipSound)
+    #expect(setting.read([:]) == nil)
+  }
+
   /// Hidden for video models (not built for them); shown but disabled where the engine leaves it
   /// off: samplers without sub-steps, Stable Cascade, TeaCache on a model that has it.
   @Test func selfRefineHidesForVideoAndDisablesWhereIgnored() throws {

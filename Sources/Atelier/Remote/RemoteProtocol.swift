@@ -44,6 +44,11 @@ nonisolated enum RemoteProtocol {
   /// `<Audio 1>`). A server without it refuses the pair (`ReferenceVideo.problem` used to), so the
   /// client says the server is too old before uploading anything.
   static let referenceVideoAudioFeature = "reference-video-audio"
+  /// Runs H3 Ref2VA's references in request order (`GenerationEngine.Request.references`, a
+  /// reference clip's `soundtrack`). Not in `features` yet: a job carries none of them across, so
+  /// no server takes them, and a client refuses such a job up front (`RemoteBackend.submit`)
+  /// rather than have it run without them.
+  static let ref2vaReferencesFeature = "ref2va-references"
 }
 
 nonisolated struct RemoteModelInfo: Codable, Hashable, Sendable {

@@ -2,6 +2,7 @@
 import AVFoundation
 import CoreGraphics
 import Foundation
+@preconcurrency import NNC
 import Testing
 
 /// Writes a short H.264 movie whose frame `i` is a flat gray of level `level(i)`, so a decoded
@@ -117,6 +118,45 @@ struct MediaTests {
       #expect(!inspected.hasAudio)
       let first = try await Media.frame(0, of: url, framesPerSecond: inspected.framesPerSecond)
       #expect(first.width == 32 && first.height == 64)
+    }
+  }
+
+  /// A reference clip's soundtrack (`Media.soundtrack`): its channels (one or two) at the asked
+  /// rate, as long as the file or `seconds`; none from a video without sound.
+  @Test func aSoundtrackIsReadAtTheModelsRate() async throws {
+    try await withMediaFolder { folder in
+      func writeSound(_ name: String, channels: Int, rate: Double, seconds: Double) throws -> URL {
+        let url = folder.appending(path: name)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: rate, channels: AVAudioChannelCount(channels)))
+        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        let frames = AVAudioFrameCount(rate * seconds)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        buffer.frameLength = frames
+        for channel in 0..<channels {
+          for index in 0..<Int(frames) {
+            buffer.floatChannelData![channel][index] = 0.5 * sin(Float(index) * 2 * .pi * 440 / Float(rate))
+          }
+        }
+        try file.write(from: buffer)
+        return url
+      }
+      let stereo = try writeSound("stereo.wav", channels: 2, rate: 48_000, seconds: 1)
+      let read = try #require(try await Media.soundtrack(url: stereo, sampleRate: 32_000))
+      #expect(read.shape[0] == 2)
+      #expect(abs(read.shape[1] - 32_000) <= 64)
+      // The tone survives: about 0.5 at its peaks.
+      let peak = (0..<min(read.shape[1], 4_000)).map { abs(read[0, $0]) }.max() ?? 0
+      #expect(peak > 0.4 && peak < 0.6)
+      let mono = try writeSound("mono.wav", channels: 1, rate: 32_000, seconds: 2)
+      let monoRead = try #require(try await Media.soundtrack(url: mono, sampleRate: 32_000, seconds: 0.5))
+      #expect(monoRead.shape[0] == 1)
+      #expect(abs(monoRead.shape[1] - 16_000) <= 64)
+      let silent = folder.appending(path: "silent.mov")
+      try await writeTestMovie(to: silent, frames: 5, framesPerSecond: 24)
+      #expect(try await Media.soundtrack(url: silent, sampleRate: 32_000) == nil)
+      let notMedia = folder.appending(path: "not.mov")
+      try Data("not a movie".utf8).write(to: notMedia)
+      await #expect(throws: (any Error).self) { try await Media.soundtrack(url: notMedia, sampleRate: 32_000) }
     }
   }
 

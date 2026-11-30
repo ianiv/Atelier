@@ -16,6 +16,12 @@ nonisolated struct PipelineConfiguration: Sendable {
   var usesSolAttention = false
   var solAttentionStart = 2
   var solAttentionTau: Float = 0.5
+  /// MiniMax H3 Ref2VA: a reference clip's own soundtrack goes in with it (`<Audio k>: <Video k>`),
+  /// as MiniMax's server takes a reference video's original soundtrack (sglang `task_profiles.py`,
+  /// the ref2va `video` rule's `audio_tokenizer_encode`). Off, a clip is pictures only, as before
+  /// clips brought their sound. Not an engine setting: Atelier reads the soundtrack or leaves it
+  /// out (`CreateModel.run`).
+  var useClipSound = true
 
   init(_ base: MediaGenerationPipeline.Configuration) { self.base = base }
 
@@ -39,6 +45,10 @@ nonisolated struct ModelTraits: Equatable {
   /// Whether TeaCache would skip steps (on, with a threshold above 0), for Self-Refine, which the
   /// engine leaves off then.
   var teaCache = false
+
+  /// MiniMax H3 Ref2VA (the model's modifier or a LoRA's, `VideoModel.takesReferences`), which the
+  /// version alone doesn't say: what takes reference clips and their sound.
+  var isRef2VA = false
 
   init(_ model: MediaGenerationResolvedModel?, sampler: SamplerType? = nil, teaCache: Bool = false) {
     self.init(version: model?.version ?? "", sampler: sampler, teaCache: teaCache)
@@ -606,6 +616,12 @@ enum SettingsRegistry {
         "fps", \.fps, "FPS", .video,
         "Frames per second Stable Video Diffusion is told the video plays at; the clip plays at it too.",
         range: 1...60, applies: svd),
+      toggle(
+        "useClipSound", \.useClipSound, "Use Clip's Sound", .video,
+        "A reference clip's own sound goes in with it, labelled Audio beside its Video, so the new "
+          + "video can follow its voices and sounds. Off, the clip is pictures only. Clips without "
+          + "sound aren't affected.",
+        keywords: ["audio", "soundtrack", "reference video", "ref2va"], applies: { $0.isRef2VA }),
       integer(
         "motionScale", \.motionScale, "Motion Scale", .video, "Amount of motion (SVD motion bucket).",
         range: 0...255, applies: svd),

@@ -23,6 +23,15 @@ nonisolated enum Ref2VAReferences {
     case audio(seconds: Double)
   }
 
+  /// A moodboard entry a run takes, in board order (`GenerationEngine.Request.references`): a
+  /// picture is the next of the request's `moodboard` images; a clip's frames and sound, and an
+  /// audio file's samples, are read when the job starts (`CreateModel.run`, `GenerationEngine`).
+  enum BoardEntry: Sendable {
+    case picture
+    case clip(ReferenceVideo)
+    case audio(URL)
+  }
+
   /// One reference in request order, with the names the prompt gives it.
   struct Entry: Equatable, Sendable {
     var source: Source

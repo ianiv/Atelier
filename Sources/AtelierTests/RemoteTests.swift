@@ -439,6 +439,25 @@ struct RemoteReferenceVideoTests {
     #expect(RemoteProtocol.referenceVideoAudioFeature == "reference-video-audio")
   }
 
+  /// A reference clip's sound, and the moodboard's clips and audio files, need a server that takes
+  /// H3 Ref2VA's references in request order, which none lists yet: a client refuses such a job
+  /// rather than have it run without them.
+  @MainActor @Test func ref2vaReferencesNeedAFeatureNoServerListsYet() async throws {
+    #expect(RemoteProtocol.ref2vaReferencesFeature == "ref2va-references")
+    #expect(!RemoteProtocol.features.contains(RemoteProtocol.ref2vaReferencesFeature))
+    let configuration = try await RemoteBackend.blankConfiguration(for: "remote-ref2va-tests.ckpt")
+    var request = GenerationEngine.Request(model: "m.ckpt", prompt: "p", negativePrompt: "", seed: 1, configuration: configuration)
+    #expect(!RemoteBackend.sendsRef2VAReferences(request))
+    // A clip without its sound goes as before.
+    request.referenceVideo = ReferenceVideo(sourceTensorId: 3, project: "P")
+    #expect(!RemoteBackend.sendsRef2VAReferences(request))
+    request.referenceVideo?.soundtrack = Tensor<Float>(Array(repeating: 0, count: 4), .CPU, .NC(1, 4))
+    #expect(RemoteBackend.sendsRef2VAReferences(request))
+    request.referenceVideo = nil
+    request.references = [.picture, .audio(URL(fileURLWithPath: "/tmp/a.wav"))]
+    #expect(RemoteBackend.sendsRef2VAReferences(request))
+  }
+
   @Test func serversSayTheyRunEmptyPicture() {
     #expect(RemoteProtocol.features.contains(RemoteProtocol.emptyPictureFeature))
     #expect(RemoteProtocol.emptyPictureFeature == "empty-picture")

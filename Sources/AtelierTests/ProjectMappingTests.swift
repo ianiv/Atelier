@@ -222,6 +222,39 @@ struct ProjectMappingTests {
     #expect(read(#"{"duration":1,"empty_picture_steps":"two"}"#) == nil)
   }
 
+  /// Use Clip's Sound is kept for every MiniMax H3 Ref2VA step, on or off, and comes back from it;
+  /// other steps, and Ref2VA steps made before it existed, leave the setting as it is.
+  @Test func useClipSoundIsKeptForRef2VASteps() {
+    let ref2va = "check_only_h3_ref2va_\(UUID().uuidString).ckpt"
+    let fl2va = "check_only_h3_fl2va_\(UUID().uuidString).ckpt"
+    RemoteModelTraits.remember(
+      models: [
+        ref2va: RemoteModelTraits(version: "minimax_h3", modifier: "ref2va", framesPerSecond: 24, audioSampleRate: 32_000),
+        fl2va: RemoteModelTraits(version: "minimax_h3", modifier: "fl2va", framesPerSecond: 24, audioSampleRate: 32_000),
+      ],
+      loras: [:])
+    var made = step()
+    made.model = ref2va
+    for value in [true, false] {
+      let node = ProjectMapping.node(for: made, settings: ["useClipSound": .bool(value)])
+      #expect(ProjectMapping.Profile(node.profileData)?.useClipSound == value)
+      #expect(ProjectMapping.dump(of: node)["useClipSound"] == .bool(value))
+    }
+    // Not in the dump: on, the setting's default.
+    #expect(ProjectMapping.Profile(ProjectMapping.node(for: made, settings: [:]).profileData)?.useClipSound == true)
+    var other = made
+    other.model = fl2va
+    for step in [other, step()] {
+      let node = ProjectMapping.node(for: step, settings: ["useClipSound": .bool(false)])
+      #expect(ProjectMapping.Profile(node.profileData)?.useClipSound == nil)
+      #expect(ProjectMapping.dump(of: node)["useClipSound"] == nil)
+    }
+    // A step from before it, or from Draw Things: no record, no key.
+    #expect(ProjectMapping.Profile([UInt8](#"{"duration":1}"#.utf8))?.useClipSound == nil)
+    #expect(ProjectMapping.Profile([UInt8](#"{"duration":1,"use_clip_sound":false}"#.utf8))?.useClipSound == false)
+    #expect(ProjectMapping.Profile([UInt8](#"{"duration":1,"use_clip_sound":"no"}"#.utf8))?.useClipSound == nil)
+  }
+
   /// Draw Things reads and writes the same field, as snake-case JSON.
   @Test func profileUsesDrawThingsKeys() throws {
     let text = String(decoding: ProjectMapping.Profile(duration: 1, inputTensorId: 5, parentTensorId: nil).bytes, as: UTF8.self)

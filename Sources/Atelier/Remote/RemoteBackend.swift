@@ -348,6 +348,13 @@ nonisolated struct RemoteBackend: GenerationBackend {
         model: request.model, hasInput: request.canvas != nil, moodboardCount: request.moodboard.count)
   }
 
+  /// Whether a job carries what only a server with `RemoteProtocol.ref2vaReferencesFeature` takes:
+  /// a reference clip's soundtrack (read when the job starts, `CreateModel.run`), or the
+  /// moodboard's clips and audio files (`GenerationEngine.Request.references`).
+  static func sendsRef2VAReferences(_ request: GenerationEngine.Request) -> Bool {
+    request.referenceVideo?.soundtrack != nil || !request.references.isEmpty
+  }
+
   /// Uploads a job's inputs and submits it under the id `job`. Safe to repeat after a drop: the
   /// server keeps what it has, and takes a job once.
   func submit(
@@ -406,6 +413,14 @@ nonisolated struct RemoteBackend: GenerationBackend {
     {
       throw RemoteError.server(
         "This server's Atelier is too old to take an audio file with a reference video. Update Atelier there, remove the audio, or run on this device.")
+    }
+    // And one that can't take H3 Ref2VA's references in request order would leave out a clip's
+    // sound, and the moodboard's clips and audio files.
+    if Self.sendsRef2VAReferences(request),
+       try await !catalog().features.contains(RemoteProtocol.ref2vaReferencesFeature)
+    {
+      throw RemoteError.server(
+        "This server can't take a reference clip's sound, or clips and audio files on the moodboard. Turn off Use Clip's Sound, remove them, or run on this device.")
     }
     let prepared = try await Self.prepare(request)
     let total = prepared.blobs.reduce(0) { $0 + $1.data.count }

@@ -4,6 +4,7 @@ import CoreGraphics
 @preconcurrency import Diffusion
 import Foundation
 @preconcurrency import ModelZoo
+@preconcurrency import NNC
 import Observation
 import Synchronization
 import UserNotifications
@@ -182,15 +183,27 @@ final class CreateModel {
   /// Generate would send a reference video to a server too old to take one
   /// (`RemoteProtocol.referenceVideoFeature`), which would make the video without it, or with an
   /// audio file to one too old to take the pair (`RemoteProtocol.referenceVideoAudioFeature`),
-  /// which would refuse it.
+  /// which would refuse it; or H3 Ref2VA references a server can't take yet
+  /// (`RemoteProtocol.ref2vaReferencesFeature`: a clip's sound, the moodboard's clips and audio
+  /// files), which it would leave out.
   var runTargetReferenceVideoProblem: String? {
-    guard let name = runTargetServerName, referenceClip != nil else { return nil }
+    guard let name = runTargetServerName else { return nil }
     let features = serverCatalog?.features ?? []
-    if !features.contains(RemoteProtocol.referenceVideoFeature) {
-      return "\(name) can't take a reference video: its Atelier is older. Put an image on the canvas or run on this device."
+    if referenceClip != nil {
+      if !features.contains(RemoteProtocol.referenceVideoFeature) {
+        return "\(name) can't take a reference video: its Atelier is older. Put an image on the canvas or run on this device."
+      }
+      if audio.url != nil, videoModel?.takesAudio == true, !features.contains(RemoteProtocol.referenceVideoAudioFeature) {
+        return "\(name) can't take an audio file with a reference video: its Atelier is older. Remove the audio or run on this device."
+      }
     }
-    if audio.url != nil, videoModel?.takesAudio == true, !features.contains(RemoteProtocol.referenceVideoAudioFeature) {
-      return "\(name) can't take an audio file with a reference video: its Atelier is older. Remove the audio or run on this device."
+    if !features.contains(RemoteProtocol.ref2vaReferencesFeature), let order = ref2vaOrder {
+      if order.entries.contains(where: \.soundInUse) {
+        return "\(name) can't take a reference clip's sound. Turn off Use Clip's Sound, or run on this device."
+      }
+      if ref2vaBoardSources.contains(where: { $0 != .picture }) {
+        return "\(name) can't take clips or audio files on the moodboard. Remove them, or run on this device."
+      }
     }
     return nil
   }
@@ -828,14 +841,53 @@ final class CreateModel {
     return canvasClip
   }
 
-  /// Why Generate can't take the reference video on the canvas as the settings are now
-  /// (`ReferenceVideo.problem`); nil without one.
+  /// The references H3 Ref2VA would take from the screen now, in request order with the labels
+  /// the prompt gives them (`Ref2VAReferences.order`): the canvas in Edit, the moodboard, the
+  /// Audio box. Nil for other models.
+  var ref2vaOrder: Ref2VAReferences.Order? {
+    guard let video = videoModel, video.takesReferences, let settings else { return nil }
+    return Ref2VAReferences.order(
+      canvas: ref2vaCanvasSource, moodboard: ref2vaBoardSources,
+      audioBox: audio.url != nil ? .audio(seconds: audio.duration) : nil, useClipSound: settings.useClipSound,
+      numFrames: video.snapped(settings.numFrames))
+  }
+
+  /// What the canvas is among H3 Ref2VA's references in Edit: the reference clip (its length at
+  /// the model's rate, its size, whether it has sound), or the canvas image, Picture 1, as
+  /// `screenRequest` sends it. Nil in Generate mode, with nothing on the canvas, or for other models.
+  private var ref2vaCanvasSource: Ref2VAReferences.Source? {
+    guard let video = videoModel, video.takesReferences, effectiveCanvasMode == .edit else { return nil }
+    if let item = referenceClip {
+      guard let clip = item.clip else { return nil }
+      let size = Self.clipSize(of: item)
+      return .clip(
+        frames: ReferenceVideo.resampledCount(
+          sourceCount: clip.frameCount, sourceRate: clip.framesPerSecond, rate: video.framesPerSecond),
+        width: size.width, height: size.height, hasSound: Self.hasSound(clip))
+    }
+    return canvasClip == nil && canvasSource != nil ? .picture : nil
+  }
+
+  /// The moodboard as H3 Ref2VA's references, in board order: its images with a weight, each a
+  /// picture, as `screenRequest` sends them.
+  private var ref2vaBoardSources: [Ref2VAReferences.Source] {
+    guard usesReferences else { return [] }
+    return moodboard.references.map { _ in .picture }
+  }
+
+  /// Whether a clip has a soundtrack: an imported video's file, or a generated clip's own.
+  nonisolated static func hasSound(_ clip: ClipInfo) -> Bool {
+    clip.media.map(\.hasAudio) ?? (clip.audioId != nil)
+  }
+
+  /// Why Generate can't take H3 Ref2VA's references as the screen and settings are now
+  /// (`Ref2VAReferences.problem`), once they hold a clip or an audio file; nil otherwise. Pictures
+  /// alone keep the rules they always had.
   var referenceVideoProblem: String? {
-    guard let item = referenceClip, let clip = item.clip, let settings, let video = videoModel else { return nil }
-    return ReferenceVideo.problem(
-      takesReferences: video.takesReferences, strength: settings.strength, numFrames: video.snapped(settings.numFrames),
-      clipFrames: Self.referenceFrames(of: clip, rate: video.framesPerSecond),
-      clipSize: Self.clipSize(of: item))
+    guard let order = ref2vaOrder, let settings, let video = videoModel,
+          order.entries.contains(where: { $0.source != .picture })
+    else { return nil }
+    return Ref2VAReferences.problem(order: order, numFrames: video.snapped(settings.numFrames), strength: settings.strength)
   }
 
   /// A clip's frame size: an imported video's own, a generated one's from its settings.
@@ -1145,9 +1197,11 @@ final class CreateModel {
   }
 
   var traits: ModelTraits {
-    ModelTraits(
+    var traits = ModelTraits(
       selectedModelInfo, sampler: settings?.sampler,
       teaCache: settings.map { $0.teaCache && $0.teaCacheThreshold > 0 } ?? false)
+    traits.isRef2VA = videoModel?.takesReferences == true
+    return traits
   }
 
   /// Whether the model (or one of its LoRAs) reads the canvas and moodboard as reference images:
@@ -2782,17 +2836,17 @@ final class CreateModel {
             self.deviceCallbacks[job.id]?.progress(progress)
           }
         }
-        // A reference video's frames are read now, not when it was queued. A paired device's job
-        // brings them, and one resumed at its server has them there.
-        if let reference = request.referenceVideo, reference.frameCount == 0, job.remoteDevice == nil, !job.resumesRemoteJob {
-          request.referenceVideo?.frames = try await referenceFrames(reference, configuration: request.configuration, job: job)
-          // On this device the engine takes them as one tensor: made now, the images let go, so
-          // the two aren't both kept through the run. A server gets them as images.
-          if !(backend is RemoteBackend), let reference = request.referenceVideo {
-            guard let made = await Task.detached(operation: { reference.withTensor() }).value else {
-              throw ReferenceVideo.Failure.unreadable
+        // Reference clips' frames and sound are read now, not when the job was queued. A paired
+        // device's job brings them, and one resumed at its server has them there.
+        if job.remoteDevice == nil, !job.resumesRemoteJob {
+          let local = !(backend is RemoteBackend)
+          if let reference = request.referenceVideo, reference.frameCount == 0 {
+            request.referenceVideo = try await prepared(reference, configuration: request.configuration, job: job, local: local)
+          }
+          for (index, entry) in request.references.enumerated() {
+            if case .clip(let clip) = entry, clip.frameCount == 0 {
+              request.references[index] = .clip(try await prepared(clip, configuration: request.configuration, job: job, local: local))
             }
-            request.referenceVideo = made
           }
         }
         var output: GenerationEngine.Output
@@ -2816,8 +2870,11 @@ final class CreateModel {
           output = try await backend.generate(request, progress: progress)
         }
         // The frames aren't needed past the run, and a long clip's are hundreds of megabytes.
-        request.referenceVideo?.frames = []
-        request.referenceVideo?.tensor = nil
+        request.referenceVideo = request.referenceVideo?.released
+        request.references = request.references.map { entry in
+          if case .clip(let clip) = entry { return .clip(clip.released) }
+          return entry
+        }
         // A paired device's job goes back to it, not into the project.
         if job.remoteDevice != nil {
           status = .ranForDevice
@@ -3654,6 +3711,58 @@ final class CreateModel {
       output.audioSampleRate = rate
     }
     return output
+  }
+
+  /// A reference clip ready for its run: its frames read (`referenceFrames`), its soundtrack when
+  /// Use Clip's Sound is on and it has one (`referenceSoundtrack`), and on this device (`local`) the
+  /// frames made into the engine's tensor, the images let go, so the two aren't both kept through
+  /// the run. A server gets them as images.
+  private func prepared(
+    _ reference: ReferenceVideo, configuration: PipelineConfiguration, job: JobQueue.Job, local: Bool
+  ) async throws -> ReferenceVideo {
+    var reference = reference
+    reference.frames = try await referenceFrames(reference, configuration: configuration, job: job)
+    if configuration.useClipSound {
+      reference.soundtrack = try await referenceSoundtrack(reference, configuration: configuration, job: job)
+    }
+    guard local else { return reference }
+    let read = reference
+    guard let made = await Task.detached(operation: { read.withTensor() }).value else {
+      throw ReferenceVideo.Failure.unreadable
+    }
+    return made
+  }
+
+  /// A reference clip's soundtrack at the run model's sample rate, as MiniMax's server takes a
+  /// reference video's original soundtrack (sglang `task_profiles.py`); nil when the clip has none.
+  /// A generated clip's comes from the project (`HistoryStore.audio(of:)`, at its own model's rate,
+  /// resampled as an upscale's is), an imported one's from its file (`Media.soundtrack`), only as
+  /// much as the run's length: the engine keeps no more (`encodeMiniMaxH3Audio`).
+  private func referenceSoundtrack(
+    _ reference: ReferenceVideo, configuration: PipelineConfiguration, job: JobQueue.Job
+  ) async throws -> Tensor<Float>? {
+    guard let video = configuration.videoModel else { return nil }
+    let project = try self.project(for: job)
+    guard reference.project == project.name, let id = reference.sourceTensorId,
+          let source = await history.item(tensorId: id, in: project), let clip = source.clip
+    else {
+      throw ReferenceVideo.Failure.sourceMissing
+    }
+    guard Self.hasSound(clip) else { return nil }
+    let rate = video.audioSampleRate
+    if clip.media != nil {
+      guard let url = history.mediaURL(of: source, in: project) else { throw Media.Failure.missing }
+      setRunMessage("Reading the video's sound…", job)
+      // A second past the run's length, so resampling's edge stays outside what the engine keeps.
+      let seconds = Double(video.snapped(configuration.numFrames)) / video.framesPerSecond + 1
+      let soundtrack = try? await Media.soundtrack(url: url, sampleRate: rate, seconds: seconds)
+      guard let soundtrack else { throw ReferenceVideo.Failure.soundUnreadable }
+      return soundtrack
+    }
+    guard let audio = await history.audio(of: source, in: project) else { throw ReferenceVideo.Failure.soundUnreadable }
+    nonisolated(unsafe) let samples = audio.samples
+    let from = audio.sampleRate
+    return await Task.detached { ClipUpscale.resample(samples, from: from, to: rate) }.value
   }
 
   /// A reference video's frames for a run of `configuration` (`ReferenceVideo`): one per output
