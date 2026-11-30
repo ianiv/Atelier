@@ -4028,11 +4028,12 @@ final class CreateModel {
     }
     guard Self.hasSound(clip) else { return nil }
     let rate = video.audioSampleRate
+    // A second past the run's length, so resampling's edge stays outside what the engine keeps; no
+    // more is read or sent (a server takes no more, `RemoteSound.maximumSeconds`).
+    let seconds = Double(video.snapped(configuration.numFrames)) / video.framesPerSecond + 1
     if clip.media != nil {
       guard let url = history.mediaURL(of: source, in: project) else { throw Media.Failure.missing }
       setRunMessage("Reading the video's sound…", job)
-      // A second past the run's length, so resampling's edge stays outside what the engine keeps.
-      let seconds = Double(video.snapped(configuration.numFrames)) / video.framesPerSecond + 1
       // A file with no sound after all (its record said it had, and the screen labelled the clip
       // "Audio k · Video k" by it) is refused: run without it, every later reference's label would
       // shift from what the screen showed. A stop stays a stop.
@@ -4052,7 +4053,8 @@ final class CreateModel {
       }
     }
     guard let audio = await history.audio(of: source, in: project) else { throw ReferenceVideo.Failure.soundUnreadable }
-    nonisolated(unsafe) let samples = audio.samples
+    // As an imported clip's: only the run's length and a second.
+    nonisolated(unsafe) let samples = ReferenceVideo.trimmed(audio.samples, seconds: seconds, sampleRate: audio.sampleRate)
     let from = audio.sampleRate
     // Sound at another rate would reach the model at the wrong speed and pitch: refused instead.
     nonisolated(unsafe) let resampled = await Task.detached { ClipUpscale.resampled(samples, from: from, to: rate) }.value

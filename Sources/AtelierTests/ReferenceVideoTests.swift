@@ -174,4 +174,16 @@ struct ReferenceVideoTests {
     #expect(ReferenceVideo.problem(takesReferences: true, strength: 1, numFrames: 56, clipFrames: 21)?.contains("short") == true)
     #expect(ReferenceVideo.problem(takesReferences: true, strength: 1, numFrames: 56, clipFrames: 22) == nil)
   }
+
+  /// A generated clip's sound is cut to the run's length and a second, as an imported one's is
+  /// read, so a run sends no more of it here or to a server.
+  @Test func aSoundtrackIsTrimmedToTheRun() {
+    var samples = Tensor<Float>(.CPU, .WC(2, 1_000))
+    for channel in 0..<2 { for index in 0..<1_000 { samples[channel, index] = Float(channel * 1_000 + index) } }
+    let trimmed = ReferenceVideo.trimmed(samples, seconds: 0.25, sampleRate: 1_000)
+    #expect(trimmed.shape == [2, 250] && trimmed[1, 249] == 1_249 && trimmed[0, 0] == 0)
+    #expect(ReferenceVideo.trimmed(samples, seconds: 5, sampleRate: 1_000).shape == [2, 1_000], "a shorter one stays as it is")
+    #expect(ReferenceVideo.trimmed(samples, seconds: .nan, sampleRate: 1_000).shape == [2, 1_000])
+    #expect(ReferenceVideo.trimmed(samples, seconds: 1, sampleRate: 0).shape == [2, 1_000])
+  }
 }

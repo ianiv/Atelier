@@ -41,6 +41,20 @@ nonisolated struct ReferenceVideo: Sendable {
   /// (`ProjectMapping.Ref2VAReferenceRecord.sound`).
   var tookSound = false
 
+  /// `samples` ([channels, samples] PCM at `sampleRate`) cut to their first `seconds`; as they are
+  /// when they're no longer, or the rate or length isn't a positive number.
+  static func trimmed(_ samples: Tensor<Float>, seconds: Double, sampleRate: Int) -> Tensor<Float> {
+    guard samples.shape.count == 2, sampleRate > 0, seconds.isFinite, seconds > 0 else { return samples }
+    let channels = samples.shape[0], count = samples.shape[1]
+    let keep = Int((seconds * Double(sampleRate)).rounded(.up))
+    guard keep < count, keep > 0 else { return samples }
+    var trimmed = Tensor<Float>(.CPU, .WC(channels, keep))
+    for channel in 0..<channels {
+      for index in 0..<keep { trimmed[channel, index] = samples[channel, index] }
+    }
+    return trimmed
+  }
+
   /// The shortest clip the engine takes as a reference rather than a first frame (17 + 5).
   static let minimumFrames = 22
   /// The most frames a paired device may send: 17 × 60 + 5, about 43 s at H3's 24 fps, far past

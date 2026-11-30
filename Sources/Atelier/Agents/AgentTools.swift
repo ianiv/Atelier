@@ -890,6 +890,10 @@ final class AgentTools {
       labels = order.labels
     }
 
+    // The moodboard audio files get copies of the job's own, as Generate's do
+    // (`CreateModel.snapshotBoardAudio`), so the job doesn't depend on the agent's files.
+    guard create.snapshotBoardAudio(&request) else { throw ToolError("Couldn't copy an audio file for the job.") }
+
     let summary = String(prompt.prefix(60))
     let (item, savedIn) = try await run(request, summary: summary, progress: progress)
     return try await result(
