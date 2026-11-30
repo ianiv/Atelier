@@ -49,6 +49,7 @@ struct InspectorLayout: Codable, Hashable, Identifiable {
     name: "Standard",
     shown: [
       "size", "steps", "guidanceScale", "sampler", "scheduler", "loras", "shift", "resolutionDependentShift",
+      "emptyPictureSteps",
       "seedMode", "speedUpWithGuidanceEmbed", "guidanceEmbed", "hiresFix", "hiresFixWidth",
       "hiresFixHeight", "hiresFixStrength", "refinerModel", "refinerStart", "upscaler",
       "numFrames", "fps", "strength", "teaCache", "teaCacheThreshold", "usesSolAttention",

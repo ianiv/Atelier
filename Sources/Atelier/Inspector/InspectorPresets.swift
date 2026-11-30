@@ -726,6 +726,11 @@ nonisolated enum ImageMetadata {
       ]
       description += ", " + refine.text
     }
+    // Nor Empty Picture: a step's dump names it only where it runs (`ProjectMapping.dump(of:)`).
+    if let steps = dump["emptyPictureSteps"]?.doubleValue, steps.isFinite, steps >= 1, steps < 1e6 {
+      json["empty_picture_steps"] = Int(steps)
+      description += ", Empty Picture: \(Int(steps)) step\(Int(steps) == 1 ? "" : "s")"
+    }
     if let data = DrawThingsJSON.encode(values, model: sidecar.model, seed: sidecar.seed),
        let v2 = try? JSONSerialization.jsonObject(with: data)
     {

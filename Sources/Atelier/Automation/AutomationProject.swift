@@ -92,6 +92,10 @@ extension Automation {
             expected[key] = nil
           }
         }
+        // And Empty Picture only for a MiniMax H3 Image text-to-image step.
+        if !ProjectMapping.takesEmptyPicture(model: item.sidecar.model, hasInput: item.inputTensorId != nil, moodboardCount: 0) {
+          expected["emptyPictureSteps"] = nil
+        }
         let read = item.sidecar.configuration
         let differing = Set(expected.keys).union(read.keys).filter { expected[$0] != read[$0] }
           .sorted()

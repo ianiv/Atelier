@@ -49,6 +49,20 @@ struct SettingsRegistryTests {
     return traits
   }
 
+  /// Empty Picture is MiniMax H3 Image's alone, a step count in Sampling that Standard shows, on
+  /// (2, KJNodes' default range) unless a dump says otherwise.
+  @Test func emptyPictureStepsIsForH3ImageOnly() throws {
+    let setting = try #require(SettingsRegistry.byID["emptyPictureSteps"])
+    #expect(setting.section == .sampling)
+    if case .integer(let range, _) = setting.control { #expect(range == 0...10) } else { Issue.record("not a step count") }
+    #expect(setting.applies(traits("MiniMax H3 Image")))
+    for other in ["MiniMax H3", "Z Image", "FLUX.1", "Qwen Image", ""] {
+      #expect(!setting.applies(traits(other)), "\(other)")
+    }
+    #expect(InspectorLayout.standard.isShown("emptyPictureSteps"))
+    #expect(PipelineConfiguration.defaultEmptyPictureSteps == 2)
+  }
+
   /// Hidden for video models (not built for them); shown but disabled where the engine leaves it
   /// off: samplers without sub-steps, Stable Cascade, TeaCache on a model that has it.
   @Test func selfRefineHidesForVideoAndDisablesWhereIgnored() throws {

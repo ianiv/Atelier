@@ -105,7 +105,7 @@ The sub-step loop follows Kijai's `sample_selfrefinevideo` in [ComfyUI-KJNodes](
 A layout decides which settings are shown, their order, and which sections start expanded. It never changes values. Pick one from the menu at the top of the inspector:
 
 - **Simple**: size, steps, guidance and sampler.
-- **Standard**: adds the scheduler, LoRAs, shift, hires fix, refiner, upscaler, strength, Self-Refine and other common settings.
+- **Standard**: adds the scheduler, LoRAs, shift, Empty Picture Steps (MiniMax H3 Image), hires fix, refiner, upscaler, strength, Self-Refine and other common settings.
 - **Video**: for video models: size, steps, guidance, sampler, scheduler and length first, then LoRAs, shift, the second pass (LTX), the refiner (Wan 2.2's two experts), strength, TeaCache, Sol Attention (MiniMax H3) and tiled decoding. Settings a model doesn't use stay hidden.
 - **Everything**: every setting.
 
