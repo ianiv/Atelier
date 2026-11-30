@@ -643,7 +643,15 @@ enum Automation {
       }
       if let snapshotDir {
         snapshot(to: snapshotDir.appendingPathComponent("final.png"))
-        if let image = model.image, let png = ImageTensor.png(image) {
+        // The saved step's own pixels: at large sizes (16 MP) the canvas can still be showing the
+        // previous image when the run ends.
+        var result = model.image
+        if let step = model.lastSavedStep, let item = model.history.item(step),
+          let saved = await model.history.image(for: item)
+        {
+          result = saved
+        }
+        if let image = result, let png = ImageTensor.png(image) {
           try? png.write(to: snapshotDir.appendingPathComponent("result.png"))
         }
       }
