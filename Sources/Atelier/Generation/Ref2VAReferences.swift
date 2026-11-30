@@ -32,6 +32,15 @@ nonisolated enum Ref2VAReferences {
     case audio(URL)
   }
 
+  /// Whether a run's references need the engine's ordered layout (`MiniMaxH3References`): a
+  /// reference clip's sound in use, or clips and audio files on the moodboard. The rest (the
+  /// canvas, the moodboard's pictures, the Audio box last) is already the order the engine takes
+  /// them in without it, and that path also runs what isn't made from noise (a canvas picture below
+  /// Strength 100%), which the ordered layout refuses (`LocalImageGenerator.generateImageOnly`).
+  static func needsOrder(canvasHasSound: Bool, board: [BoardEntry]) -> Bool {
+    canvasHasSound || board.contains { if case .picture = $0 { false } else { true } }
+  }
+
   /// One reference in request order, with the names the prompt gives it.
   struct Entry: Equatable, Sendable {
     var source: Source
@@ -103,16 +112,20 @@ nonisolated enum Ref2VAReferences {
 
   /// Why a run can't take these references, or nil when it can, in the style of
   /// `ReferenceVideo.problem`. `numFrames` is the length the run makes and `strength` the Strength
-  /// setting: the references are for a video made from noise, so Strength must be 100%. Source
+  /// setting: a clip is a reference for a video made from noise, so with one Strength must be 100%
+  /// and the Length a whole reference (the CLI's `--video` rules). Without a clip neither applies:
+  /// audio references start from noise whatever Strength says (the engine's audio path), and
+  /// MiniMax's server has no Strength at all. Source
   /// lengths are checked, not the cut a run makes of them, so a clip over 15 s is refused even
   /// though only the run's length of it would be used.
   static func problem(order: Order, numFrames: Int, strength: Float) -> String? {
     let sources = order.entries.map(\.source)
     if sources.isEmpty { return nil }
-    if !(strength >= 1) {
+    let hasClip = sources.contains { if case .clip = $0 { true } else { false } }
+    if hasClip, !(strength >= 1) {
       return "References need Strength 100%: the new video is made from noise, with them as its references."
     }
-    if numFrames < ReferenceVideo.minimumFrames {
+    if hasClip, numFrames < ReferenceVideo.minimumFrames {
       return "Reference videos need a Length of at least \(ReferenceVideo.minimumFrames) frames."
     }
     var clips = 0, audioFiles = 0, pictures = 0

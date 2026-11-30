@@ -285,11 +285,20 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
     return nil
   }
 
-  /// `samples` ([channels, samples] PCM) at `target` Hz instead of `source`.
+  /// `samples` ([channels, samples] PCM) at `target` Hz instead of `source`; as they are when
+  /// they can't be converted (`resampled` says when).
   static func resample(_ samples: Tensor<Float>, from source: Int, to target: Int) -> Tensor<Float> {
+    resampled(samples, from: source, to: target) ?? samples
+  }
+
+  /// `samples` ([channels, samples] PCM) at `target` Hz instead of `source`, or nil when they
+  /// can't be converted: for what must not go on at the wrong rate, as a reference clip's sound
+  /// into the engine, which reads it as the model's rate.
+  static func resampled(_ samples: Tensor<Float>, from source: Int, to target: Int) -> Tensor<Float>? {
+    if source == target { return samples }
     let channels = samples.shape[0]
     let count = samples.shape[1]
-    guard source != target, source > 0, target > 0, channels > 0, count > 0,
+    guard source > 0, target > 0, channels > 0, count > 0,
           let inputFormat = AVAudioFormat(
             commonFormat: .pcmFormatFloat32, sampleRate: Double(source),
             channels: AVAudioChannelCount(channels), interleaved: false),
@@ -302,7 +311,7 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
             pcmFormat: outputFormat,
             frameCapacity: AVAudioFrameCount(count * target / source + 1024)),
           let inputData = input.floatChannelData
-    else { return samples }
+    else { return nil }
     input.frameLength = AVAudioFrameCount(count)
     for channel in 0..<channels {
       for i in 0..<count { inputData[channel][i] = samples[channel, i] }
@@ -319,7 +328,7 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
       status.pointee = .haveData
       return source
     }
-    guard error == nil, let outputData = output.floatChannelData else { return samples }
+    guard error == nil, let outputData = output.floatChannelData, output.frameLength > 0 else { return nil }
     let length = Int(output.frameLength)
     var result = Tensor<Float>(.CPU, .WC(channels, length))
     for channel in 0..<channels {

@@ -158,18 +158,36 @@ nonisolated enum Media {
     if let seconds, seconds.isFinite, seconds > 0 {
       reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: seconds, preferredTimescale: 48_000))
     }
+    // The layout named, so more channels are mixed down to plain left and right (or mono), not
+    // whatever the converter would make of an unnamed pair.
+    var layout = AudioChannelLayout()
+    layout.mChannelLayoutTag = channels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
+    let layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
     let output = AVAssetReaderTrackOutput(
       track: track,
       outputSettings: [
         AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
         AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false, AVSampleRateKey: sampleRate,
-        AVNumberOfChannelsKey: channels,
+        AVNumberOfChannelsKey: channels, AVChannelLayoutKey: layoutData,
       ])
     output.alwaysCopiesSampleData = false
     guard reader.canAdd(output) else { throw Failure.invalidVideo }
     reader.add(output)
     guard reader.startReading() else { throw Failure.invalidVideo }
-    // Interleaved frames, split into channels once all are read.
+    // A stop cancels the read itself, which ends `copyNextSampleBuffer`'s wait.
+    nonisolated(unsafe) let cancellable = reader
+    return try await withTaskCancellationHandler {
+      try readSoundtrack(reader, output: output, channels: channels)
+    } onCancel: {
+      cancellable.cancelReading()
+    }
+  }
+
+  /// `soundtrack`'s reading, once `reader` has started: interleaved Float32 frames of `channels`,
+  /// split into channels once all are read; nil when there are none.
+  private static func readSoundtrack(
+    _ reader: AVAssetReader, output: AVAssetReaderTrackOutput, channels: Int
+  ) throws -> Tensor<Float>? {
     var interleaved: [Float] = []
     while let buffer = output.copyNextSampleBuffer() {
       try Task.checkCancellation()

@@ -352,7 +352,7 @@ nonisolated struct RemoteBackend: GenerationBackend {
   /// a reference clip's soundtrack (read when the job starts, `CreateModel.run`), or the
   /// moodboard's clips and audio files (`GenerationEngine.Request.references`).
   static func sendsRef2VAReferences(_ request: GenerationEngine.Request) -> Bool {
-    request.referenceVideo?.soundtrack != nil || !request.references.isEmpty
+    Ref2VAReferences.needsOrder(canvasHasSound: request.referenceVideo?.soundtrack != nil, board: request.references)
   }
 
   /// Uploads a job's inputs and submits it under the id `job`. Safe to repeat after a drop: the

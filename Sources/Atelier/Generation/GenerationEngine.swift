@@ -115,7 +115,8 @@ actor GenerationEngine {
   /// bytes), for `--reference-video-run` to log what the engine got.
   private(set) var lastVideoReferences: [String] = []
   /// The labels the last H3 Ref2VA run's references took in its prompt, in request order
-  /// (`Ref2VAReferences.order`), e.g. "Audio 1 · Video 1, Picture 1"; nil when it sent none.
+  /// (`Ref2VAReferences.order`), e.g. "Audio 1 · Video 1, Picture 1", whether or not the run sent
+  /// them as ordered references; nil for other models.
   private(set) var lastVideoLabels: String?
   /// The model and image inputs (canvas, then moodboard sizes) of the last run, see
   /// `dropCachedModelsIfInputsChanged`.
@@ -413,15 +414,22 @@ actor GenerationEngine {
     if let url = request.audio, video.takesAudio {
       audioInput = try Self.waveform(url, sampleRate: video.audioSampleRate)
     }
-    // H3 Ref2VA takes every reference in request order (`MiniMaxH3References`): the Audio box's
-    // file is the last of them rather than the `.audio` hint, so a clip's soundtrack, and the
-    // moodboard's clips and audio files, take their places before it. LongCat takes the hint.
+    // H3 Ref2VA's references in request order (`MiniMaxH3References`), for its labels; sent only
+    // when they hold what the engine's own order can't (`Ref2VAReferences.needsOrder`: a clip's
+    // soundtrack, the moodboard's clips and audio files), the Audio box's file then the last of them
+    // rather than the `.audio` hint. Otherwise the run takes the path it always did: canvas,
+    // `.shuffle` pictures, then the hint, which also runs a canvas picture below Strength 100%
+    // (the engine lays out ordered references only from full noise). LongCat takes the hint.
     var references: MiniMaxH3References?
     if video.takesReferences {
       references = try Self.ref2vaReferences(
         request, hasCanvas: image != nil, pictureCount: shuffles.filter { $0.1 > 0 }.count, audioBox: audioInput,
         sampleRate: video.audioSampleRate, numFrames: settings.numFrames)
-    } else if let audioInput {
+    }
+    let sendsOrder =
+      references != nil
+        && Ref2VAReferences.needsOrder(canvasHasSound: request.referenceVideo?.soundtrack != nil, board: request.references)
+    if !sendsOrder, let audioInput {
       hints.append((.audio, [(audioInput as AnyTensor, 1)]))
     }
     let hasSound = references?.items.contains {
@@ -452,7 +460,7 @@ actor GenerationEngine {
       let hash = tensor.withUnsafeBytes { SHA256.hash(data: $0) }
       return " sha256 " + hash.prefix(8).map { String(format: "%02x", $0) }.joined()
     }
-    if let references {
+    if sendsOrder, let references {
       // In request order, each picture the next `.shuffle` hint with a weight, as the engine takes them.
       var pictures = shuffles.filter { $0.1 > 0 }.makeIterator()
       let canvas = image.map { "\(Array($0.shape))\(digest($0))" } ?? "none"
@@ -477,7 +485,7 @@ actor GenerationEngine {
           + (audioInput.map { ["audio \(Array($0.shape))\(digest($0))"] } ?? [])
     }
     lastVideoLabels = references.map { Self.labels(of: $0, canvasShape: lastVideoImageShape, numFrames: settings.numFrames) }
-    let engineReferences = references
+    let engineReferences = sendsOrder ? references : nil
     // The scheduler isn't part of `GenerationConfiguration`; it rides on this call's copy of the
     // generator, as MGK's own local path does (`MediaGenerationExecutionUtilities.generate`).
     let generator = {

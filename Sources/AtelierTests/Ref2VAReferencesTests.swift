@@ -129,6 +129,17 @@ struct Ref2VAReferencesTests {
     #expect(problem(order(canvas: clip(3, width: 200, height: 801)))?.contains("1:4 to 4:1") == true)
   }
 
+  /// Ordered references go to the engine only for what its own order can't take: a clip's sound,
+  /// moodboard clips and audio files. A canvas picture (below Strength 100% too), pictures and the
+  /// Audio box keep the path they always took.
+  @Test func onlySoundAndBoardMediaNeedTheOrderedLayout() {
+    #expect(!Ref2VAReferences.needsOrder(canvasHasSound: false, board: []))
+    #expect(!Ref2VAReferences.needsOrder(canvasHasSound: false, board: [.picture, .picture]))
+    #expect(Ref2VAReferences.needsOrder(canvasHasSound: true, board: []))
+    #expect(Ref2VAReferences.needsOrder(canvasHasSound: false, board: [.picture, .audio(URL(fileURLWithPath: "/tmp/a.wav"))]))
+    #expect(Ref2VAReferences.needsOrder(canvasHasSound: false, board: [.clip(ReferenceVideo(sourceTensorId: 1, project: "P"))]))
+  }
+
   @Test func strengthAndLengthComeFromTheRun() {
     let result = order(canvas: clip(3))
     #expect(problem(result, strength: 0.5)?.contains("Strength 100%") == true)
@@ -137,5 +148,11 @@ struct Ref2VAReferencesTests {
     #expect(problem(result, numFrames: 22) == nil)
     // Nothing to refuse without references, whatever the run.
     #expect(problem(order(), numFrames: 5, strength: 0.3) == nil)
+    // Without a clip, audio and pictures start from noise anyway: neither rule applies, the
+    // audio's own length rule still does.
+    let audio = order([.picture], audioBox: .audio(seconds: 3))
+    #expect(problem(audio, numFrames: 5, strength: 0.3) == nil)
+    #expect(problem(order(audioBox: .audio(seconds: 1)), strength: 0.3)?.contains("2 to 15 s") == true)
+    #expect(problem(order(canvas: clip(3), audioBox: .audio(seconds: 3)), strength: 0.5)?.contains("Strength 100%") == true)
   }
 }

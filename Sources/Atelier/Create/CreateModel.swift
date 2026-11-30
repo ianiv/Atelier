@@ -3755,14 +3755,24 @@ final class CreateModel {
       setRunMessage("Reading the video's sound…", job)
       // A second past the run's length, so resampling's edge stays outside what the engine keeps.
       let seconds = Double(video.snapped(configuration.numFrames)) / video.framesPerSecond + 1
-      let soundtrack = try? await Media.soundtrack(url: url, sampleRate: rate, seconds: seconds)
-      guard let soundtrack else { throw ReferenceVideo.Failure.soundUnreadable }
-      return soundtrack
+      // Nil when the file has no sound after all (its record said it had); a stop stays a stop.
+      do {
+        return try await Media.soundtrack(url: url, sampleRate: rate, seconds: seconds)
+      } catch is CancellationError {
+        throw CancellationError()
+      } catch Media.Failure.missing {
+        throw Media.Failure.missing
+      } catch {
+        throw ReferenceVideo.Failure.soundUnreadable
+      }
     }
     guard let audio = await history.audio(of: source, in: project) else { throw ReferenceVideo.Failure.soundUnreadable }
     nonisolated(unsafe) let samples = audio.samples
     let from = audio.sampleRate
-    return await Task.detached { ClipUpscale.resample(samples, from: from, to: rate) }.value
+    // Sound at another rate would reach the model at the wrong speed and pitch: refused instead.
+    nonisolated(unsafe) let resampled = await Task.detached { ClipUpscale.resampled(samples, from: from, to: rate) }.value
+    guard let resampled else { throw ReferenceVideo.Failure.soundUnreadable }
+    return resampled
   }
 
   /// A reference video's frames for a run of `configuration` (`ReferenceVideo`): one per output
