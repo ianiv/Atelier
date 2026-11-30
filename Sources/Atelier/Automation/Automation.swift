@@ -16,7 +16,7 @@ import SwiftUI
 ///           [--hires-fix true|false] [--audio FILE] [--refiner FILE|none] [--refiner-start X]
 ///           [--cancel-at-step N] [--download] [--lora FILE[@WEIGHT][,FILE…]]
 ///           [--self-refine START-END[:SUBSTEPS]|off] [--self-refine-threshold X]
-///           [--self-refine-perturb P] [--snapshot-dir DIR] [--quit]
+///           [--self-refine-perturb P] [--empty-picture STEPS] [--snapshot-dir DIR] [--quit]
 ///
 /// `--self-refine` takes KJNodes' plan syntax for one range, 0-based inclusive steps ("2-4:3"
 /// refines steps 2, 3 and 4 with 3 sub-steps each), or `off`; the threshold and perturb flags set
@@ -488,6 +488,12 @@ enum Automation {
       }
       if let threshold = value("--self-refine-threshold").flatMap(Float.init) { settings.selfRefineThreshold = threshold }
       if let perturb = value("--self-refine-perturb").flatMap(Float.init) { settings.selfRefinePerturb = perturb }
+      // MiniMax H3 Image text to image: the first N steps see the prompt after a black picture
+      // (`LocalImageGenerator.emptyPictureSteps`, KJNodes' "text with empty image").
+      if let steps = value("--empty-picture").flatMap(Int.init) {
+        settings.emptyPictureSteps = max(steps, 0)
+        log("empty picture for the first \(settings.emptyPictureSteps) steps")
+      }
       // The engine's own gate (`ModelTraits.selfRefineIgnored`): say when it will leave it off.
       let selfRefineIgnored = ModelTraits(
         model.selectedModelInfo, sampler: settings.sampler,

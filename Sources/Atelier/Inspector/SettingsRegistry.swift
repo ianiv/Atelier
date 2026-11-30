@@ -17,7 +17,17 @@ nonisolated struct PipelineConfiguration: Sendable {
   var solAttentionStart = 2
   var solAttentionTau: Float = 0.5
 
-  init(_ base: MediaGenerationPipeline.Configuration) { self.base = base }
+  /// MGK's configuration leaves Empty Picture off; Atelier turns it on (`emptyPictureSteps`, read
+  /// only for MiniMax H3 Image text to image), so settings saved before it existed run with it too.
+  /// A dump that names it (a step, preset or remote job) sets its own value over this.
+  init(_ base: MediaGenerationPipeline.Configuration) {
+    self.base = base
+    self.base.emptyPictureSteps = Self.defaultEmptyPictureSteps
+  }
+
+  /// KJNodes' default range for "text with empty image" (`end_percent` 0.25): two of H3 Image's
+  /// six steps.
+  static let defaultEmptyPictureSteps = 2
 
   subscript<T>(dynamicMember keyPath: KeyPath<MediaGenerationPipeline.Configuration, T>) -> T {
     base[keyPath: keyPath]
@@ -510,6 +520,16 @@ enum SettingsRegistry {
         "shiftForAudio", \.shiftForAudio, "Audio Shift", .sampling,
         "Shifts the soundtrack's noise schedule, as Shift does the video's.", range: 0...12,
         step: 0.1, applies: { $0.isMiniMaxH3 }),
+      // `LocalImageGenerator.emptyPictureSteps` (KJNodes' "text with empty image"); the engine reads
+      // it only for text to image, with nothing on the canvas or moodboard.
+      integer(
+        "emptyPictureSteps", \.emptyPictureSteps, "Empty Picture Steps", .sampling,
+        "For these first steps of text to image, the model also sees an empty picture, as when it "
+          + "edits. Gives softer, more natural detail: fewer over-sharpened faces and textures. The "
+          + "composition comes out differently. Not used with a canvas image or moodboard. 0 turns "
+          + "it off.",
+        range: 0...10, keywords: ["empty image", "soft", "sharp", "edit mode", "kjnodes"],
+        applies: { $0.isMiniMaxH3Image }),
       choice(
         "seedMode", \.seedMode, "Seed Mode", .sampling,
         "How the seed turns into noise. Scale Alike keeps compositions similar across sizes.",

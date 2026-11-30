@@ -307,7 +307,7 @@ struct AboutSettingsView: View {
         name: "Self-Refining Video Sampling", detail: "Self-Refine's predict-and-perturb sampling. arXiv 2601.18577, CC BY 4.0.",
         url: "https://arxiv.org/abs/2601.18577"),
       Credit(
-        name: "ComfyUI-KJNodes", detail: "Self-Refine's sub-step loop follows its sample_selfrefinevideo. Kijai, GPL-3.0.",
+        name: "ComfyUI-KJNodes", detail: "Self-Refine's sub-step loop follows its sample_selfrefinevideo; H3 Image's Empty Picture its \"text with empty image\". Kijai, GPL-3.0.",
         url: "https://github.com/kijai/ComfyUI-KJNodes"),
       Credit(
         name: "SAM 2.1 (Core ML)", detail: "Select's clicks and boxes. Apple's conversion of Meta's model, Apache-2.0.",

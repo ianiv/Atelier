@@ -70,6 +70,10 @@ Self-Refine's sub-step loop follows its sample_selfrefinevideo
 (nodes/model_optimization_nodes.py): a fresh noise draw per sub-step, the certain mask kept as a
 union across sub-steps, the share that ends a step and the frozen positions carried over.
 
+MiniMax H3 Image's Empty Picture Steps follows the "text with empty image" mode of its
+MiniMaxH3PromptWeight node (nodes/minimax_nodes.py): the prompt after a black 512x512 picture's
+vision tokens for the first part of the run, the plain prompt after.
+
 -------------------------------------------------------------------------------
 SAM 2.1 Core ML models
 https://huggingface.co/apple/coreml-sam2.1-tiny

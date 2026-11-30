@@ -189,6 +189,39 @@ struct ProjectMappingTests {
     #expect(ImageMetadata.selfRefine(in: ["selfRefine": .bool(true)]) == nil)
   }
 
+  /// Empty Picture is kept only for a MiniMax H3 Image text-to-image step that ran with it, and comes
+  /// back as 0 from one that didn't (Use Settings turns it off); other steps leave it out.
+  @Test func emptyPictureIsKeptOnlyWhereItRuns() {
+    let h3Image = "check_only_h3_image_\(UUID().uuidString).ckpt"
+    RemoteModelTraits.remember(
+      models: [h3Image: RemoteModelTraits(version: "minimax_h3_image", modifier: "kontext", framesPerSecond: 1, audioSampleRate: 0)],
+      loras: [:])
+    var textToImage = step()
+    textToImage.model = h3Image
+    let on = ProjectMapping.node(for: textToImage, settings: ["emptyPictureSteps": .number(3)])
+    #expect(ProjectMapping.Profile(on.profileData)?.emptyPictureSteps == 3)
+    #expect(ProjectMapping.dump(of: on)["emptyPictureSteps"] == .number(3))
+    let off = ProjectMapping.node(for: textToImage, settings: ["emptyPictureSteps": .number(0)])
+    #expect(ProjectMapping.Profile(off.profileData)?.emptyPictureSteps == nil)
+    #expect(ProjectMapping.dump(of: off)["emptyPictureSteps"] == .number(0))
+    // An edit (canvas image or moodboard) and another model: no record, no key.
+    var edit = textToImage
+    edit.inputTensorId = 5
+    var moodboard = textToImage
+    moodboard.moodboardCount = 1
+    for other in [edit, moodboard, step()] {
+      let node = ProjectMapping.node(for: other, settings: ["emptyPictureSteps": .number(2)])
+      #expect(ProjectMapping.Profile(node.profileData)?.emptyPictureSteps == nil)
+      #expect(ProjectMapping.dump(of: node)["emptyPictureSteps"] == nil)
+    }
+    // A record read from a file is checked: nonsense counts are dropped.
+    func read(_ json: String) -> Int? { ProjectMapping.Profile([UInt8](json.utf8))?.emptyPictureSteps }
+    #expect(read(#"{"duration":1,"empty_picture_steps":2}"#) == 2)
+    #expect(read(#"{"duration":1,"empty_picture_steps":-3}"#) == nil)
+    #expect(read(#"{"duration":1,"empty_picture_steps":5000}"#) == nil)
+    #expect(read(#"{"duration":1,"empty_picture_steps":"two"}"#) == nil)
+  }
+
   /// Draw Things reads and writes the same field, as snake-case JSON.
   @Test func profileUsesDrawThingsKeys() throws {
     let text = String(decoding: ProjectMapping.Profile(duration: 1, inputTensorId: 5, parentTensorId: nil).bytes, as: UTF8.self)

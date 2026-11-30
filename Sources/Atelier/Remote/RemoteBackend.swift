@@ -340,6 +340,14 @@ nonisolated struct RemoteBackend: GenerationBackend {
     return traits.takesSelfRefine
   }
 
+  /// Whether a job runs Empty Picture, so an older server would make another image: on, for
+  /// MiniMax H3 Image text to image (`ProjectMapping.takesEmptyPicture`, the engine's own rule).
+  static func takesEmptyPicture(_ request: GenerationEngine.Request) -> Bool {
+    request.configuration.emptyPictureSteps > 0
+      && ProjectMapping.takesEmptyPicture(
+        model: request.model, hasInput: request.canvas != nil, moodboardCount: request.moodboard.count)
+  }
+
   /// Uploads a job's inputs and submits it under the id `job`. Safe to repeat after a drop: the
   /// server keeps what it has, and takes a job once.
   func submit(
@@ -377,6 +385,13 @@ nonisolated struct RemoteBackend: GenerationBackend {
     {
       throw RemoteError.server(
         "This server's Atelier is too old to use Self-Refine. Update Atelier there, turn Self-Refine off, or run on this device.")
+    }
+    // And one that predates Empty Picture would make H3 Image's text to image without it.
+    if Self.takesEmptyPicture(request),
+       try await !catalog().features.contains(RemoteProtocol.emptyPictureFeature)
+    {
+      throw RemoteError.server(
+        "This server's Atelier is too old to use Empty Picture. Update Atelier there, set Empty Picture Steps to 0, or run on this device.")
     }
     // And one that predates reference videos would make a video without the clip.
     if request.referenceVideo != nil,

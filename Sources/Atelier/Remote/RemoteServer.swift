@@ -709,6 +709,9 @@ final class RemoteServer {
         ? try await RemoteBackend.blankConfiguration(for: request.model)
         : try await defaults(for: request.model)
       SettingsRegistry.apply(dump: request.settings, to: &configuration)
+      // A client that predates Empty Picture doesn't send it and records its steps without it: run
+      // its job without, rather than with this server's default.
+      if request.settings["emptyPictureSteps"] == nil { configuration.emptyPictureSteps = 0 }
       // A reference video is 17 n + 5 frames, no more than the video to make, so a list of any
       // other length is refused before anything is decoded. Bounded too, as the decoded frames are
       // kept until the tensor is made.

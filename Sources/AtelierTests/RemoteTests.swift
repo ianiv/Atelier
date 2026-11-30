@@ -437,6 +437,11 @@ struct RemoteReferenceVideoTests {
     #expect(RemoteProtocol.features.contains(RemoteProtocol.referenceVideoFeature))
   }
 
+  @Test func serversSayTheyRunEmptyPicture() {
+    #expect(RemoteProtocol.features.contains(RemoteProtocol.emptyPictureFeature))
+    #expect(RemoteProtocol.emptyPictureFeature == "empty-picture")
+  }
+
   /// Servers list Self-Refine; a client asks for it only when the job would refine something.
   @Test func selfRefineNeedsTheFeatureOnlyWhenItRefines() throws {
     #expect(RemoteProtocol.features.contains(RemoteProtocol.selfRefineFeature))
