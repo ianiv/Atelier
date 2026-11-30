@@ -211,7 +211,8 @@ struct ModelsView: View {
           } else if let selected {
             ModelDetail(
               model: selected, delete: { pendingTrash = library.planTrash([selected]) },
-              move: { pendingMove = library.planMoves([selected], to: $0) })
+              move: { pendingMove = library.planMoves([selected], to: $0) },
+              installH3Image: { showingH3ImageInstall = true })
           } else if visible.count > 1 {
             LibrarySelectionSummary(
               models: selectedModels, includesH3Image: visible.contains(ModelRow.h3ImageID),
@@ -582,6 +583,8 @@ struct ModelDetail: View {
   let model: MediaGenerationResolvedModel
   let delete: () -> Void
   let move: (URL) -> Void
+  /// Opens the MiniMax H3 Image install, to add a copy in another format.
+  var installH3Image: () -> Void = {}
   @Environment(ModelLibrary.self) private var library
   @Environment(FileDialogs.self) private var fileDialogs
 
@@ -637,6 +640,13 @@ struct ModelDetail: View {
                     : "Writes an 8-bit S version, about half the size, like Draw Things' \"8-bit S\" models."
                 )
             }
+          }
+          // The install is the only way to make the 6-bit SH and 4-bit S copies, and it can add
+          // one beside a copy already installed.
+          if library.isInstalledH3Image(model) {
+            Button("Install Another Copy…", action: installH3Image)
+              .disabled(library.installedH3ImageFormats.count == ModelLibrary.h3ImageFormats.count)
+              .help("Installs MiniMax H3 Image again in another format (8-bit S, 6-bit SH or 4-bit S), beside this one, from the same download.")
           }
         } else if library.isCustom(model) {
           Text("This imported model's file isn't in the models folder.")
@@ -937,6 +947,7 @@ struct H3ImageInstallSheet: View {
   @State private var format = MOSSImporter.EightBit.rowwise
 
   private var install: ModelLibrary.H3ImageInstall { library.h3ImageInstall }
+  private var installedFormats: Set<MOSSImporter.EightBit> { library.installedH3ImageFormats }
 
   private static let modelURL = URL(
     string: "https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/diffusion_models/minimax_h3_image_pruned_bf16.safetensors")!
@@ -967,15 +978,23 @@ struct H3ImageInstallSheet: View {
       Text("2. Import").font(.subheadline.bold())
       HStack {
         Button("Choose Downloaded Files…") { choosing = true }
-          .disabled(install.isRunning)
+          .disabled(install.isRunning || (installedFormats.contains(format) && !install.isFinished))
         Spacer()
       }
       Picker("Install", selection: $format) {
-        Text("8-bit S (\(Self.size(.rowwise)))").tag(MOSSImporter.EightBit.rowwise)
-        Text("6-bit SH (\(Self.size(.rowwise6BitHadamard)), closer to full precision than 8-bit S)").tag(MOSSImporter.EightBit.rowwise6BitHadamard)
-        Text("4-bit S (\(Self.size(.rowwise4Bit)), for Macs with less memory; takes a few hours to write)").tag(MOSSImporter.EightBit.rowwise4Bit)
+        ForEach(ModelLibrary.h3ImageFormats, id: \.self) { format in
+          let installed = installedFormats.contains(format) && !install.isFinished
+          Text(Self.label(format) + (installed ? " (installed)" : ""))
+            .tag(format)
+            .selectionDisabled(installed)
+        }
       }
       .disabled(install.isRunning)
+      if !installedFormats.isEmpty {
+        Text("Installed: \(ModelLibrary.h3ImageFormats.filter(installedFormats.contains).map(\.title).joined(separator: ", ")). Another format is made from the same model download and installed beside it; the VAE and text encoder are shared.")
+          .font(.caption).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
       Toggle("Move the full-precision copy to the Trash afterwards", isOn: $trashFullPrecision)
         .disabled(install.isRunning)
       AddFolderPicker()
@@ -1007,7 +1026,15 @@ struct H3ImageInstallSheet: View {
     .sheetPadding()
     .sheetFrame(width: 520)
     .interactiveDismissDisabled(install.isRunning)
-    .onAppear { library.resetH3ImageInstall() }
+    .onAppear {
+      library.resetH3ImageInstall()
+      // Opened to add a copy: start on a format that isn't installed yet.
+      if installedFormats.contains(format),
+         let missing = ModelLibrary.h3ImageFormats.first(where: { !installedFormats.contains($0) })
+      {
+        format = missing
+      }
+    }
     .fileImporter(
       isPresented: $choosing,
       allowedContentTypes: [UTType(filenameExtension: "safetensors") ?? .data],
@@ -1019,6 +1046,15 @@ struct H3ImageInstallSheet: View {
       Task { await library.installH3Image(files: urls, format: format, trashFullPrecision: trash) }
     }
     .fileDialogDefaultDirectory(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first)
+  }
+
+  /// The picker's title for `format`.
+  private static func label(_ format: MOSSImporter.EightBit) -> String {
+    switch format {
+    case .rowwise6BitHadamard: "6-bit SH (\(size(format)), closer to full precision than 8-bit S)"
+    case .rowwise4Bit: "4-bit S (\(size(format)), for Macs with less memory; takes a few hours to write)"
+    default: "8-bit S (\(size(format)))"
+    }
   }
 
   /// The size of the copy the install makes in `format`.

@@ -933,6 +933,24 @@ final class ModelLibrary {
       && quantizing[output] == nil && moving == nil && ModelZoo.specificationForModel(output) == nil
   }
 
+  /// The formats the MiniMax H3 Image install makes, in the order its sheet offers them.
+  static let h3ImageFormats: [MOSSImporter.EightBit] = [.rowwise, .rowwise6BitHadamard, .rowwise4Bit]
+
+  /// Whether `model` is an installed MiniMax H3 Image copy (an import, as only its install makes one).
+  func isInstalledH3Image(_ model: MediaGenerationResolvedModel) -> Bool {
+    isCustom(model) && ModelZoo.specificationForModel(model.file)?.version == .minimaxH3Image
+  }
+
+  /// The MiniMax H3 Image copies installed, by format. Each install makes one, so a second
+  /// install from the same download adds another beside it.
+  var installedH3ImageFormats: Set<MOSSImporter.EightBit> {
+    let files = catalog.filter {
+      $0.isDownloaded && isCustom($0)
+        && ModelZoo.specificationForModel($0.file)?.version == .minimaxH3Image
+    }.map(\.file)
+    return Set(Self.h3ImageFormats.filter { format in files.contains { $0.hasSuffix("_" + format.fileSuffix) } })
+  }
+
   static func eightBitFile(for file: String, _ format: MOSSImporter.EightBit) -> String {
     String(file.dropLast("f16.ckpt".count)) + format.fileSuffix
   }
