@@ -136,7 +136,8 @@ final class AudioClip {
     waveform = Self.waveform(of: audio, bins: 48)
   }
 
-  private static func waveform(of file: AVAudioFile, bins: Int) -> [Float] {
+  /// The file's loudness in `bins` bins, 0 to 1 (the moodboard's audio entries draw it too).
+  nonisolated static func waveform(of file: AVAudioFile, bins: Int) -> [Float] {
     let format = file.processingFormat
     let frames = AVAudioFrameCount(file.length)
     guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
@@ -157,7 +158,7 @@ final class AudioClip {
   }
 
   /// 32-bit float WAV, the samples as they are.
-  private static func writeWAV(_ samples: Tensor<Float>, sampleRate: Int, to url: URL) throws {
+  nonisolated static func writeWAV(_ samples: Tensor<Float>, sampleRate: Int, to url: URL) throws {
     let channels = samples.shape[0], count = samples.shape[1]
     guard
       let format = AVAudioFormat(
@@ -189,7 +190,8 @@ struct AudioClipChip: View {
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 4) {
         Image(systemName: "waveform").accessibilityHidden(true)
-        Text("Audio").font(.caption.weight(.semibold))
+        // H3 Ref2VA: its label, which floats past the soundtracks and audio files before it.
+        Text(model.ref2vaRoles?.audioBox ?? "Audio").font(.caption.weight(.semibold))
         Spacer(minLength: 0)
         if audio.url != nil {
           Button("Remove Audio", systemImage: "xmark.circle.fill") { audio.clear() }
@@ -242,7 +244,7 @@ struct AudioClipChip: View {
   private var help: String {
     guard let video = model.videoModel else { return "An audio file for the video." }
     return video.takesReferences
-      ? "Audio the video draws a voice or sound from: refer to it in the prompt as <Audio 1>. It can go with a reference video (<Video 1>) on the canvas."
+      ? "Audio the video draws a voice or sound from: refer to it in the prompt as <\(model.ref2vaRoles?.audioBox ?? "Audio 1")>. It's the last reference, so its number comes after the clips' sounds and the moodboard's audio files."
       : "The voice the avatar lip-syncs to. The clip keeps it as its sound."
   }
 

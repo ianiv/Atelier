@@ -58,6 +58,9 @@ actor GenerationEngine {
     /// beside its pictures (`Ref2VAReferences.BoardEntry`), each `.picture` the next of
     /// `moodboard`. Empty when it holds pictures only: `moodboard` is then the board, in order.
     var references: [Ref2VAReferences.BoardEntry] = []
+    /// The audio files the job reads: the Audio box's and the moodboard's, each a copy of its own
+    /// (`AudioClip.snapshot`, `CreateModel.snapshotBoardAudio`), removed once no job uses it.
+    var audioCopies: [URL] { (audio.map { [$0] } ?? []) + references.compactMap(\.audioURL) }
     /// Started from a timeline frame: where the result goes on the timeline.
     var placement: TimelinePlacement?
     /// Upscales a clip instead of generating (see `upscale(_:frames:progress:)`).

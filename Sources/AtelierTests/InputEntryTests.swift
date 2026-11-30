@@ -351,4 +351,70 @@ struct InputEntryTests {
     let shown = try #require(await project.read { $0.image(for: item) })
     #expect(Array(CanvasRefineTests.rgba(shown)[0..<3]) == [255, 255, 255])
   }
+
+  /// A Moodboard entry's clips and audio files (`moodboard_media`, H3 Ref2VA's): an audio file is
+  /// one `audio_<id>` tensor however many entries hold the same sound, gone with the last entry
+  /// naming it; different sound is a tensor of its own; a clip is only a link.
+  @Test func moodboardAudioIsSharedAndCounted() async throws {
+    let project = try Self.project()
+    let run = try await Self.generated(project, after: nil)
+    func sound(_ value: Float) -> Tensor<Float> {
+      var samples = Tensor<Float>(.CPU, .WC(2, 400))
+      for channel in 0..<2 { for index in 0..<400 { samples[channel, index] = value * Float(index % 7) } }
+      return samples
+    }
+    func entry(_ media: [Project.EntryMedia], after parent: Int64) async throws -> Project.AppendedEntry {
+      try await project.appendEntry(
+        reason: .moodboard, keyed: true, canvas: .step(tensorId: run.tensorId), mask: nil, moodboard: [], media: media,
+        thumbnail: CanvasRefineTests.pattern(width: 8, height: 8), model: "m", prompt: "", negativePrompt: "", seed: 0,
+        settings: [:], createdAt: Date(), after: parent)
+    }
+    let a = try await entry(
+      [.clip(tensorId: run.tensorId, index: 0), .audio(sound(1), sampleRate: 16_000, name: "voice.wav", index: 1)], after: run.tensorId)
+    let b = try await entry([.audio(sound(1), sampleRate: 16_000, name: "again.wav", index: 0)], after: a.key)
+    let c = try await entry([.audio(sound(2), sampleRate: 16_000, name: "other.wav", index: 0)], after: b.key)
+    let shared = try #require(a.media.last?.audioTensorName)
+    let other = try #require(c.media.first?.audioTensorName)
+    #expect(a.media.first == .clip(tensorId: run.tensorId, index: 0))
+    #expect(b.media.first?.audioTensorName == shared, "the same sound is shared")
+    #expect(other != shared, "other sound is a tensor of its own")
+    #expect(ProjectMapping.MoodboardMediaRecord.audioIds.contains(try #require(a.media.last?.audioId)))
+    var names = await project.read { $0.storedTensorNames() }
+    #expect(names.filter { $0.hasPrefix("audio_") }.sorted() == [shared, other].sorted())
+
+    // Listed with the entry, and read back as written.
+    let listed = await project.read { $0.tree().items.values.first { $0.tensorId == a.key }?.entryMedia }
+    #expect(listed?.map(\.kind) == ["clip", "audio"] && listed?.last?.name == "voice.wav")
+    let read = await project.read { $0.moodboardMedia(at: $0.tree(items: false).step(tensorId: a.key)!) }
+    #expect(read.count == 2 && read[0].audio == nil && read[1].audio?.shape == [2, 400])
+    #expect(read[1].audio.map { $0[1, 6] } == 6)
+
+    // One of the two entries holding it goes: the other keeps it. The last one takes it.
+    try await project.delete(tensorId: a.key)
+    names = await project.read { $0.storedTensorNames() }
+    #expect(names.contains(shared) && names.contains(other))
+    try await project.delete(tensorId: b.key)
+    names = await project.read { $0.storedTensorNames() }
+    #expect(!names.contains(shared) && names.contains(other))
+    try await project.delete(tensorId: c.key)
+    names = await project.read { $0.storedTensorNames() }
+    #expect(!names.contains(other))
+  }
+
+  /// An entry whose board holds another clip or audio file isn't the one before it.
+  @Test func mediaCountsInTheSignature() {
+    let mood = HistoryItem.EntryMood(shuffleId: 5, weight: 1)
+    let audio = ProjectMapping.MoodboardMediaRecord.audio(id: 4_000_000_001, sampleRate: 16_000, name: "a", index: 1)
+    var entry = makeItem(2_300_000_000)
+    entry.entryReason = .moodboard
+    entry.entryMoodboard = [mood]
+    entry.entryMedia = [audio]
+    let same = HistoryStore.EntrySignature(canvasTensorId: nil, mask: nil, moodboard: [mood], media: [audio])
+    #expect(HistoryStore.isDuplicate(same, of: entry))
+    let renamed = ProjectMapping.MoodboardMediaRecord.audio(id: 4_000_000_001, sampleRate: 44_100, name: "b", index: 1)
+    #expect(HistoryStore.isDuplicate(HistoryStore.EntrySignature(canvasTensorId: nil, mask: nil, moodboard: [mood], media: [renamed]), of: entry))
+    let unwritten = ProjectMapping.MoodboardMediaRecord(kind: "audio", index: 1, audioId: -1)
+    #expect(!HistoryStore.isDuplicate(HistoryStore.EntrySignature(canvasTensorId: nil, mask: nil, moodboard: [mood], media: [unwritten]), of: entry))
+    #expect(!HistoryStore.isDuplicate(HistoryStore.EntrySignature(canvasTensorId: nil, mask: nil, moodboard: [mood]), of: entry))
+  }
 }

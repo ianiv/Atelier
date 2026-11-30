@@ -302,6 +302,8 @@ struct CanvasView: View {
         // H3 Ref2VA in Edit takes the clip playing there as its reference video.
         let reference = model.referenceClip
         let referenceProblem = model.referenceVideoProblem
+        // Its labels in the prompt: "Audio 1 · Video 1" when its sound goes in too.
+        let referenceRole = model.ref2vaRoles?.canvas ?? "Video 1"
         let isInput = (model.effectiveCanvasMode == .edit && model.image != nil && model.canvasClip == nil) || reference != nil
         Rectangle()
           .strokeBorder(
@@ -316,7 +318,7 @@ struct CanvasView: View {
             .overlay(alignment: .topLeading) {
               Group {
                 if reference != nil {
-                  Label("Video 1", systemImage: "film")
+                  Label(referenceRole, systemImage: "film")
                 } else {
                   Label("Input", systemImage: "square.and.pencil")
                 }
@@ -329,7 +331,7 @@ struct CanvasView: View {
               .help(
                 reference != nil
                   ? referenceProblem
-                  ?? "Edit mode: this clip is the reference video, <Video 1> in the prompt; moodboard images are Picture 1 and on. It's read from its start at 24 fps, up to the new video's length, at its own shape on MiniMax's canvas (a 768-pixel short edge, smaller for very wide clips); a shorter clip is a shorter reference."
+                  ?? "Edit mode: this clip is the reference video, \(referenceRole.split(separator: " · ").map { "<\($0)>" }.joined(separator: " and ")) in the prompt; the moodboard's references are numbered after it. It's read from its start at 24 fps, up to the new video's length, at its own shape on MiniMax's canvas (a 768-pixel short edge, smaller for very wide clips); a shorter clip is a shorter reference."
                   : "Edit mode: what's inside the frame is sent to the model. Empty areas are filled in; with a mask, only the painted area changes.")
             }
             .position(x: frameRect.midX, y: frameRect.midY)

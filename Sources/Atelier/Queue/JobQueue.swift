@@ -513,8 +513,8 @@ final class JobQueue {
   /// Removes the audio copies of jobs that left the list, once no job is using them. Finished
   /// jobs keep theirs while they're listed, for Run Again; `Job(work:)` in `retry` shares the copy.
   private func releaseAudio(of removed: [Job]) {
-    let inUse = Set((unfinished + recent).compactMap { $0.request?.audio })
-    for url in Set(removed.compactMap { $0.request?.audio }) where !inUse.contains(url) {
+    let inUse = Set((unfinished + recent).flatMap { $0.request?.audioCopies ?? [] })
+    for url in Set(removed.flatMap { $0.request?.audioCopies ?? [] }) where !inUse.contains(url) {
       AudioClip.removeSnapshot(url)
     }
   }

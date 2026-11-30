@@ -56,6 +56,10 @@ nonisolated enum SavedQueue {
     /// H3 Ref2VA's reference video: the clip, a step of `project` (`Request.referenceVideo`). Its
     /// frames are read when the job starts.
     var referenceTensorId: Int64?
+    /// How many clips and audio files the job took from the moodboard (H3 Ref2VA's
+    /// `Request.references`), which this file doesn't keep yet: such a job isn't brought back
+    /// (`Job.leavesOutBoardReferences`), rather than run without them under other labels.
+    var boardReferences: Int?
   }
 
   /// An entry, or nil for one that doesn't read (written by a later version, say), so one entry
@@ -80,6 +84,9 @@ nonisolated enum SavedQueue {
     var colorMatch: ColorMatch.Job? { entry.colorMatch }
     var edit: Edit.Job? { entry.edit }
     var depthMap: DepthMap.Job? { entry.depthMap }
+    /// It took clips or audio files from the moodboard, which aren't kept across a quit yet
+    /// (`Entry.boardReferences`): it can't run as it was queued.
+    var leavesOutBoardReferences: Bool { (entry.boardReferences ?? 0) > 0 }
     /// The project it reads from and saves into.
     var project: String { entry.project }
     /// The line it was on, and that line's latest step (`Entry.line`); nil for a job naming its
@@ -182,6 +189,8 @@ nonisolated enum SavedQueue {
           target: job.target, hasMask: request.mask != nil, merge: mergeRecord,
           canvasSourceMask: request.canvasSourceMask, colorMatch: request.colorMatch, edit: request.edit,
           depthMap: request.depthMap, referenceTensorId: request.referenceVideo?.sourceTensorId))
+      let boardReferences = request.references.filter { if case .picture = $0 { false } else { true } }.count
+      if boardReferences > 0 { entries[entries.count - 1].boardReferences = boardReferences }
       if let line = job.line, request.parentTensorId == nil, let tip = lineTip(job) {
         entries[entries.count - 1].line = line
         entries[entries.count - 1].lineTip = tip

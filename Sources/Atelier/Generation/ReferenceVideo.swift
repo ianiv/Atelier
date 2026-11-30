@@ -261,6 +261,9 @@ nonisolated struct ReferenceVideo: Sendable {
     case badShape
     /// The clip has a soundtrack, but it didn't read.
     case soundUnreadable
+    /// The clip's record says it has sound (what the screen labelled it by, "Audio k · Video k"),
+    /// but its file has none to send: running without it would give the prompt other labels.
+    case noSound
 
     var errorDescription: String? {
       switch self {
@@ -269,6 +272,8 @@ nonisolated struct ReferenceVideo: Sendable {
       case .tooShort: "The reference video is too short: it needs 22 frames at 24 fps, about a second."
       case .badShape: "The clip's shape is outside the 1:4 to 4:1 MiniMax H3 takes, so it can't be a reference video."
       case .soundUnreadable: "The reference video's sound couldn't be read. Turn off Use Clip's Sound to use the clip without it."
+      case .noSound:
+        "A reference video's file has no sound, though it was listed with some, so its labels would change. Turn off Use Clip's Sound to use it without."
       }
     }
   }

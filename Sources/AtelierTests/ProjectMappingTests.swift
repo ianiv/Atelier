@@ -290,4 +290,43 @@ struct ProjectMappingTests {
     ])
     #expect(HistoryLoRA.rows(of: ProjectMapping.dump(of: ProjectMapping.node(for: step(), settings: [:])), installed: library).isEmpty)
   }
+
+  /// An entry's `moodboard_media` round-trips, and a project file's values are checked before use:
+  /// unknown kinds, ids outside their bands, bad places, rates and duplicates are dropped, one by
+  /// one, the rest kept in board order.
+  @Test func moodboardMediaIsValidated() throws {
+    let clip = ProjectMapping.MoodboardMediaRecord.clip(tensorId: 123_456_789, index: 2)
+    let audio = ProjectMapping.MoodboardMediaRecord.audio(id: 4_100_000_000, sampleRate: 48_000, name: "voice.wav", index: 0)
+    let written = ProjectMapping.Profile(duration: 0, inputTensorId: nil, parentTensorId: 0, moodboardMedia: [clip, audio])
+    #expect(ProjectMapping.Profile(written.bytes)?.moodboardMedia == [audio, clip])
+    #expect(String(decoding: written.bytes, as: UTF8.self).contains("\"moodboard_media\""))
+
+    let hostile = """
+    {"duration": 0, "moodboard_media": [
+      {"kind": "clip", "index": 0, "tensor_id": -5},
+      {"kind": "clip", "index": 1},
+      {"kind": "audio", "index": 2, "audio_id": 1900000000, "sample_rate": 16000},
+      {"kind": "audio", "index": 3, "audio_id": 4000000000, "sample_rate": 5},
+      {"kind": "audio", "index": 4, "audio_id": 4000000000, "sample_rate": 16000, "name": "\(String(repeating: "n", count: 400))"},
+      {"kind": "script", "index": 5, "tensor_id": 1},
+      {"kind": "clip", "index": -1, "tensor_id": 1},
+      {"kind": "clip", "index": 99999, "tensor_id": 1},
+      {"kind": "clip", "index": 4, "tensor_id": 7},
+      {"kind": "clip", "index": "x", "tensor_id": 1},
+      {"kind": "clip", "index": 6, "tensor_id": 8}
+    ]}
+    """
+    let profile = try #require(ProjectMapping.Profile(Array(hostile.utf8)))
+    let kept = try #require(profile.moodboardMedia)
+    // Index 4 once (the first), its name cut to 255; index 6's clip; nothing else.
+    #expect(kept.map(\.index) == [4, 6])
+    #expect(kept[0].audioId == 4_000_000_000 && kept[0].name?.count == 255)
+    #expect(kept[1] == .clip(tensorId: 8, index: 6))
+    // A profile whose records are all bad has none, and keeps the rest of the profile.
+    let bad = ProjectMapping.Profile(Array(#"{"duration": 2, "input_tensor_id": 9, "moodboard_media": [{"kind": 1}]}"#.utf8))
+    #expect(bad?.moodboardMedia == nil && bad?.inputTensorId == 9)
+    // Far more than a board holds: only the first `maximumCount` are read.
+    let many = (0..<500).map { ProjectMapping.MoodboardMediaRecord.clip(tensorId: Int64($0 + 1), index: $0) }
+    #expect(ProjectMapping.MoodboardMediaRecord.validated(many)?.count == ProjectMapping.MoodboardMediaRecord.maximumCount)
+  }
 }

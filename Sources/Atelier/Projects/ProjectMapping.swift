@@ -69,6 +69,9 @@ nonisolated enum ProjectMapping {
     /// A video brought in from outside, kept as a file beside the project (`Media`). Kept in
     /// `profile_data`.
     var media: Media.Record?
+    /// An input entry's moodboard clips and audio files (`MoodboardMediaRecord`). Kept in
+    /// `profile_data`.
+    var moodboardMedia: [MoodboardMediaRecord]?
   }
 
   /// `profile_data`: Draw Things' `GenerationProfile` as snake-case JSON (timings and duration),
@@ -140,6 +143,10 @@ nonisolated enum ProjectMapping {
     /// (`ProjectMapping.takesClipSound`), on or off. Draw Things has no such setting; a step without
     /// it was made before the setting existed, and Use Settings leaves the setting as it is.
     var useClipSound: Bool?
+    /// An input entry's moodboard clips and audio files (`moodboard_media`), where they sit among
+    /// its images (`MoodboardMediaRecord`): the images are its moodboard rows, as Draw Things
+    /// keeps them; these are Atelier's, which Draw Things has no rows for.
+    var moodboardMedia: [MoodboardMediaRecord]?
 
     /// The band entry keys come from: above the audio tensors' (`Project.append`), so a key is
     /// never a tensor's id.
@@ -174,8 +181,10 @@ nonisolated enum ProjectMapping {
       timings: [Timing] = [], refine: RefineRecord? = nil, colorMatch: ColorMatch.Record? = nil,
       edit: Edit.Record? = nil, depthMap: DepthMap.Record? = nil, entryKey: Int64? = nil, entryMask: CanvasMask? = nil,
       inputEntry: Bool? = nil, sketch: Bool? = nil, scheduler: String? = nil, media: Media.Record? = nil,
-      selfRefine: SelfRefineRecord? = nil, emptyPictureSteps: Int? = nil, useClipSound: Bool? = nil
+      selfRefine: SelfRefineRecord? = nil, emptyPictureSteps: Int? = nil, useClipSound: Bool? = nil,
+      moodboardMedia: [MoodboardMediaRecord]? = nil
     ) {
+      self.moodboardMedia = moodboardMedia
       self.media = media
       self.selfRefine = selfRefine
       self.emptyPictureSteps = emptyPictureSteps
@@ -199,7 +208,7 @@ nonisolated enum ProjectMapping {
     private enum CodingKeys: String, CodingKey {
       case timings, duration, inputTensorId, parentTensorId, inputAudioId, refineRect, refineScale, refineOffset
       case refineMask, colorMatch, edit, depthMap, entryKey, entryMask, inputEntry, sketch, scheduler, media
-      case selfRefine, emptyPictureSteps, useClipSound
+      case selfRefine, emptyPictureSteps, useClipSound, moodboardMedia
     }
 
     /// Lenient past `duration`: a key that doesn't read (written by a later version, say) is left
@@ -230,6 +239,14 @@ nonisolated enum ProjectMapping {
       selfRefine = lenient(SelfRefineRecord.self, .selfRefine).flatMap(\.validated)
       emptyPictureSteps = lenient(Int.self, .emptyPictureSteps).flatMap { (1...1_000).contains($0) ? $0 : nil }
       useClipSound = lenient(Bool.self, .useClipSound)
+      // Read from a project file: each record checked, and no more than a board could hold.
+      moodboardMedia = MoodboardMediaRecord.validated(lenient([LenientMediaRecord].self, .moodboardMedia)?.compactMap(\.record))
+    }
+
+    /// A record, or nil for one that doesn't read, so one bad record doesn't lose the rest.
+    private struct LenientMediaRecord: Decodable {
+      var record: MoodboardMediaRecord?
+      init(from decoder: Decoder) throws { record = try? MoodboardMediaRecord(from: decoder) }
     }
 
     init?(_ bytes: [UInt8]) {
@@ -238,6 +255,69 @@ nonisolated enum ProjectMapping {
       decoder.keyDecodingStrategy = .convertFromSnakeCase
       guard let profile = try? decoder.decode(Profile.self, from: Data(bytes)) else { return nil }
       self = profile
+    }
+  }
+
+  /// One clip or audio file on an input entry's moodboard (`Profile.moodboardMedia`), the H3
+  /// Ref2VA references Draw Things' moodboard rows have no place for. `index` is its place on the
+  /// whole board, so restoring the entry puts it back among the images. A clip is a link to the
+  /// project's clip whose first frame is `tensorId`, as the board held it; an audio file is the
+  /// project's `audio_<audioId>` tensor (PCM in [channels, samples] order at `sampleRate`), shared
+  /// by every entry holding the same sound (`Project.appendEntry`), never the file's bytes here.
+  struct MoodboardMediaRecord: Codable, Equatable, Sendable {
+    var kind: String
+    var index: Int
+    var tensorId: Int64?
+    var audioId: Int64?
+    var sampleRate: Int?
+    /// The name the audio file was added under.
+    var name: String?
+
+    static func clip(tensorId: Int64, index: Int) -> MoodboardMediaRecord {
+      MoodboardMediaRecord(kind: "clip", index: index, tensorId: tensorId)
+    }
+
+    static func audio(id: Int64, sampleRate: Int, name: String, index: Int) -> MoodboardMediaRecord {
+      MoodboardMediaRecord(kind: "audio", index: index, audioId: id, sampleRate: sampleRate, name: name)
+    }
+
+    var isClip: Bool { kind == "clip" }
+    /// The audio's tensor name in the store.
+    var audioTensorName: String? { kind == "audio" ? audioId.map { "audio_\($0)" } : nil }
+
+    /// The most a project file may say a board holds.
+    static let maximumCount = 64
+    /// The band moodboard audio ids come from: none of the random audio ids' (`Project.append`),
+    /// so a soundtrack's or a run's audio tensor is never shared with an entry, whose ref-counts
+    /// differ (`Project.delete`).
+    static let audioIds: ClosedRange<Int64> = 4_000_000_000...4_999_999_999
+
+    /// This record as a project file may give it, checked: a known kind with its id (a clip's an
+    /// image tensor's band, an audio file's in `audioIds`), a place on the board, a sample rate
+    /// audio could have, and a name of reasonable length. Nil for one that doesn't hold up.
+    var validated: MoodboardMediaRecord? {
+      guard (0..<Self.maximumCount * 4).contains(index) else { return nil }
+      switch kind {
+      case "clip":
+        guard let tensorId, tensorId > 0 else { return nil }
+        return .clip(tensorId: tensorId, index: index)
+      case "audio":
+        guard let audioId, Self.audioIds.contains(audioId), let sampleRate, (1_000...768_000).contains(sampleRate) else { return nil }
+        let name = String((name ?? "").prefix(255))
+        return .audio(id: audioId, sampleRate: sampleRate, name: name.isEmpty ? "Audio" : name, index: index)
+      default:
+        return nil
+      }
+    }
+
+    /// `records` as a project file gives them: each checked (`validated`), at most `maximumCount`,
+    /// one per board place, in board order. Nil when none hold up.
+    static func validated(_ records: [MoodboardMediaRecord]?) -> [MoodboardMediaRecord]? {
+      guard let records else { return nil }
+      var seen = Set<Int>()
+      let kept = records.prefix(maximumCount).compactMap(\.validated).filter { seen.insert($0.index).inserted }
+        .sorted { $0.index < $1.index }
+      return kept.isEmpty ? nil : kept
     }
   }
 
@@ -350,7 +430,8 @@ nonisolated enum ProjectMapping {
           model: step.model, hasInput: step.inputTensorId != nil, moodboardCount: step.moodboardCount)
           && d.int("emptyPictureSteps", 0) > 0 ? min(d.int("emptyPictureSteps", 0), 1_000) : nil,
         useClipSound: takesClipSound(model: step.model, loras: d.objects("loras").compactMap { $0.string("file") })
-          ? d.bool("useClipSound", true) : nil
+          ? d.bool("useClipSound", true) : nil,
+        moodboardMedia: step.moodboardMedia.flatMap { $0.isEmpty ? nil : $0 }
       ).bytes,
       teaCacheStart: i32("teaCacheStart", 5), teaCacheEnd: i32("teaCacheEnd", -1),
       teaCacheThreshold: d.float("teaCacheThreshold", 0.06), teaCache: d.bool("teaCache", false),

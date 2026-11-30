@@ -1126,6 +1126,8 @@ final class AgentTools {
       seed = create.seedLocked ? create.seed : UInt32.random(in: 0...UInt32.max)
     }
     request.seed = seed
+    // The moodboard's audio files (H3 Ref2VA) get copies of their own, as Generate's jobs do.
+    guard create.snapshotBoardAudio(&request) else { throw ToolError("Couldn't copy an audio file on the moodboard for the job.") }
     if create.videoModel?.takesAudio == true, create.audio.url != nil { request.audio = create.audio.snapshot() }
     let region = request.merge?.placement.cropRect ?? create.canvasPlacement?.cropRect
     let merged = request.merge != nil

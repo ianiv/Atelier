@@ -18,7 +18,8 @@ extension Automation {
   /// in its own project only; and a run with the reference reads its frames when it starts and
   /// makes 73 frames after the clip, the engine given the 56-frame clip unpadded at its own 768×768
   /// canvas, with its soundtrack (`Audio 1 · Video 1, Picture 1`). Steps default
-  /// to 2. `--probe-no-pictures` then runs once more with an empty moodboard and logs what
+  /// to 2. Before the run, the moodboard's clips and audio files (`boardMediaChecks`: labels,
+  /// request, refusals, the History round trip), with no run of their own. `--probe-no-pictures` then runs once more with an empty moodboard and logs what
   /// happens (the distilled Ref2VA models need a picture), as no PASS or FAIL.
   static func referenceVideoCheck(_ model: CreateModel, presets: PresetStore) {
     let args = CommandLine.arguments
@@ -168,6 +169,8 @@ extension Automation {
       model.settings = settings
       check(model.canGenerate, "back at Strength 100% and 22 frames, Generate is on")
 
+      await boardMediaChecks(model, clip: clip, settings: settings, check: check, log: log, wait: wait)
+
       // The moodboard image is Picture 1: a clip is no picture.
       let tools = AgentTools(create: model, presets: presets)
       @MainActor func structured(_ name: String, _ arguments: [String: Any] = [:]) async -> (result: [String: Any], error: String?) {
@@ -300,6 +303,133 @@ extension Automation {
       }
       finish()
     }
+  }
+
+  /// The moodboard's clips and audio files (H3 Ref2VA's references beyond the canvas), with the
+  /// clip `clip` on the canvas in Edit and the synthetic picture on the board: a second clip (the
+  /// same clip, linked) and an audio entry take their labels in request order ("Audio 2 · Video 2",
+  /// "Audio 3", the Audio box "Audio 4"); `screenRequest()` sends them in board order; a clip of
+  /// another project is shown and left out; a fourth audio file is refused; the Moodboard entry
+  /// History records brings them back, and a saved queue flags the job it can't keep yet. Leaves
+  /// the board as it found it.
+  static func boardMediaChecks(
+    _ model: CreateModel, clip: HistoryItem, settings: PipelineConfiguration, check: (Bool, String) -> Void,
+    log: (String) -> Void, wait: (Double, () -> Bool) async -> Bool
+  ) async {
+    let before = model.moodboard.items
+    let project = model.history.project.name
+    @MainActor func roles() -> [String?] {
+      guard let roles = model.ref2vaRoles else { return [] }
+      return [roles.canvas] + roles.board + [roles.audioBox]
+    }
+    @MainActor func audioFile(seconds: Double, name: String) -> URL? {
+      let url = URL.temporaryDirectory.appending(path: "Atelier-BoardMedia-\(UUID().uuidString)-\(name)")
+      let count = Int(seconds * 16_000)
+      let samples = Tensor<Float>(Array(repeating: 0, count: count), .CPU, .WC(1, count))
+      return (try? AudioClip.writeWAV(samples, sampleRate: 16_000, to: url)) != nil ? url : nil
+    }
+    model.settings = settings
+    await model.addClipToMoodboard(project: project, tensorId: clip.tensorId)
+    if let voice = audioFile(seconds: 3, name: "voice.wav") {
+      model.addAudioToMoodboard([voice])
+      try? FileManager.default.removeItem(at: voice)
+    }
+    let kinds = model.moodboard.items.map { $0.isImage ? "image" : $0.isClip ? "clip" : "audio" }
+    check(kinds == ["image", "clip", "audio"], "the board holds the picture, the clip and the audio file (\(kinds))")
+    check(
+      roles() == ["Audio 1 · Video 1", "Picture 1", "Audio 2 · Video 2", "Audio 3", nil],
+      "their badges count in request order (\(roles()))")
+    try? model.audio.set(
+      samples: Tensor<Float>(Array(repeating: 0, count: 48_000), .CPU, .NC(1, 48_000)), sampleRate: 16_000, name: "box.wav")
+    check(roles().last == "Audio 4", "the Audio box comes last, Audio 4 (\(roles().last.map { $0 ?? "none" } ?? "none"))")
+    check(model.referenceVideoProblem == nil && model.canGenerate, "Generate takes them (\(model.referenceVideoProblem ?? "no problem"))")
+    let summary = model.ref2vaRoles?.summary ?? ""
+    check(
+      summary == "Audio 1 · Video 1 (canvas), Picture 1, Audio 2 · Video 2, Audio 3, Audio 4 (Audio box)",
+      "the column's help lists the labels (\(summary))")
+
+    // The request takes them in board order, an audio entry as its file.
+    let references = model.screenRequest()?.references ?? []
+    let sent = references.map { entry -> String in
+      switch entry {
+      case .picture: "picture"
+      case .clip(let video): video.sourceTensorId == clip.tensorId && video.project == project ? "clip" : "other clip"
+      case .audio(let url): FileManager.default.fileExists(atPath: url.path) ? "audio" : "missing audio"
+      }
+    }
+    check(sent == ["picture", "clip", "audio"], "screenRequest sends them in board order (\(sent))")
+    check(model.screenRequest()?.moodboard.count == 1, "and the picture as its one moodboard image")
+
+    // A clip of another project shows it and isn't sent; nor counted.
+    var items = model.moodboard.items
+    items.append(MoodboardItem(image: items[1].image, kind: .clip(project: project + " elsewhere", tensorId: clip.tensorId)))
+    model.moodboard.set(items)
+    check(roles()[4] == Ref2VAReferences.BoardSlot.otherProject, "a clip of another project says so (\(roles()))")
+    check((model.screenRequest()?.references.count ?? 0) == 3, "and isn't sent")
+    items.removeLast()
+    model.moodboard.set(items)
+
+    // A fourth audio file is more than Ref2VA takes: Generate says so.
+    let extra = (0..<2).compactMap { audioFile(seconds: 2.5, name: "extra\($0).wav") }
+    model.addAudioToMoodboard(extra)
+    extra.forEach { try? FileManager.default.removeItem(at: $0) }
+    check(
+      !model.canGenerate && model.referenceVideoProblem?.contains("at most 3 audio files") == true,
+      "a fourth audio file disables Generate (\(model.referenceVideoProblem ?? "no problem"))")
+    for item in model.moodboard.items.suffix(2) { model.moodboard.remove(item.id) }
+    model.audio.clear()
+    check(model.canGenerate, "without them Generate is on again")
+
+    // History: the Moodboard entry keeps them, and opening it brings them back where they were.
+    await model.flushEntries()
+    let entry = model.history.currentEntry
+    let media = entry?.entryMedia.map { "\($0.kind)@\($0.index)" } ?? []
+    check(media == ["clip@1", "audio@2"], "the Moodboard entry records the clip and the audio file (\(media))")
+    if let entry {
+      let names = await model.history.project.read { $0.storedTensorNames() }
+      let audioName = entry.entryMedia.last?.audioTensorName
+      check(audioName.map(names.contains) == true, "its sound is a tensor of the project (\(audioName ?? "none"))")
+      model.moodboard.removeAll()
+      await model.flushEntries()
+      model.restore(entry: entry)
+      _ = await wait(20) { model.moodboard.items.count == 3 }
+      let restored = model.moodboard.items.map { item -> String in
+        switch item.kind {
+        case .image: "image"
+        case .clip(let other, let tensorId): other == project && tensorId == clip.tensorId ? "clip" : "other clip"
+        case .audio(let audio): abs(audio.duration - 3) < 0.05 ? "audio" : "audio \(audio.duration) s"
+        }
+      }
+      check(restored == ["image", "clip", "audio"], "opening the entry brings them back in place (\(restored))")
+    }
+
+    // A queued job with them is flagged in a saved queue, which can't keep them yet.
+    model.setQueuePaused(true)
+    let known = Set((model.queue.waiting + model.queue.recent).map(\.id))
+    model.generate()
+    var job: JobQueue.Job?
+    _ = await wait(30) {
+      job = model.queue.waiting.first { !known.contains($0.id) }
+      return job != nil
+    }
+    let copies = job?.request?.audioCopies ?? []
+    check(copies.count == 1 && copies.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }, "the job has its own copy of the audio file")
+    if let job {
+      let folder = URL.temporaryDirectory.appending(path: "Atelier-BoardMediaQueue-\(UUID().uuidString)", directoryHint: .isDirectory)
+      SavedQueue.save([job], in: folder)
+      check(SavedQueue.load(from: folder).first?.leavesOutBoardReferences == true, "a saved queue flags it rather than run it without them")
+      try? FileManager.default.removeItem(at: folder)
+      _ = model.queue.removeWaiting(job.id)
+    }
+    model.setQueuePaused(false)
+    // Back as the check left it: the clip on the canvas in Edit (opening the entry may have
+    // changed it), the next run following it, and the board as it was.
+    model.show(clip)
+    model.settings = settings
+    model.canvasMode = .edit
+    _ = await wait(10) { model.referenceClip?.tensorId == clip.tensorId }
+    model.moodboard.replace(withItems: before)
+    log("board media: \(model.moodboard.items.count) item(s) back on the board")
   }
 }
 #endif

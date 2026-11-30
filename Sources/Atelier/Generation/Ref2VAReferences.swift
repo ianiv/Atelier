@@ -30,6 +30,9 @@ nonisolated enum Ref2VAReferences {
     case picture
     case clip(ReferenceVideo)
     case audio(URL)
+
+    /// The audio file's URL, for an audio entry.
+    var audioURL: URL? { if case .audio(let url) = self { url } else { nil } }
   }
 
   /// Whether a run's references need the engine's ordered layout (`MiniMaxH3References`): a
@@ -108,6 +111,61 @@ nonisolated enum Ref2VAReferences {
     }
     return Order(
       entries: entries, promptLabels: MiniMaxH3ReferenceBlock.labels(kinds, clipSamples: clipSamples))
+  }
+
+  /// One moodboard entry as the screen sees it: sent as a reference, or kept on the board but left
+  /// out, with what the board shows for it (a weight-0 picture shows nothing; a clip from another
+  /// project or one gone from it says so).
+  enum BoardSlot: Equatable, Sendable {
+    case sent(Source)
+    case unused(String?)
+
+    /// What a clip from another project shows: the run reads its frames from the project it's
+    /// queued in, so it can't take one.
+    static let otherProject = "Other project"
+    /// What a clip no longer in the project shows.
+    static let missing = "Not in project"
+  }
+
+  /// What each reference shows on the Create screen, from one `order`: the canvas's badge, each
+  /// moodboard entry's, the Audio box's, e.g. "Audio 1 · Video 1", "Picture 1", "Audio 3", so the
+  /// screen's numbers are the prompt's.
+  struct Roles: Equatable, Sendable {
+    var canvas: String?
+    /// One per moodboard entry, in board order; nil for one that shows nothing.
+    var board: [String?]
+    var audioBox: String?
+    var order: Order
+
+    /// The labels in request order, for the moodboard column's help: "Audio 1 · Video 1 (canvas),
+    /// Picture 1, Audio 2 (Audio box)".
+    var summary: String {
+      var parts: [String] = []
+      if let canvas { parts.append("\(canvas) (canvas)") }
+      parts += board.compactMap(\.self).filter { $0 != BoardSlot.otherProject && $0 != BoardSlot.missing }
+      if let audioBox { parts.append("\(audioBox) (Audio box)") }
+      return parts.joined(separator: ", ")
+    }
+  }
+
+  /// `order` for the screen's references, with what each one shows (`Roles`). `board` is every
+  /// moodboard entry in board order, sent or not, so each gets its own badge.
+  static func roles(
+    canvas: Source?, board: [BoardSlot], audioBox: Source?, useClipSound: Bool, numFrames: Int
+  ) -> Roles {
+    let sent = board.compactMap { slot -> Source? in if case .sent(let source) = slot { source } else { nil } }
+    let order = order(canvas: canvas, moodboard: sent, audioBox: audioBox, useClipSound: useClipSound, numFrames: numFrames)
+    func shown(_ entry: Entry) -> String { entry.labels.joined(separator: " · ") }
+    var entries = order.entries.makeIterator()
+    let canvasRole = canvas != nil ? entries.next().map(shown) : nil
+    let boardRoles = board.map { slot -> String? in
+      switch slot {
+      case .sent: entries.next().map(shown)
+      case .unused(let note): note
+      }
+    }
+    let audioBoxRole = audioBox != nil ? entries.next().map(shown) : nil
+    return Roles(canvas: canvasRole, board: boardRoles, audioBox: audioBoxRole, order: order)
   }
 
   /// Why a run can't take these references, or nil when it can, in the style of

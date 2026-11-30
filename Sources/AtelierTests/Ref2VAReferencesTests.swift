@@ -155,4 +155,45 @@ struct Ref2VAReferencesTests {
     #expect(problem(order(audioBox: .audio(seconds: 1)), strength: 0.3)?.contains("2 to 15 s") == true)
     #expect(problem(order(canvas: clip(3), audioBox: .audio(seconds: 3)), strength: 0.5)?.contains("Strength 100%") == true)
   }
+
+  /// What the screen shows for each reference (`Ref2VAReferences.roles`): numbers in request order,
+  /// one counter for soundtracks and audio files, the Audio box last; an entry left out (another
+  /// project's clip, a weight-0 picture) shows its note, or nothing, and doesn't count.
+  @Test func rolesNumberTheScreen() {
+    let roles = Ref2VAReferences.roles(
+      canvas: clip(3, sound: true),
+      board: [.sent(.picture), .unused(Ref2VAReferences.BoardSlot.otherProject), .unused(nil), .sent(clip(3, sound: true)), .sent(.audio(seconds: 3))],
+      audioBox: .audio(seconds: 4), useClipSound: true, numFrames: 96)
+    #expect(roles.canvas == "Audio 1 · Video 1")
+    #expect(roles.board == ["Picture 1", "Other project", nil, "Audio 2 · Video 2", "Audio 3"])
+    #expect(roles.audioBox == "Audio 4")
+    #expect(roles.order.entries.count == 5)
+    #expect(roles.summary == "Audio 1 · Video 1 (canvas), Picture 1, Audio 2 · Video 2, Audio 3, Audio 4 (Audio box)")
+    // Use Clip's Sound off: the clips take no Audio labels, and the audio files move up.
+    let off = Ref2VAReferences.roles(
+      canvas: clip(3, sound: true), board: [.sent(clip(3, sound: true)), .sent(.audio(seconds: 3))],
+      audioBox: .audio(seconds: 4), useClipSound: false, numFrames: 96)
+    #expect([off.canvas] + off.board + [off.audioBox] == ["Video 1", "Video 2", "Audio 1", "Audio 2"])
+  }
+
+  /// A clip's sound is labelled only when its record says it has some: an imported video without
+  /// an audio track, or a generated clip without a soundtrack, takes no Audio label.
+  @Test func aClipWithoutATrackTakesNoAudioLabel() {
+    func media(sound: Bool) -> Media.Record {
+      Media.Record(
+        file: "\(UUID().uuidString).mov", bytes: 10, name: "v", width: 832, height: 512, framesPerSecond: 24, frameCount: 72,
+        duration: 3, hasAudio: sound)
+    }
+    let silent = makeItem(11, clip: .media(media(sound: false), tensorId: 11, previewOffset: 0))
+    let voiced = makeItem(12, clip: .media(media(sound: true), tensorId: 12, previewOffset: 0))
+    let generated = makeItem(13, clip: ClipInfo(clipId: 1, frames: Array(1...72), framesPerSecond: 24), width: 832, height: 512)
+    var withSoundtrack = generated
+    withSoundtrack.clip?.audioId = 1_900_000_000
+    let sources = [silent, voiced, generated, withSoundtrack].map { CreateModel.ref2vaClipSource($0, rate: 24) }
+    #expect(sources == [clip(3), clip(3, sound: true), clip(3), clip(3, sound: true)])
+    let roles = Ref2VAReferences.roles(
+      canvas: sources[0], board: sources.dropFirst().compactMap { $0.map(Ref2VAReferences.BoardSlot.sent) }, audioBox: nil,
+      useClipSound: true, numFrames: 72)
+    #expect([roles.canvas] + roles.board == ["Video 1", "Audio 1 · Video 2", "Video 3", "Audio 2 · Video 4"])
+  }
 }

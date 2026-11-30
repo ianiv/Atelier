@@ -52,6 +52,17 @@ struct SavedQueueTests {
     }
   }
 
+  /// A job that took clips or audio files from the moodboard (H3 Ref2VA) says so, since this file
+  /// doesn't keep them yet: restoring leaves it out rather than run it without them.
+  @Test func boardReferencesAreFlagged() throws {
+    try withTestFolder { folder in
+      let flagged = entry().replacingOccurrences(of: #""moodboardWeights":[]"#, with: #""moodboardWeights":[],"boardReferences":2"#)
+      try write([entry(), flagged], to: folder)
+      let jobs = SavedQueue.load(from: folder, projectExists: { _ in true })
+      #expect(jobs.map(\.leavesOutBoardReferences) == [false, true])
+    }
+  }
+
   @Test func aQueueSavedWithoutTargetsRunsLocally() throws {
     try withTestFolder { folder in
       try write([entry()], to: folder)

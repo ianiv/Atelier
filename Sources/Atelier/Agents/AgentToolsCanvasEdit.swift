@@ -437,12 +437,14 @@ extension AgentTools {
     // first picture, the board's images the ones after.
     let canvasSent = create.effectiveCanvasMode == .edit && create.image != nil && create.canvasClip == nil
     var number = canvasSent ? 1 : 0
+    // A video's or audio file's entry (H3 Ref2VA's) is no picture: listed with its kind, unnumbered.
     let images = create.moodboard.items.enumerated().map { index, item -> [String: Any] in
-      let sent = item.weight > 0
+      let sent = item.isImage && item.weight > 0
       if sent { number += 1 }
       return [
         "position": index + 1, "id": item.id.uuidString, "width": item.image.width, "height": item.image.height,
         "weight": Double(item.weight), "sent": sent, "picture": sent ? number : NSNull(),
+        "kind": item.isImage ? "image" : item.isClip ? "video" : "audio",
       ]
     }
     var state: [String: Any] = ["images": images, "model_takes_references": takes, "canvas_is_picture_1": canvasSent]

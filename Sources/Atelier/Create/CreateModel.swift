@@ -844,10 +844,14 @@ final class CreateModel {
   /// The references H3 Ref2VA would take from the screen now, in request order with the labels
   /// the prompt gives them (`Ref2VAReferences.order`): the canvas in Edit, the moodboard, the
   /// Audio box. Nil for other models.
-  var ref2vaOrder: Ref2VAReferences.Order? {
+  var ref2vaOrder: Ref2VAReferences.Order? { ref2vaRoles?.order }
+
+  /// What each of H3 Ref2VA's references shows on the screen (`Ref2VAReferences.roles`): the
+  /// canvas's badge, each moodboard entry's, the Audio box's. Nil for other models.
+  var ref2vaRoles: Ref2VAReferences.Roles? {
     guard let video = videoModel, video.takesReferences, let settings else { return nil }
-    return Ref2VAReferences.order(
-      canvas: ref2vaCanvasSource, moodboard: ref2vaBoardSources,
+    return Ref2VAReferences.roles(
+      canvas: ref2vaCanvasSource, board: ref2vaBoardSlots,
       audioBox: audio.url != nil ? .audio(seconds: audio.duration) : nil, useClipSound: settings.useClipSound,
       numFrames: video.snapped(settings.numFrames))
   }
@@ -857,23 +861,69 @@ final class CreateModel {
   /// `screenRequest` sends it. Nil in Generate mode, with nothing on the canvas, or for other models.
   private var ref2vaCanvasSource: Ref2VAReferences.Source? {
     guard let video = videoModel, video.takesReferences, effectiveCanvasMode == .edit else { return nil }
-    if let item = referenceClip {
-      guard let clip = item.clip else { return nil }
-      let size = Self.clipSize(of: item)
-      return .clip(
-        frames: ReferenceVideo.resampledCount(
-          sourceCount: clip.frameCount, sourceRate: clip.framesPerSecond, rate: video.framesPerSecond),
-        width: size.width, height: size.height, hasSound: Self.hasSound(clip))
-    }
+    if let item = referenceClip { return Self.ref2vaClipSource(item, rate: video.framesPerSecond) }
     return canvasClip == nil && canvasSource != nil ? .picture : nil
   }
 
-  /// The moodboard as H3 Ref2VA's references, in board order: its images with a weight, each a
-  /// picture, as `screenRequest` sends them.
-  private var ref2vaBoardSources: [Ref2VAReferences.Source] {
-    guard usesReferences else { return [] }
-    return moodboard.references.map { _ in .picture }
+  /// A History clip as an H3 Ref2VA reference: its length at the model's `rate`, its size, and
+  /// whether it has sound (`hasSound`, what its record says; a run that finds no sound in a clip
+  /// whose record says it has some is refused rather than run with other labels,
+  /// `referenceSoundtrack`). Nil for an item that isn't a clip.
+  nonisolated static func ref2vaClipSource(_ item: HistoryItem, rate: Double) -> Ref2VAReferences.Source? {
+    guard let clip = item.clip else { return nil }
+    let size = clipSize(of: item)
+    return .clip(
+      frames: ReferenceVideo.resampledCount(sourceCount: clip.frameCount, sourceRate: clip.framesPerSecond, rate: rate),
+      width: size.width, height: size.height, hasSound: hasSound(clip))
   }
+
+  /// Each moodboard entry as H3 Ref2VA takes it, in board order (`Ref2VAReferences.BoardSlot`): an
+  /// image with a weight is the next picture; a clip of this project is a reference video; an
+  /// audio file is an audio reference. A clip from another project (the run reads frames from
+  /// the project it's queued in) or no longer in this one is left out, and says so. Empty for
+  /// other models: they take only the images (`Moodboard.references`).
+  var ref2vaBoardSlots: [Ref2VAReferences.BoardSlot] {
+    guard let video = videoModel, video.takesReferences, usesReferences else { return [] }
+    return moodboard.items.map { item in
+      switch item.kind {
+      case .image:
+        return item.weight > 0 ? .sent(.picture) : .unused(nil)
+      case .clip(let project, let tensorId):
+        guard project == history.project.name else { return .unused(Ref2VAReferences.BoardSlot.otherProject) }
+        guard let clip = history.item(tensorId: tensorId), let source = Self.ref2vaClipSource(clip, rate: video.framesPerSecond)
+        else { return .unused(Ref2VAReferences.BoardSlot.missing) }
+        return .sent(source)
+      case .audio(let audio):
+        return .sent(.audio(seconds: audio.duration))
+      }
+    }
+  }
+
+  /// The moodboard's references H3 Ref2VA takes, in board order (`ref2vaBoardSlots`).
+  private var ref2vaBoardSources: [Ref2VAReferences.Source] {
+    ref2vaBoardSlots.compactMap { if case .sent(let source) = $0 { source } else { nil } }
+  }
+
+  /// The moodboard as an H3 Ref2VA run takes it (`GenerationEngine.Request.references`), when it
+  /// holds clips or audio files: each sent entry in board order, a picture standing for the next
+  /// of the request's `moodboard` images. Empty when it holds pictures only, which `moodboard`
+  /// alone then sends, in order, as it always did.
+  private var ref2vaBoardEntries: [Ref2VAReferences.BoardEntry] {
+    var entries: [Ref2VAReferences.BoardEntry] = []
+    for (item, slot) in zip(moodboard.items, ref2vaBoardSlots) {
+      guard case .sent = slot else { continue }
+      switch item.kind {
+      case .image: entries.append(.picture)
+      case .clip(let project, let tensorId): entries.append(.clip(ReferenceVideo(sourceTensorId: tensorId, project: project)))
+      case .audio(let audio): entries.append(.audio(audio.file))
+      }
+    }
+    return entries.contains { if case .picture = $0 { false } else { true } } ? entries : []
+  }
+
+  /// Whether the selected model takes the moodboard's clips and audio files: MiniMax H3 Ref2VA.
+  /// Other models leave them on the board, unused (`MoodboardColumn` says so).
+  var takesBoardMedia: Bool { videoModel?.takesReferences == true && usesReferences }
 
   /// Whether a clip has a soundtrack: an imported video's file, or a generated clip's own.
   nonisolated static func hasSound(_ clip: ClipInfo) -> Bool {
@@ -1393,10 +1443,17 @@ final class CreateModel {
     }
   }
 
+  /// How many audio files the moodboard's Paste takes (`PastedMedia.load`): one for the Audio box,
+  /// or for H3 Ref2VA as many as it takes in all (`Ref2VAReferences.maximumAudioFiles`), the box's
+  /// and moodboard entries.
+  var pastedAudioLimit: Int { takesBoardMedia ? Ref2VAReferences.maximumAudioFiles : 1 }
+
   /// What the moodboard's Paste brought (`MoodboardPasteButton`): the images join the board in
   /// clipboard order, and the first audio replaces the Audio box's, when the model takes audio,
-  /// as dropping a file there does. Like a drop it isn't undoable; the board's change is recorded
-  /// in History as one Moodboard entry (`recordMoodboardChange`). The audio copies are removed.
+  /// as dropping a file there does. For H3 Ref2VA the first audio fills the Audio box only when
+  /// it's empty, and the rest (all of them, with a file in the box) become moodboard audio entries,
+  /// up to `pastedAudioLimit`. Like a drop it isn't undoable; the board's change is recorded in
+  /// History as one Moodboard entry (`recordMoodboardChange`). The audio copies are removed.
   func pasteIntoMoodboard(_ batch: PastedMedia.Batch) {
     defer { PastedMedia.removeCopies(batch.media) }
     var images = 0
@@ -1416,7 +1473,29 @@ final class CreateModel {
     var audioUsed = false
     if let first = audioFiles.first {
       // The model may have changed since the clipboard was read.
-      if videoModel?.takesAudio == true {
+      if takesBoardMedia {
+        let limit = pastedAudioLimit
+        var files = Array(audioFiles.prefix(limit))
+        let past = audioFiles.count - files.count + batch.moreAudio
+        if audio.url == nil {
+          do {
+            try audio.set(first.url, name: first.name)
+            audioUsed = true
+          } catch {
+            problems.append("Couldn't use the audio: \(error.localizedDescription)")
+          }
+          files.removeFirst()
+        }
+        for file in files {
+          do {
+            try moodboard.addAudio(file.url, name: file.name)
+            audioUsed = true
+          } catch {
+            problems.append("Couldn't add \(file.name): \(error.localizedDescription)")
+          }
+        }
+        if past > 0 { notes.append("Used the first \(limit) of \(audioFiles.count + batch.moreAudio) audio files.") }
+      } else if videoModel?.takesAudio == true {
         do {
           try audio.set(first.url, name: first.name)
           audioUsed = true
@@ -1442,6 +1521,89 @@ final class CreateModel {
     }
     if !problems.isEmpty { errorMessage = problems.joined(separator: " ") }
     if !notes.isEmpty { statusNote = notes.joined(separator: " ") }
+  }
+
+  /// Why the moodboard won't take a clip or an audio file: only MiniMax H3 Ref2VA uses them.
+  static let boardMediaNote = "Videos and audio files on the moodboard are references for MiniMax H3 Ref2VA. Choose it to add them."
+
+  /// Adds the History clip `tensorId` of `project` to the moodboard as a link (a drag from History
+  /// or the Recent strip): H3 Ref2VA's next reference video, read from the project when a run
+  /// starts. Only a clip of the open project: a run reads its references from its own project.
+  func addClipToMoodboard(project: String, tensorId: Int64) async {
+    guard takesBoardMedia else {
+      statusNote = Self.boardMediaNote
+      return
+    }
+    guard project == history.project.name, let item = history.item(tensorId: tensorId), item.isVideo else {
+      errorMessage = "Only a video of this project can go on the moodboard."
+      return
+    }
+    guard let thumbnail = await history.image(for: item), project == history.project.name else {
+      errorMessage = "Couldn't read the video's first frame."
+      return
+    }
+    moodboard.addClip(project: project, tensorId: tensorId, thumbnail: thumbnail)
+  }
+
+  /// Audio files picked or dropped for the moodboard (H3 Ref2VA's audio references), each copied
+  /// in as it's added.
+  func addAudioToMoodboard(_ urls: [URL]) {
+    guard takesBoardMedia else {
+      statusNote = Self.boardMediaNote
+      return
+    }
+    for url in urls {
+      do {
+        try moodboard.addAudio(url)
+      } catch {
+        errorMessage = "Couldn't add \(url.lastPathComponent): \(error.localizedDescription)"
+      }
+    }
+  }
+
+  /// Videos for the moodboard (Add Videos…, a drop): each is brought into the project first, as a
+  /// video dropped on the canvas is (`HistoryStore.importVideo`), and the moodboard links to it,
+  /// a reference read from the project when a run starts. The canvas and the step the next run
+  /// follows stay as they were. `moving` files are the app's own copies (a drop's), moved in.
+  /// In the background with a note in the status bar; another import or project stops it.
+  func importVideosToMoodboard(_ files: [(url: URL, name: String, moving: Bool)]) {
+    guard !files.isEmpty else { return }
+    guard takesBoardMedia else {
+      for file in files where file.moving { try? FileManager.default.removeItem(at: file.url) }
+      statusNote = Self.boardMediaNote
+      return
+    }
+    cancelVideoImport()
+    statusNote = Self.importingVideoNote
+    let history = history
+    let projectName = history.project.name
+    let id = UUID()
+    let task = Task { [weak self] in
+      defer { for file in files where file.moving { try? FileManager.default.removeItem(at: file.url) } }
+      var failures: [String] = []
+      for file in files {
+        do {
+          let current = history.currentTensorId
+          let item = try await history.importVideo(file.url, name: file.name, moving: file.moving, after: current)
+          // A reference, not where the next run starts: the step it follows stays.
+          if let current, history.currentTensorId == item.tensorId { history.setCurrent(tensorId: current, exact: true) }
+          guard let self, !Task.isCancelled, self.videoImport?.id == id, history.project.name == projectName else { return }
+          if let thumbnail = await history.image(for: item) {
+            self.moodboard.addClip(project: projectName, tensorId: item.tensorId, thumbnail: thumbnail)
+          } else {
+            failures.append("\(file.name): its first frame didn't read")
+          }
+        } catch {
+          guard !Task.isCancelled else { return }
+          failures.append("\(file.name): \(error.localizedDescription)")
+        }
+      }
+      guard let self, self.videoImport?.id == id else { return }
+      self.videoImport = nil
+      self.finishVideoImport()
+      if !failures.isEmpty { self.errorMessage = "Couldn't bring in \(failures.joined(separator: "; "))." }
+    }
+    videoImport = (id, task)
   }
 
   /// Images chosen in the Open panel: one for the canvas, any number for the moodboard.
@@ -1706,7 +1868,7 @@ final class CreateModel {
     guard SessionState.isEnabled else { return }
     SavedQueue.save(queue.unfinished, lineTip: queue.lineTip(of:))
     // Finished jobs' copies only served Run Again, which doesn't outlast the app.
-    AudioClip.removeSnapshots(keeping: queue.unfinished.compactMap { $0.request?.audio })
+    AudioClip.removeSnapshots(keeping: queue.unfinished.flatMap { $0.request?.audioCopies ?? [] })
   }
 
   /// Brings back the jobs kept at the last quit, paused, each into its own project. Jobs for
@@ -1714,9 +1876,18 @@ final class CreateModel {
   private func restoreQueue() async {
     guard SessionState.isEnabled else { return }
     await waitUntil { [history] in history.isLoaded }
-    let saved = SavedQueue.load()
+    var saved = SavedQueue.load()
+    // A job that took clips or audio files from the moodboard can't come back as it was queued yet:
+    // left out, and said so, rather than run without them.
+    let leftOut = saved.filter(\.leavesOutBoardReferences).count
+    saved.removeAll(where: \.leavesOutBoardReferences)
+    if leftOut > 0 {
+      errorMessage = leftOut == 1
+        ? "A queued video that took clips or audio from the moodboard wasn't kept across the quit. Queue it again."
+        : "\(leftOut) queued videos that took clips or audio from the moodboard weren't kept across the quit. Queue them again."
+    }
     let requests = await savedRequests(saved)
-    AudioClip.removeSnapshots(keeping: requests.compactMap(\.request.audio))
+    AudioClip.removeSnapshots(keeping: requests.flatMap(\.request.audioCopies))
     guard !requests.isEmpty else { return }
     queue.isPaused = true
     appendRestored(requests)
@@ -2304,7 +2475,31 @@ final class CreateModel {
         source: first.image, sourceTensorId: nil, isImported: true, scale: fill, offset: .zero, mask: nil,
         merge: false)
     }
+    // H3 Ref2VA: the moodboard's clips and audio files go in board order among its pictures. An
+    // audio entry is its file on the board here; a queued job takes its own copy
+    // (`snapshotBoardAudio`).
+    base.references = ref2vaBoardEntries
     return base
+  }
+
+  /// Gives `request`'s moodboard audio files (`Request.references`) copies of their own, as the
+  /// Audio box's file is copied for each job, so removing an entry later doesn't change a queued
+  /// job. False when one couldn't be copied: the copies made are removed, and the job shouldn't
+  /// go, as without the file its labels wouldn't be the ones shown.
+  func snapshotBoardAudio(_ request: inout GenerationEngine.Request) -> Bool {
+    var copies: [URL] = []
+    var references = request.references
+    for (index, entry) in references.enumerated() {
+      guard let url = entry.audioURL else { continue }
+      guard let copy = Moodboard.snapshot(url) else {
+        copies.forEach(AudioClip.removeSnapshot)
+        return false
+      }
+      copies.append(copy)
+      references[index] = .audio(copy)
+    }
+    request.references = references
+    return true
   }
 
   /// H3 FL2VA with nothing on the canvas to start from: the moodboard gives the first frame and
@@ -2443,12 +2638,18 @@ final class CreateModel {
     remember(prompt: prompt)
     // Always random rolls a seed per image; a set seed counts up from itself, as in Draw Things.
     let firstSeed = seed
-    let requests = (0..<max(count, 1)).map { index in
+    var requests: [GenerationEngine.Request] = []
+    for index in 0..<max(count, 1) {
       if !seedLocked { rollSeed() }
       var request = base
       request.seed = seedLocked ? firstSeed &+ UInt32(index) : seed
+      guard snapshotBoardAudio(&request) else {
+        for made in requests { made.audioCopies.forEach(AudioClip.removeSnapshot) }
+        errorMessage = "Couldn't copy an audio file on the moodboard for the job, so nothing was queued."
+        return
+      }
       if takesAudio { request.audio = audio.snapshot() }
-      return request
+      requests.append(request)
     }
     guard !queue.append(requests, currentTensorId: history.currentTensorId, target: runTarget, project: history.project.name).isEmpty
     else {
@@ -3755,9 +3956,16 @@ final class CreateModel {
       setRunMessage("Reading the video's sound…", job)
       // A second past the run's length, so resampling's edge stays outside what the engine keeps.
       let seconds = Double(video.snapped(configuration.numFrames)) / video.framesPerSecond + 1
-      // Nil when the file has no sound after all (its record said it had); a stop stays a stop.
+      // A file with no sound after all (its record said it had, and the screen labelled the clip
+      // "Audio k · Video k" by it) is refused: run without it, every later reference's label would
+      // shift from what the screen showed. A stop stays a stop.
       do {
-        return try await Media.soundtrack(url: url, sampleRate: rate, seconds: seconds)
+        guard let soundtrack = try await Media.soundtrack(url: url, sampleRate: rate, seconds: seconds) else {
+          throw ReferenceVideo.Failure.noSound
+        }
+        return soundtrack
+      } catch ReferenceVideo.Failure.noSound {
+        throw ReferenceVideo.Failure.noSound
       } catch is CancellationError {
         throw CancellationError()
       } catch Media.Failure.missing {
@@ -5098,12 +5306,69 @@ extension CreateModel {
   /// which of the project's tensors each image is, so the next entry shares them. Not when another
   /// board was put back after `restores` (`moodboardRestores` as this one began) while the images
   /// loaded: returns whether it was.
+  ///
+  /// An entry's clips and audio files (`HistoryItem.entryMedia`, H3 Ref2VA's) go back among its
+  /// images where they were: a clip as a link to the project's clip, an audio file as a new copy
+  /// of the sound the project keeps. One no longer there (a clip deleted since) is left out, with a
+  /// note.
   @discardableResult
   private func restoreMoodboard(from id: StepID, in projectName: String, restores: Int) async -> Bool {
     let images = await history.moodboardImages(at: id, in: projectName)
-    guard moodboardRestores == restores else { return false }
-    let ids = moodboard.replace(with: images.map { ($0.image, $0.weight) })
-    if projectName == history.project.name { history.noteMoodboardShuffles(ids, images.map(\.shuffleId)) }
+    let media = await history.moodboardMedia(at: id, in: projectName)
+    var placed: [(index: Int, item: MoodboardItem, audioId: Int64?)] = []
+    var lost = 0
+    let folder = Moodboard.mediaFolder
+    for (record, samples) in media {
+      if record.isClip, let tensorId = record.tensorId {
+        guard projectName == history.project.name, let clip = history.item(tensorId: tensorId), clip.isVideo,
+              let thumbnail = await history.image(for: clip)
+        else {
+          lost += 1
+          continue
+        }
+        let fitted = ImageLoader.fitted(thumbnail, maxSide: Moodboard.maxSide)
+        placed.append((record.index, MoodboardItem(image: fitted, kind: .clip(project: projectName, tensorId: tensorId)), nil))
+      } else if let samples, let rate = record.sampleRate, let audioId = record.audioId {
+        nonisolated(unsafe) let sound = samples
+        let name = record.name ?? "Audio"
+        let item = await Task.detached { () -> MoodboardItem? in
+          let id = UUID()
+          let file = folder.appending(path: "\(id.uuidString).wav")
+          try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+          guard (try? EntryAudio.write(sound, sampleRate: rate, to: file)) != nil else { return nil }
+          guard let item = Moodboard.audioItem(id: id, file: file, name: name) else {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+          }
+          return item
+        }.value
+        guard let item else {
+          lost += 1
+          continue
+        }
+        placed.append((record.index, item, audioId))
+      } else {
+        lost += 1
+      }
+    }
+    guard moodboardRestores == restores else {
+      for case .audio(let audio) in placed.map(\.item.kind) { try? FileManager.default.removeItem(at: audio.file) }
+      return false
+    }
+    let imageItems = images.map { MoodboardItem(image: $0.image, weight: $0.weight) }
+    var items = imageItems
+    for entry in placed.sorted(by: { $0.index < $1.index }) { items.insert(entry.item, at: min(entry.index, items.count)) }
+    moodboard.replace(withItems: items)
+    if projectName == history.project.name {
+      history.noteMoodboardShuffles(imageItems.map(\.id), images.map(\.shuffleId))
+      let audio = placed.compactMap { entry in entry.audioId.map { (entry.item.id, $0) } }
+      history.noteMoodboardAudio(audio.map(\.0), audio.map(\.1))
+    }
+    if lost > 0 {
+      statusNote = lost == 1
+        ? "A video or audio file on that moodboard is no longer in the project, so it wasn't brought back."
+        : "\(lost) videos or audio files on that moodboard are no longer in the project, so they weren't brought back."
+    }
     return true
   }
 
