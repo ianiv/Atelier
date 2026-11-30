@@ -787,7 +787,13 @@ final class HistoryStore {
           references.append(.record(.picture(pictures)))
           pictures += 1
         case .clip(let video):
-          if let id = video.sourceTensorId { references.append(.record(.clip(tensorId: id, sound: video.tookSound))) }
+          // A clip whose frames came with the job names no step: its place is kept, so the
+          // entries after it keep theirs.
+          if let id = video.sourceTensorId {
+            references.append(.record(.clip(tensorId: id, sound: video.tookSound)))
+          } else {
+            references.append(.record(.leftOut(name: "Video")))
+          }
         case .audio(let url, let name):
           if let read = EntryAudio.samples(of: url) {
             references.append(.audio(read.samples, sampleRate: read.sampleRate, name: name))

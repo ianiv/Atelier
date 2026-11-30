@@ -2615,13 +2615,34 @@ final nonisolated class Project: Sendable {
     if !written { throw writeFailure }
   }
 
+  /// Removes tensors, but never a moodboard sound (`MoodboardMediaRecord.audioIds`) a committed
+  /// step names now: a delete decides to let one go in its transaction, and a run or entry saved
+  /// after it may share that very sound before the delete gets here (`removable`).
   private func removeTensors(_ names: [String]) {
     guard !names.isEmpty else { return }
     storeAccess.withLock { _ in
+      var removing = names
+      if names.contains(where: Self.isBoardAudioName) {
+        let named = Set(workspace.fetch(for: TensorHistoryNode.self).all().flatMap(Self.boardAudioNames(of:)))
+        removing = Self.removable(names, named: named)
+      }
       _ = withWritableStore { store in
-        for name in names { store.remove(name) }
+        for name in removing { store.remove(name) }
       }
     }
+  }
+
+  /// Whether `name` is a moodboard sound's tensor (`audio_<id>`, the id in
+  /// `MoodboardMediaRecord.audioIds`), which entries and runs share.
+  nonisolated static func isBoardAudioName(_ name: String) -> Bool {
+    guard name.hasPrefix("audio_"), let id = Int64(name.dropFirst("audio_".count)) else { return false }
+    return ProjectMapping.MoodboardMediaRecord.audioIds.contains(id)
+  }
+
+  /// `names` without the moodboard sounds in `named` (what committed steps name when they're
+  /// removed): any other tensor goes as asked.
+  nonisolated static func removable(_ names: [String], named: Set<String>) -> [String] {
+    names.filter { !(isBoardAudioName($0) && named.contains($0)) }
   }
 
   /// Opens the tensor store by path to write, the caller holding `storeAccess`: only while the

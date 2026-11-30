@@ -1949,12 +1949,14 @@ final class CreateModel {
     var saved = SavedQueue.load()
     // A job whose moodboard clips or audio files can't all come back (an audio file's copy gone)
     // would run under other labels than it was queued with: left out, and said so.
-    let leftOut = saved.filter(\.leavesOutBoardReferences).count
+    let problems = saved.compactMap(\.boardReferenceProblem)
     saved.removeAll(where: \.leavesOutBoardReferences)
-    if leftOut > 0 {
-      errorMessage = leftOut == 1
-        ? "A queued video couldn't come back: an audio file it took from the moodboard is gone. Queue it again."
-        : "\(leftOut) queued videos couldn't come back: audio files they took from the moodboard are gone. Queue them again."
+    if let first = problems.first {
+      // Each job's own reason, when they share one.
+      let reason = problems.allSatisfy { $0 == first } ? first : "their moodboard references couldn't all be read back"
+      errorMessage = problems.count == 1
+        ? "A queued video couldn't come back: \(reason). Queue it again."
+        : "\(problems.count) queued videos couldn't come back: \(reason). Queue them again."
     }
     let requests = await savedRequests(saved)
     AudioClip.removeSnapshots(keeping: requests.flatMap(\.request.audioCopies))

@@ -132,7 +132,7 @@ struct JobQueueTests {
       // Its copy gone, it can't come back as queued.
       SavedQueue.save(queue.waiting, in: folder)
       try FileManager.default.removeItem(at: copy)
-      #expect(SavedQueue.load(from: folder, projectExists: { _ in true }).first?.leavesOutBoardReferences == true)
+      #expect(SavedQueue.load(from: folder, projectExists: { _ in true }).first?.boardReferenceProblem == "an audio file it took from the moodboard is gone")
     }
   }
 

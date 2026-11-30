@@ -96,7 +96,17 @@ nonisolated enum SavedQueue {
     /// It took clips or audio files from the moodboard and one of them can't come back: an audio
     /// file's copy is gone, or a reference doesn't read. It can't run as it was queued, under the
     /// labels it was queued with, so it's left out (`CreateModel.restoreQueue`).
-    var leavesOutBoardReferences: Bool { boardReferences == nil }
+    var leavesOutBoardReferences: Bool { boardReferenceProblem != nil }
+
+    /// Why its moodboard references can't come back, for the message saying it was left out; nil
+    /// when they can.
+    var boardReferenceProblem: String? {
+      guard let saved = entry.references, boardReferences == nil else { return nil }
+      let audioGone = saved.contains { reference in
+        reference.kind == "audio" && reference.audio.map { $0.isFileURL && AudioClip.isSnapshot($0) && !FileManager.default.fileExists(atPath: $0.path) } == true
+      }
+      return audioGone ? "an audio file it took from the moodboard is gone" : "its moodboard references couldn't be read back"
+    }
 
     /// The moodboard references, as the request takes them; nil when one can't come back.
     fileprivate var boardReferences: [Ref2VAReferences.BoardEntry]? {

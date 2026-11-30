@@ -458,4 +458,13 @@ struct InputEntryTests {
     _ = try await project.deleteClip(frames: try #require(run.clip?.frames))
     #expect(!(await project.read { $0.storedTensorNames() }.contains(shared)))
   }
+
+  /// A delete removing tensors after its transaction keeps a moodboard sound a step committed
+  /// since names (`Project.removable`); anything else goes as asked.
+  @Test func aSoundNamedSinceIsKept() {
+    let shared = "audio_4100000000", other = "audio_4100000001", soundtrack = "audio_1900000000"
+    let names = [shared, other, soundtrack, "tensor_history_5", "shuffle_1600000001"]
+    #expect(Project.removable(names, named: [shared, soundtrack]) == [other, soundtrack, "tensor_history_5", "shuffle_1600000001"])
+    #expect(Project.isBoardAudioName(shared) && !Project.isBoardAudioName(soundtrack) && !Project.isBoardAudioName("audio_x"))
+  }
 }

@@ -67,6 +67,7 @@ struct SavedQueueTests {
         ], to: folder)
       let jobs = SavedQueue.load(from: folder, projectExists: { _ in true })
       #expect(jobs.map(\.leavesOutBoardReferences) == [false, true, true, true, true, false])
+      #expect(jobs[1].boardReferenceProblem == "its moodboard references couldn't be read back" && jobs[0].boardReferenceProblem == nil)
     }
   }
 
