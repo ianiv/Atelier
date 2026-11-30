@@ -200,13 +200,15 @@ extension Automation {
     }
   }
 
-  /// `--reference-video-run --model FILE --video FILE --project NAME [--image FILE] [--prompt-file FILE]
-  /// [--width W --height H] [--frames N] [--steps N] [--frames-dir DIR] [--quit]` makes one H3
-  /// Ref2VA video from a video file of the user's: imports it into the scratch project, puts
-  /// `--image` on the moodboard (Picture 1), and runs with the model's own settings but for the
-  /// size, length and (only when given) steps. It prints the reference's frame count and canvas
-  /// size as the engine got them, the step and how long it took, and writes frames 0, the middle
-  /// and the last of the result as PNGs to `--frames-dir`.
+  /// `--reference-video-run --model FILE --video FILE --project NAME [--image FILE] [--audio FILE]
+  /// [--prompt-file FILE] [--width W --height H] [--frames N] [--steps N] [--frames-dir DIR] [--quit]`
+  /// makes one H3 Ref2VA video from a video file of the user's: imports it into the scratch
+  /// project, puts `--image` on the moodboard (Picture 1) and `--audio` in the Audio slot
+  /// (`<Audio 1>`, a reference beside the clip's `<Video 1>`), and runs with the model's own
+  /// settings but for the size, length and (only when given) steps. It prints the reference's
+  /// frame count and canvas size as the engine got them, whether the job took the audio and the
+  /// result has sound, the step and how long it took, and writes frames 0, the middle and the last
+  /// of the result as PNGs to `--frames-dir`.
   static func referenceVideoRun(_ model: CreateModel, navigation: Navigation, layouts: LayoutStore, presets: PresetStore) {
     let args = CommandLine.arguments
     func value(_ name: String) -> String? {
@@ -266,6 +268,15 @@ extension Automation {
         }
         model.moodboard.add(ImageLoader.fitted(image, maxSide: Moodboard.maxSide))
       }
+      if let path = value("--audio") {
+        do {
+          try model.audio.set(URL(fileURLWithPath: path))
+          log("audio \(model.audio.name), \(model.audio.duration) s")
+        } catch {
+          log("FAIL can't read audio \(path): \(error.localizedDescription)")
+          return finish(false)
+        }
+      }
       let url = URL(fileURLWithPath: videoPath)
       model.importVideo(url, name: url.deletingPathExtension().lastPathComponent)
       await model.videoImportFinished()
@@ -296,6 +307,13 @@ extension Automation {
         log("FAIL nothing was queued (\(model.statusNote ?? model.errorMessage ?? "no note"))")
         return finish(false)
       }
+      if value("--audio") != nil {
+        guard job?.request?.audio != nil, job?.request?.referenceVideo != nil else {
+          log("FAIL the job didn't take both the reference video and the audio")
+          return finish(false)
+        }
+        log("the job took the reference video and the audio")
+      }
       _ = await wait(seconds: 3 * 3600) { model.queue.recent.contains { $0.id == id } }
       let seconds = Date().timeIntervalSince(runStarted)
       let shape = await model.engine.lastVideoImageShape
@@ -307,6 +325,7 @@ extension Automation {
         return finish(false)
       }
       log(String(format: "made step %lld (tensor %lld): %d frames in %.1f s", made.id.logicalTime, made.tensorId, clip.frames.count, seconds))
+      log(clip.audioId != nil ? "the result has sound" : "the result has no sound")
       if let directory = value("--frames-dir") {
         let folder = URL(fileURLWithPath: directory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

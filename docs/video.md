@@ -8,7 +8,7 @@ Pick a video model in Create and the same screen makes videos: the prompt, inspe
 | --- | --- | --- |
 | LTX-2, LTX-2.3 | The prompt; in Edit mode, the canvas as the first frame | Makes its own soundtrack |
 | MiniMax H3 (FL2VA) | The canvas as the first frame and the first moodboard image as the last (with an empty canvas, the first two moodboard images) | Makes its own soundtrack |
-| MiniMax H3 (Ref2VA), FastH3 Omni | The canvas and moodboard images as references, a clip from History as a [reference video](#reference-video-minimax-h3-ref2va), and an audio file | Makes its own soundtrack, following the audio you give it |
+| MiniMax H3 (Ref2VA), FastH3 Omni | The canvas and moodboard images as references, a clip from History as a [reference video](#reference-video-minimax-h3-ref2va), and an audio file | Makes its own soundtrack, drawing on the audio you give it |
 | Wan 2.1, Wan 2.2, SkyReels, Hunyuan Video | The prompt (T2V models); the canvas as the first frame (I2V models) | None |
 | Stable Video Diffusion | An image to animate | None |
 | LongCat Video Avatar | An image and a voice to lip-sync to | Keeps the voice you give it |
@@ -63,7 +63,8 @@ MiniMax H3 Ref2VA models (FastH3 Omni and HyperFlow H3 Flash Ref2VA too) can fol
 - The clip is read from its start at H3's 24 fps, as MiniMax's own pipeline reads one: up to the new video's length, then down to the nearest count the model takes whole (22, 39, 56, …). A clip shorter than the new video is a shorter reference; it's never padded. A clip with fewer than 22 frames at 24 fps (about a second) is too short, and Generate says so.
 - The clip keeps its own shape: its frames are resized onto MiniMax's canvas for that shape, whatever the output size, so nothing is cropped. That's a 768-pixel short edge, made smaller for shapes wider than about 1.75:1 so the frame stays within 768 × 1344 pixels, with sides in multiples of 32. A clip wider than 4:1 or taller than 1:4 can't be a reference, and Generate says so.
 - The new video is made from noise, with the clip only as its reference: **Strength** must be 100%, and **Length** at least 22 frames.
-- It can't go with an audio file. With one in the **Audio** box, or with the Strength or Length above, Generate is disabled and the status bar (and the badge, in orange) says why.
+- It can go with an audio file in the **Audio** box, `<Audio 1>` in the prompt, as MiniMax's Ref2VA takes a video and an audio reference together. The audio is a reference too: the model draws a voice or sound from it as it makes the video's own soundtrack, rather than following it as the soundtrack.
+- With the Strength or Length above, or a clip it can't take, Generate is disabled and the status bar (and the badge, in orange) says why.
 - The new video follows the clip in History, but isn't recorded as made from it: **Use Settings** brings back its prompt and settings, not the clip.
 - The queue keeps which clip, not its frames: they're read when the job starts, so a clip deleted while the job waits stops it with a message.
 - A video from outside is read from its file the same way, upright and in SDR.

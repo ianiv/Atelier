@@ -8,8 +8,9 @@ extension Automation {
   /// Ref2VA's reference video (`ReferenceVideo`) with real runs, as PASS/FAIL lines. FILE is an H3
   /// Ref2VA model. In the scratch project it makes a 22-frame clip at 256×256 (Generate mode, a
   /// synthetic moodboard image as Picture 1, which Ref2VA needs), puts it on the canvas in Edit
-  /// and checks: it's the reference clip, labelled Video 1; an audio file, Strength 50% and a
-  /// Length of 5 each disable Generate with a reason; the moodboard image is still Picture 1;
+  /// and checks: it's the reference clip, labelled Video 1; an audio file leaves Generate on (it's
+  /// `<Audio 1>`, a reference beside the clip); Strength 50% and a Length of 5 each disable
+  /// Generate with a reason; the moodboard image is still Picture 1;
   /// `screenRequest()` names the clip and sends no canvas image; generate's `reference_video`
   /// refuses what the screen refuses; the queued job comes back from a saved queue with its clip
   /// in its own project only; and a run with the reference reads its frames when it starts and
@@ -128,13 +129,15 @@ extension Automation {
       check(model.referenceClip?.tensorId == clip.tensorId, "in Edit, the clip on the canvas is the reference video")
       check(model.referenceVideoProblem == nil && model.canGenerate, "Generate can take it (\(model.referenceVideoProblem ?? "no problem"))")
 
-      // What the settings can't take disables Generate, with a reason.
+      // An audio file goes with the clip: Ref2VA takes both as references.
       try? model.audio.set(
         samples: Tensor<Float>(Array(repeating: 0, count: 16_000), .CPU, .NC(1, 16_000)), sampleRate: 16_000, name: "silence.wav")
       check(
-        model.audio.url != nil && !model.canGenerate && model.referenceVideoProblem?.contains("audio") == true,
-        "an audio file disables Generate (\(model.referenceVideoProblem ?? "no problem"))")
+        model.audio.url != nil && model.canGenerate && model.referenceVideoProblem == nil,
+        "an audio file leaves Generate on (\(model.referenceVideoProblem ?? "no problem"))")
       model.audio.clear()
+
+      // What the settings can't take disables Generate, with a reason.
       var changed = settings
       changed.strength = 0.5
       model.settings = changed

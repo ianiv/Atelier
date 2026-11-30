@@ -400,6 +400,13 @@ nonisolated struct RemoteBackend: GenerationBackend {
       throw RemoteError.server(
         "This server's Atelier is too old to take a reference video. Update Atelier there, or run on this device.")
     }
+    // And one that predates audio beside a reference video would refuse the pair.
+    if request.referenceVideo != nil, request.audio != nil,
+       try await !catalog().features.contains(RemoteProtocol.referenceVideoAudioFeature)
+    {
+      throw RemoteError.server(
+        "This server's Atelier is too old to take an audio file with a reference video. Update Atelier there, remove the audio, or run on this device.")
+    }
     let prepared = try await Self.prepare(request)
     let total = prepared.blobs.reduce(0) { $0 + $1.data.count }
     var done = 0

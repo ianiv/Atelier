@@ -180,12 +180,19 @@ final class CreateModel {
   }
 
   /// Generate would send a reference video to a server too old to take one
-  /// (`RemoteProtocol.referenceVideoFeature`), which would make the video without it.
+  /// (`RemoteProtocol.referenceVideoFeature`), which would make the video without it, or with an
+  /// audio file to one too old to take the pair (`RemoteProtocol.referenceVideoAudioFeature`),
+  /// which would refuse it.
   var runTargetReferenceVideoProblem: String? {
-    guard let name = runTargetServerName, referenceClip != nil,
-          serverCatalog?.features.contains(RemoteProtocol.referenceVideoFeature) != true
-    else { return nil }
-    return "\(name) can't take a reference video: its Atelier is older. Put an image on the canvas or run on this device."
+    guard let name = runTargetServerName, referenceClip != nil else { return nil }
+    let features = serverCatalog?.features ?? []
+    if !features.contains(RemoteProtocol.referenceVideoFeature) {
+      return "\(name) can't take a reference video: its Atelier is older. Put an image on the canvas or run on this device."
+    }
+    if audio.url != nil, videoModel?.takesAudio == true, !features.contains(RemoteProtocol.referenceVideoAudioFeature) {
+      return "\(name) can't take an audio file with a reference video: its Atelier is older. Remove the audio or run on this device."
+    }
+    return nil
   }
 
   /// This device, as Run on and the Queue call it.
@@ -827,7 +834,7 @@ final class CreateModel {
     guard let item = referenceClip, let clip = item.clip, let settings, let video = videoModel else { return nil }
     return ReferenceVideo.problem(
       takesReferences: video.takesReferences, strength: settings.strength, numFrames: video.snapped(settings.numFrames),
-      hasAudio: audio.url != nil, clipFrames: Self.referenceFrames(of: clip, rate: video.framesPerSecond),
+      clipFrames: Self.referenceFrames(of: clip, rate: video.framesPerSecond),
       clipSize: Self.clipSize(of: item))
   }
 

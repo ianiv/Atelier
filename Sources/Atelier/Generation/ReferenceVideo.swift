@@ -195,18 +195,22 @@ nonisolated struct ReferenceVideo: Sendable {
 
   /// Why a run can't take a reference video, or nil when it can. `numFrames` is the length the
   /// run makes (snapped to the model's counts); `clipFrames`, when known, how many frames the clip
-  /// has at 24 fps. The CLI refuses the same (`--video` with `--audio`, or with a strength below 1
-  /// or under 22 frames): the clip is a reference for a video made from noise, and the engine reads
-  /// a shorter one as a first frame. `takesReferences` is the model's `VideoModel.takesReferences`.
+  /// has at 24 fps. The CLI refuses the same strengths below 1 and runs under 22 frames: the clip
+  /// is a reference for a video made from noise, and the engine reads a shorter one as a first
+  /// frame. `takesReferences` is the model's `VideoModel.takesReferences`.
+  ///
+  /// An audio file may go with the clip, though the CLI refuses `--video` with `--audio`: MiniMax's
+  /// Ref2VA takes video and audio references together (`<Video 1>` and `<Audio 1>`), and the engine
+  /// handles both at once. `LocalImageGenerator.generate` tokenizes the prompt with `audios: 1`
+  /// beside the clip's `videoFrames`, `encodeAudioCond` encodes the audio as the `.audio` hint,
+  /// and `UNetFixedEncoder`'s MiniMax H3 branch places the clip's frames, then the reference
+  /// audio, then the video to make.
   static func problem(
-    takesReferences: Bool, strength: Float, numFrames: Int, hasAudio: Bool, clipFrames: Int? = nil,
+    takesReferences: Bool, strength: Float, numFrames: Int, clipFrames: Int? = nil,
     clipSize: (width: Int, height: Int)? = nil
   ) -> String? {
     guard takesReferences else {
       return "Only MiniMax H3 Ref2VA takes a video as a reference."
-    }
-    if hasAudio {
-      return "A reference video can't go with an audio file: remove the audio, or put an image on the canvas instead."
     }
     if !(strength >= 1) {
       return "A reference video needs Strength 100%: the new video is made from noise, with the clip as its reference."

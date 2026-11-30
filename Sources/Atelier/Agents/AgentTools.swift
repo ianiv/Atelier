@@ -625,7 +625,7 @@ final class AgentTools {
           "reference_video": [
             "type": "object", "required": ["history_step"],
             "properties": ["history_step": ["type": "integer", "description": "A video step of the current project (see list_history)."]],
-            "description": "MiniMax H3 Ref2VA only: a clip from History as the reference video, <Video 1> in the prompt. Read from its start at the model's 24 fps, up to the video's length and snapped down to 17n+5 frames (a shorter clip is a shorter reference, never padded), at its own aspect ratio on MiniMax's canvas (a 768-pixel short edge, smaller past 1.75:1 to stay within 768 × 1344 pixels); a clip under 22 frames at 24 fps or beyond 1:4 / 4:1 is refused. Needs strength 1 and num_frames of 22 or more; not with input_image or audio.",
+            "description": "MiniMax H3 Ref2VA only: a clip from History as the reference video, <Video 1> in the prompt. Read from its start at the model's 24 fps, up to the video's length and snapped down to 17n+5 frames (a shorter clip is a shorter reference, never padded), at its own aspect ratio on MiniMax's canvas (a 768-pixel short edge, smaller past 1.75:1 to stay within 768 × 1344 pixels); a clip under 22 frames at 24 fps or beyond 1:4 / 4:1 is refused. Needs strength 1 and num_frames of 22 or more; not with input_image. Can go with `audio` (<Audio 1> in the prompt): a voice or sound the model draws from as it makes the video's own audio, not a soundtrack it follows.",
           ],
           "save_to": ["type": "string", "description": "Where to write the PNG or MP4: a file path, or a folder. Defaults to a temporary folder."],
           "include_image": ["type": "boolean", "description": "Return the image inline (scaled to 1024 px on the long side). Default true."],
@@ -881,7 +881,6 @@ final class AgentTools {
     if request.canvas != nil {
       throw ToolError("reference_video takes input_image's place: leave out input_image (reference_images are Picture 1 and on).")
     }
-    if request.audio != nil { throw ToolError("reference_video can't go with `audio`.") }
     if !(configuration.strength >= 1) {
       throw ToolError("reference_video needs strength 1: the video is made from noise, with the clip as its reference.")
     }
