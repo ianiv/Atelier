@@ -108,9 +108,9 @@ struct ReferenceVideoTests {
     #expect(!ReferenceVideo.isTakenShape(width: 4001, height: 1000))
     #expect(!ReferenceVideo.isTakenShape(width: 100, height: 401))
     let refused = ReferenceVideo.problem(
-      takesReferences: true, strength: 1, numFrames: 22, hasAudio: false, clipFrames: 100, clipSize: (2000, 400))
+      takesReferences: true, strength: 1, numFrames: 22, clipFrames: 100, clipSize: (2000, 400))
     #expect(refused?.contains("1:4") == true)
-    #expect(ReferenceVideo.problem(takesReferences: true, strength: 1, numFrames: 22, hasAudio: false, clipFrames: 100, clipSize: (1920, 1080)) == nil)
+    #expect(ReferenceVideo.problem(takesReferences: true, strength: 1, numFrames: 22, clipFrames: 100, clipSize: (1920, 1080)) == nil)
   }
 
   @Test func aFrameIsMadeAtItsCanvasSize() throws {
@@ -134,19 +134,24 @@ struct ReferenceVideoTests {
     #expect(ImageTensor.tensor(frames: [], width: 4, height: 2) == nil)
   }
 
-  @Test func onlyRef2VATakesAReferenceVideoFromNoiseWithoutAudio() {
-    func problem(_ takes: Bool = true, strength: Float = 1, frames: Int = 22, audio: Bool = false) -> String? {
-      ReferenceVideo.problem(takesReferences: takes, strength: strength, numFrames: frames, hasAudio: audio)
+  /// An audio file is no reason to refuse: Ref2VA takes it with the clip (`<Audio 1>`), so
+  /// `problem` doesn't ask about one, and a run that would be fine without audio is fine with it.
+  @Test func onlyRef2VATakesAReferenceVideoFromNoiseWithOrWithoutAudio() {
+    func problem(_ takes: Bool = true, strength: Float = 1, frames: Int = 22) -> String? {
+      ReferenceVideo.problem(takesReferences: takes, strength: strength, numFrames: frames)
     }
     #expect(problem() == nil)
     #expect(problem(frames: 124) == nil)
     #expect(problem(false)?.contains("Ref2VA") == true)
-    #expect(problem(audio: true)?.contains("audio") == true)
+    // None of the reasons it gives is about audio.
+    for refused in [problem(false), problem(strength: 0.5), problem(frames: 5)] {
+      #expect(refused?.localizedCaseInsensitiveContains("audio") == false)
+    }
     #expect(problem(strength: 0.5)?.contains("Strength") == true)
     #expect(problem(strength: .nan)?.contains("Strength") == true)
     #expect(problem(frames: 5)?.contains("22") == true)
     #expect(problem(frames: 21) != nil)
-    #expect(ReferenceVideo.problem(takesReferences: true, strength: 1, numFrames: 56, hasAudio: false, clipFrames: 21)?.contains("short") == true)
-    #expect(ReferenceVideo.problem(takesReferences: true, strength: 1, numFrames: 56, hasAudio: false, clipFrames: 22) == nil)
+    #expect(ReferenceVideo.problem(takesReferences: true, strength: 1, numFrames: 56, clipFrames: 21)?.contains("short") == true)
+    #expect(ReferenceVideo.problem(takesReferences: true, strength: 1, numFrames: 56, clipFrames: 22) == nil)
   }
 }

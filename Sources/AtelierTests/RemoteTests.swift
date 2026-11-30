@@ -435,6 +435,8 @@ struct RemoteReferenceVideoTests {
 
   @Test func serversSayTheyTakeReferenceVideos() {
     #expect(RemoteProtocol.features.contains(RemoteProtocol.referenceVideoFeature))
+    #expect(RemoteProtocol.features.contains(RemoteProtocol.referenceVideoAudioFeature))
+    #expect(RemoteProtocol.referenceVideoAudioFeature == "reference-video-audio")
   }
 
   /// Servers list Self-Refine; a client asks for it only when the job would refine something.

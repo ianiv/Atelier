@@ -373,8 +373,7 @@ actor GenerationEngine {
     let image: Tensor<FloatType>?
     if let reference = request.referenceVideo {
       if let problem = ReferenceVideo.problem(
-        takesReferences: video.takesReferences, strength: settings.strength, numFrames: settings.numFrames,
-        hasAudio: request.audio != nil)
+        takesReferences: video.takesReferences, strength: settings.strength, numFrames: settings.numFrames)
       {
         throw MediaGenerationKitError.generationFailed(problem)
       }

@@ -20,6 +20,7 @@ nonisolated enum RemoteProtocol {
   /// server (which lists none) apart without refusing it outright.
   static let features = [
     maskFeature, schedulerFeature, comfySamplersFeature, referenceVideoFeature, selfRefineFeature,
+    referenceVideoAudioFeature,
   ]
   /// Runs a job's inpainting mask (`RemoteJobRequest.mask`). A server without it would ignore the
   /// mask and regenerate the whole frame.
@@ -36,6 +37,10 @@ nonisolated enum RemoteProtocol {
   /// Runs a job's Self-Refine (the settings' `selfRefine…`). A server without it would run the job
   /// without refining.
   static let selfRefineFeature = "self-refine"
+  /// Runs H3 Ref2VA with a reference video and an audio file together (`<Video 1>` and
+  /// `<Audio 1>`). A server without it refuses the pair (`ReferenceVideo.problem` used to), so the
+  /// client says the server is too old before uploading anything.
+  static let referenceVideoAudioFeature = "reference-video-audio"
 }
 
 nonisolated struct RemoteModelInfo: Codable, Hashable, Sendable {
