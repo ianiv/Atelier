@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import Network
+@preconcurrency import NNC
 import Observation
 import Synchronization
 
@@ -718,7 +719,11 @@ final class RemoteServer {
           throw RemoteError.server("The reference video doesn't fit the length of the video to make.")
         }
       }
-      let inputs = try await Self.inputs(of: request, device: device, store: store)
+      if let problem = Self.referencesProblem(request, video: configuration.videoModel, numFrames: configuration.numFrames) {
+        throw RemoteError.server(problem)
+      }
+      let inputs = try await Self.inputs(
+        of: request, device: device, store: store, sampleRate: configuration.videoModel?.audioSampleRate ?? 0)
       // Cancelled while the model's settings loaded.
       if await store.latestEvent(of: job, device: device)?.state.isFinal ?? true { return }
       var engineRequest = GenerationEngine.Request(
@@ -732,10 +737,25 @@ final class RemoteServer {
       engineRequest.upscale = request.upscale
       // Made into the engine's tensor now, so the queued job holds that rather than the images.
       if let frames = inputs.referenceVideo {
-        guard let reference = ReferenceVideo(frames: frames).withTensor() else {
+        guard var reference = ReferenceVideo(frames: frames).withTensor() else {
           throw RemoteError.server("The reference video's frames couldn't be read.")
         }
+        reference.soundtrack = inputs.referenceSoundtrack
+        reference.tookSound = inputs.referenceSoundtrack != nil
         engineRequest.referenceVideo = reference
+      }
+      engineRequest.references = try inputs.references.map { entry in
+        switch entry {
+        case .picture: return .picture
+        case .clip(let frames, let soundtrack):
+          guard var clip = ReferenceVideo(frames: frames).withTensor() else {
+            throw RemoteError.server("A moodboard clip's frames couldn't be read.")
+          }
+          clip.soundtrack = soundtrack
+          clip.tookSound = soundtrack != nil
+          return .clip(clip)
+        case .audio(let url): return .audio(url, name: "Audio")
+        }
       }
       let queueID = create.runForDevice(
         engineRequest, frames: inputs.frames, device: name,
@@ -752,19 +772,69 @@ final class RemoteServer {
     }
   }
 
-  private struct Inputs: Sendable {
+  private nonisolated struct Inputs: @unchecked Sendable {
     var canvas: CGImage?
     var mask: Data?
     var moodboard: [GenerationEngine.Reference] = []
     var audio: URL?
     var frames: [CGImage] = []
     var referenceVideo: [CGImage]?
+    var referenceSoundtrack: Tensor<Float>?
+    var references: [BoardInput] = []
+  }
+
+  /// A moodboard reference of a device's job, read from its uploads.
+  private nonisolated enum BoardInput {
+    case picture
+    case clip([CGImage], soundtrack: Tensor<Float>?)
+    case audio(URL)
+  }
+
+  /// Why a device's job can't take its H3 Ref2VA references, before anything is decoded: no more
+  /// clips (the reference video's included) and audio files (the Audio box's included) than
+  /// Ref2VA takes (`Ref2VAReferences`), each clip a whole reference no longer than the video to
+  /// make, as many pictures as moodboard images, every kind known and with what it needs. The
+  /// sounds' sample counts are checked as they're read (`RemoteSound.decode`). Nil when it can.
+  nonisolated static func referencesProblem(_ request: RemoteJobRequest, video: VideoModel?, numFrames: Int) -> String? {
+    let references = request.references ?? []
+    let hasSound = request.referenceSoundtrack != nil || references.contains { $0.sound != nil }
+    guard !references.isEmpty || hasSound else { return nil }
+    guard let video, video.takesReferences else {
+      return "This model takes no reference clips or audio files."
+    }
+    if request.referenceSoundtrack != nil, request.referenceVideo == nil { return "A reference clip's sound came without the clip." }
+    guard references.count <= Ref2VAReferences.maximumFiles else { return "The job has more references than MiniMax H3 Ref2VA takes." }
+    let length = video.snapped(numFrames)
+    var clips = request.referenceVideo != nil ? 1 : 0
+    var audioFiles = request.audio != nil ? 1 : 0
+    var pictures = 0
+    for reference in references {
+      switch reference.kind {
+      case "picture":
+        guard reference.frames == nil, reference.sound == nil, reference.audio == nil else { return "A moodboard picture came with more than a picture." }
+        pictures += 1
+      case "clip":
+        guard let frames = reference.frames, reference.audio == nil, ReferenceVideo.isLength(frames.count), frames.count <= length,
+              frames.count <= ReferenceVideo.maximumFrames
+        else { return "A moodboard clip doesn't fit the length of the video to make." }
+        clips += 1
+      case "audio":
+        guard reference.audio != nil, reference.frames == nil, reference.sound == nil else { return "A moodboard audio file didn't come." }
+        audioFiles += 1
+      default:
+        return "The job has a reference this server doesn't know."
+      }
+    }
+    if clips > Ref2VAReferences.maximumClips { return "The job has more reference videos than MiniMax H3 Ref2VA takes." }
+    if audioFiles > Ref2VAReferences.maximumAudioFiles { return "The job has more audio files than MiniMax H3 Ref2VA takes." }
+    if !references.isEmpty, pictures != request.moodboard.count { return "The job's moodboard pictures don't match its references." }
+    return nil
   }
 
   /// A job's images and audio, from its uploads. The audio gets a copy the queue owns, as a job
   /// queued on this machine does (`AudioClip.snapshot`).
   @concurrent private static func inputs(
-    of request: RemoteJobRequest, device: UUID, store: RemoteJobStore
+    of request: RemoteJobRequest, device: UUID, store: RemoteJobStore, sampleRate: Int
   ) async throws -> Inputs {
     func image(_ hash: String) async throws -> CGImage {
       guard let url = await store.blobURL(device: device, hash: hash), let image = ImageLoader.image(at: url) else {
@@ -784,13 +854,36 @@ final class RemoteServer {
     for reference in request.moodboard {
       inputs.moodboard.append(GenerationEngine.Reference(image: try await image(reference.hash), weight: reference.weight))
     }
-    if let audio = request.audio {
+    func audioCopy(_ audio: RemoteJobRequest.Audio) async throws -> URL {
       guard let url = await store.blobURL(device: device, hash: audio.hash),
             audio.fileExtension.count <= 8, audio.fileExtension.allSatisfy({ $0.isLetter || $0.isNumber })
       else { throw RemoteError.server("The audio for this job wasn't uploaded.") }
       let copy = await AudioClip.newSnapshotFile(extension: audio.fileExtension)
       try FileManager.default.copyItem(at: url, to: copy)
-      inputs.audio = copy
+      return copy
+    }
+    if let audio = request.audio { inputs.audio = try await audioCopy(audio) }
+    // A clip's sound, at the model's rate (`RemoteSound.decode` checks every number).
+    func sound(_ sound: RemoteJobRequest.Sound) async throws -> Tensor<Float> {
+      guard let url = await store.blobURL(device: device, hash: sound.hash),
+            let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+            let tensor = RemoteSound.decode(data, as: sound, sampleRate: sampleRate)
+      else { throw RemoteError.server("A reference clip's sound for this job didn't come as it should.") }
+      return tensor
+    }
+    if let soundtrack = request.referenceSoundtrack { inputs.referenceSoundtrack = try await sound(soundtrack) }
+    for reference in request.references ?? [] {
+      switch reference.kind {
+      case "clip":
+        var soundtrack: Tensor<Float>?
+        if let clipSound = reference.sound { soundtrack = try await sound(clipSound) }
+        inputs.references.append(.clip(try await referenceFrames(reference.frames ?? []), soundtrack: soundtrack))
+      case "audio":
+        guard let audio = reference.audio else { throw RemoteError.server("A moodboard audio file didn't come.") }
+        inputs.references.append(.audio(try await audioCopy(audio)))
+      default:
+        inputs.references.append(.picture)
+      }
     }
     if let clip = request.sourceClip {
       guard let url = await store.clip(device: device, job: clip) else {
@@ -805,7 +898,11 @@ final class RemoteServer {
     } else {
       for hash in request.frames { inputs.frames.append(try await image(hash)) }
     }
-    if let hashes = request.referenceVideo {
+    if let hashes = request.referenceVideo { inputs.referenceVideo = try await referenceFrames(hashes) }
+    return inputs
+
+    /// A reference clip's frames from their uploads.
+    func referenceFrames(_ hashes: [String]) async throws -> [CGImage] {
       // A held frame comes as the same upload each time: decoded once.
       var decoded: [String: CGImage] = [:]
       var frameSize: (Int, Int)?
@@ -836,9 +933,8 @@ final class RemoteServer {
           frames.append(frame)
         }
       }
-      inputs.referenceVideo = frames
+      return frames
     }
-    return inputs
   }
 
   /// Passes a run's progress to its device. Images are encoded off the main actor.

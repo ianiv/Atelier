@@ -435,20 +435,21 @@ struct RemoteReferenceVideoTests {
 
   @Test func serversSayTheyTakeReferenceVideos() {
     #expect(RemoteProtocol.features.contains(RemoteProtocol.referenceVideoFeature))
+    #expect(RemoteProtocol.features.contains(RemoteProtocol.ref2vaReferencesFeature))
     #expect(RemoteProtocol.features.contains(RemoteProtocol.referenceVideoAudioFeature))
     #expect(RemoteProtocol.referenceVideoAudioFeature == "reference-video-audio")
   }
 
   /// A reference clip's sound, and the moodboard's clips and audio files, need a server that takes
-  /// H3 Ref2VA's references in request order, which none lists yet: a client refuses such a job
-  /// rather than have it run without them.
-  @MainActor @Test func ref2vaReferencesNeedAFeatureNoServerListsYet() async throws {
+  /// H3 Ref2VA's references in request order: servers list it now, and a client asks for it only
+  /// for a job that sends them (an older server's job is refused up front, `RemoteBackend.submit`).
+  @MainActor @Test func ref2vaReferencesNeedTheFeature() async throws {
     #expect(RemoteProtocol.ref2vaReferencesFeature == "ref2va-references")
-    #expect(!RemoteProtocol.features.contains(RemoteProtocol.ref2vaReferencesFeature))
+    #expect(RemoteProtocol.features.contains(RemoteProtocol.ref2vaReferencesFeature))
     let configuration = try await RemoteBackend.blankConfiguration(for: "remote-ref2va-tests.ckpt")
     var request = GenerationEngine.Request(model: "m.ckpt", prompt: "p", negativePrompt: "", seed: 1, configuration: configuration)
     #expect(!RemoteBackend.sendsRef2VAReferences(request))
-    // A clip without its sound goes as before.
+    // A clip without its sound goes as before, to any server with reference videos.
     request.referenceVideo = ReferenceVideo(sourceTensorId: 3, project: "P")
     #expect(!RemoteBackend.sendsRef2VAReferences(request))
     request.referenceVideo?.soundtrack = Tensor<Float>(Array(repeating: 0, count: 4), .CPU, .NC(1, 4))
@@ -456,6 +457,87 @@ struct RemoteReferenceVideoTests {
     request.referenceVideo = nil
     request.references = [.picture, .audio(URL(fileURLWithPath: "/tmp/a.wav"), name: "a.wav")]
     #expect(RemoteBackend.sendsRef2VAReferences(request))
+  }
+
+  /// The references as they travel: a request with them round-trips, and one from an older
+  /// client, without them, reads as none.
+  @Test func referencesRoundTrip() throws {
+    var request = RemoteJobRequest(model: "m.ckpt", prompt: "p", negativePrompt: "", seed: 1, settings: [:])
+    request.referenceVideo = Array(repeating: "f", count: 22)
+    request.referenceSoundtrack = RemoteJobRequest.Sound(hash: "s", channels: 2, samples: 100, sampleRate: 32_000)
+    request.references = [
+      .init(kind: "picture"), .init(kind: "clip", frames: ["a", "b"], sound: request.referenceSoundtrack),
+      .init(kind: "audio", audio: .init(hash: "x", fileExtension: "wav")),
+    ]
+    let decoded = try JSONDecoder().decode(RemoteJobRequest.self, from: JSONEncoder().encode(request))
+    #expect(decoded == request)
+    let old = #"{"model":"m.ckpt","prompt":"p","negativePrompt":"","seed":1,"settings":{},"canvasIsImported":false,"moodboard":[],"frames":[]}"#
+    let older = try JSONDecoder().decode(RemoteJobRequest.self, from: Data(old.utf8))
+    #expect(older.references == nil && older.referenceSoundtrack == nil)
+  }
+
+  /// A clip's sound as it travels: its samples and back; from another device, anything that
+  /// isn't sound at the model's rate, within bounds, is refused.
+  @Test func soundsAreCheckedAsTheyArrive() throws {
+    var samples = Tensor<Float>(.CPU, .WC(2, 50))
+    for channel in 0..<2 { for index in 0..<50 { samples[channel, index] = Float(channel * 100 + index) / 7 } }
+    let encoded = try #require(RemoteSound.encode(samples))
+    let sound = RemoteJobRequest.Sound(hash: "h", channels: encoded.channels, samples: encoded.samples, sampleRate: 32_000)
+    let decoded = try #require(RemoteSound.decode(encoded.data, as: sound, sampleRate: 32_000))
+    #expect(decoded.shape == [2, 50] && decoded[1, 49] == samples[1, 49] && decoded[0, 3] == samples[0, 3])
+    var other = sound
+    #expect(RemoteSound.decode(encoded.data, as: sound, sampleRate: 48_000) == nil, "another rate")
+    other.channels = 3
+    #expect(RemoteSound.decode(encoded.data, as: other, sampleRate: 32_000) == nil)
+    other = sound
+    other.samples = 51
+    #expect(RemoteSound.decode(encoded.data, as: other, sampleRate: 32_000) == nil, "a size that doesn't match")
+    other.samples = Int.max / 8
+    #expect(RemoteSound.decode(encoded.data, as: other, sampleRate: 32_000) == nil, "past the longest")
+    other.samples = -1
+    #expect(RemoteSound.decode(encoded.data, as: other, sampleRate: 32_000) == nil)
+    var nan = encoded.data
+    nan.replaceSubrange(0..<4, with: withUnsafeBytes(of: Float.nan.bitPattern.littleEndian) { Data($0) })
+    #expect(RemoteSound.decode(nan, as: sound, sampleRate: 32_000) == nil, "not a number")
+    #expect(RemoteSound.encode(Tensor<Float>(.CPU, .WC(3, 4))) == nil)
+  }
+
+  /// A device's references are bounded before anything is decoded (`RemoteServer.referencesProblem`):
+  /// Ref2VA's counts, whole clips no longer than the video, known kinds with what they need, and
+  /// as many pictures as moodboard images.
+  @Test func aServerBoundsADevicesReferences() throws {
+    let ref2va = "check_only_h3_ref2va_\(UUID().uuidString).ckpt"
+    let fl2va = "check_only_h3_fl2va_\(UUID().uuidString).ckpt"
+    RemoteModelTraits.remember(
+      models: [
+        ref2va: RemoteModelTraits(version: "minimax_h3", modifier: "ref2va", framesPerSecond: 24, audioSampleRate: 32_000),
+        fl2va: RemoteModelTraits(version: "minimax_h3", modifier: "fl2va", framesPerSecond: 24, audioSampleRate: 32_000),
+      ],
+      loras: [:])
+    let video = try #require(VideoModel(model: ref2va))
+    try #require(video.takesReferences)
+    func problem(_ build: (inout RemoteJobRequest) -> Void, video: VideoModel? = video) -> String? {
+      var request = RemoteJobRequest(model: "minimax_h3_ref2va_i8x.ckpt", prompt: "p", negativePrompt: "", seed: 1, settings: [:])
+      build(&request)
+      return RemoteServer.referencesProblem(request, video: video, numFrames: 73)
+    }
+    let clip = RemoteJobRequest.BoardReference(kind: "clip", frames: Array(repeating: "f", count: 22))
+    let audio = RemoteJobRequest.BoardReference(kind: "audio", audio: .init(hash: "a", fileExtension: "wav"))
+    let sound = RemoteJobRequest.Sound(hash: "s", channels: 1, samples: 10, sampleRate: 32_000)
+    #expect(problem { _ in } == nil)
+    #expect(problem { $0.references = [clip, clip, audio] } == nil)
+    #expect(problem { $0.references = [clip, clip, audio]; $0.referenceVideo = Array(repeating: "f", count: 22) } == nil)
+    #expect(problem { $0.references = [clip, clip, clip]; $0.referenceVideo = Array(repeating: "f", count: 22) } != nil, "four clips")
+    #expect(problem { $0.references = [audio, audio, audio]; $0.audio = .init(hash: "b", fileExtension: "wav") } != nil, "four audio files")
+    #expect(problem { $0.references = [.init(kind: "clip", frames: Array(repeating: "f", count: 23))] } != nil, "not 17 n + 5")
+    #expect(problem { $0.references = [.init(kind: "clip", frames: Array(repeating: "f", count: 90))] } != nil, "longer than the video")
+    #expect(problem { $0.references = [.init(kind: "clip")] } != nil, "a clip without frames")
+    #expect(problem { $0.references = [.init(kind: "audio")] } != nil, "an audio file that didn't come")
+    #expect(problem { $0.references = [.init(kind: "macro")] } != nil, "an unknown kind")
+    #expect(problem { $0.references = [.init(kind: "picture"), audio] } != nil, "a picture without a moodboard image")
+    #expect(problem { $0.references = Array(repeating: .init(kind: "picture"), count: 13) } != nil, "more than 12 files")
+    #expect(problem { $0.referenceSoundtrack = sound } != nil, "a sound without its clip")
+    #expect(problem({ $0.references = [audio] }, video: VideoModel(model: fl2va)) != nil, "another model")
   }
 
   @Test func serversSayTheyRunEmptyPicture() {

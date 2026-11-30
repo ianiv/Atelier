@@ -199,10 +199,10 @@ final class CreateModel {
     }
     if !features.contains(RemoteProtocol.ref2vaReferencesFeature), let order = ref2vaOrder {
       if order.entries.contains(where: \.soundInUse) {
-        return "\(name) can't take a reference clip's sound. Turn off Use Clip's Sound, or run on this device."
+        return "\(name) can't take a reference clip's sound: its Atelier is older. Turn off Use Clip's Sound, or run on this device."
       }
       if ref2vaBoardSources.contains(where: { $0 != .picture }) {
-        return "\(name) can't take clips or audio files on the moodboard. Remove them, or run on this device."
+        return "\(name) can't take clips or audio files on the moodboard: its Atelier is older. Remove them, or run on this device."
       }
     }
     return nil
