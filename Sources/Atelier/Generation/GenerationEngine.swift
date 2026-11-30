@@ -1,6 +1,7 @@
 @preconcurrency import _MediaGenerationKit
 @preconcurrency import AudioConverter
 import CoreGraphics
+import CryptoKit
 @preconcurrency import DataModels
 @preconcurrency import Dflat
 @preconcurrency import Diffusion
@@ -104,6 +105,10 @@ actor GenerationEngine {
   /// The shape of the image tensor the last video run gave the engine (its canvas, or a reference
   /// video's frames), for `--reference-video-check` to see what the engine got.
   private(set) var lastVideoImageShape: [Int]?
+  /// The references the last video run gave the engine, in the order it got them (canvas, the
+  /// moodboard's `.shuffle` hints, the `.audio` hint), each with its tensor's shape (and in
+  /// scripted runs a digest of its bytes), for `--reference-video-run` to log what the engine got.
+  private(set) var lastVideoReferences: [String] = []
   /// The model and image inputs (canvas, then moodboard sizes) of the last run, see
   /// `dropCachedModelsIfInputsChanged`.
   private var lastImageInputs: (model: String, canvas: Bool, sizes: [[Int]])?
@@ -416,6 +421,17 @@ actor GenerationEngine {
     progress(.state(.preparing))
     let engineHints = hints
     lastVideoImageShape = image.map { Array($0.shape) }
+    // In scripted runs, each with a digest of its bytes, so runs can tell whether the engine got
+    // the same inputs.
+    func digest<Element: TensorNumeric>(_ tensor: Tensor<Element>?) -> String {
+      guard Automation.isRequested, let tensor else { return "" }
+      let hash = tensor.withUnsafeBytes { SHA256.hash(data: $0) }
+      return " sha256 " + hash.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+    lastVideoReferences =
+      (image.map { ["canvas \(Array($0.shape))\(digest($0))"] } ?? [])
+        + shuffles.map { "picture \(Array($0.0.shape)) weight \($0.1)\(digest($0.0 as? Tensor<FloatType>))" }
+        + (audioInput.map { ["audio \(Array($0.shape))\(digest($0))"] } ?? [])
     // The scheduler isn't part of `GenerationConfiguration`; it rides on this call's copy of the
     // generator, as MGK's own local path does (`MediaGenerationExecutionUtilities.generate`).
     let generator = {

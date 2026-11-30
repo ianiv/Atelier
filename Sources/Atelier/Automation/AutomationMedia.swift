@@ -1,7 +1,9 @@
 #if os(macOS)
 import AVFoundation
 import CoreGraphics
+import CryptoKit
 import Foundation
+@preconcurrency import NNC
 
 extension Automation {
   /// `--reference-video-check --imported --model FILE --project NAME [--steps N] [--quit]`
@@ -201,14 +203,18 @@ extension Automation {
   }
 
   /// `--reference-video-run --model FILE --video FILE --project NAME [--image FILE] [--audio FILE]
-  /// [--prompt-file FILE] [--width W --height H] [--frames N] [--steps N] [--frames-dir DIR] [--quit]`
+  /// [--prompt-file FILE] [--width W --height H] [--frames N] [--steps N] [--seed N] [--digest]
+  /// [--frames-dir DIR] [--quit]`
   /// makes one H3 Ref2VA video from a video file of the user's: imports it into the scratch
   /// project, puts `--image` on the moodboard (Picture 1) and `--audio` in the Audio slot
   /// (`<Audio 1>`, a reference beside the clip's `<Video 1>`), and runs with the model's own
   /// settings but for the size, length and (only when given) steps. It prints the reference's
   /// frame count and canvas size as the engine got them, whether the job took the audio and the
   /// result has sound, the step and how long it took, and writes frames 0, the middle and the last
-  /// of the result as PNGs to `--frames-dir`.
+  /// of the result as PNGs to `--frames-dir`. `--seed` fixes the seed, and `--digest` prints a
+  /// SHA-256 of the result's frame tensors and soundtrack, so runs before and after an engine
+  /// change can be compared exactly; with `--frames-dir` it also writes those bytes there
+  /// (`frames.f16`, `audio.f32`) for a tolerance comparison when they differ.
   static func referenceVideoRun(_ model: CreateModel, navigation: Navigation, layouts: LayoutStore, presets: PresetStore) {
     let args = CommandLine.arguments
     func value(_ name: String) -> String? {
@@ -255,6 +261,10 @@ extension Automation {
       if let steps = value("--steps").flatMap(Int.init) { settings.steps = steps }
       settings.strength = 1
       model.settings = settings
+      if let seed = value("--seed").flatMap(UInt32.init) {
+        model.seed = seed
+        model.seedLocked = true
+      }
       model.audio.clear()
       model.count = 1
       if let path = value("--prompt-file"), let prompt = try? String(contentsOfFile: path, encoding: .utf8) {
@@ -291,7 +301,7 @@ extension Automation {
         log("FAIL \(problem)")
         return finish(false)
       }
-      log("model \(file): \(settings.width)×\(settings.height), \(video.snapped(settings.numFrames)) frames, \(settings.steps) steps, sampler \(settings.sampler), seed \(model.seed)")
+      log("model \(file): \(settings.width)×\(settings.height), \(video.snapped(settings.numFrames)) frames, \(settings.steps) steps, sampler \(settings.sampler), seed \(model.seed), seed mode \(settings.seedMode), Sol Attention \(settings.usesSolAttention)")
       // As a user would: once the canvas shows the video and History has the moodboard.
       _ = await wait(seconds: 30) { !model.isLoadingCanvasImage && model.canPressGenerate }
       await model.recordEntriesBeforeRun()
@@ -318,6 +328,9 @@ extension Automation {
       let seconds = Date().timeIntervalSince(runStarted)
       let shape = await model.engine.lastVideoImageShape
       log("the engine got the reference as \(shape.map { "\($0)" } ?? "none") (frames, height, width, channels)")
+      for reference in await model.engine.lastVideoReferences {
+        log("engine input: \(reference)")
+      }
       guard case .finished(let tensorId)? = model.queue.recent.first(where: { $0.id == id })?.status,
             let made = model.history.item(tensorId: tensorId), let clip = made.clip
       else {
@@ -326,6 +339,28 @@ extension Automation {
       }
       log(String(format: "made step %lld (tensor %lld): %d frames in %.1f s", made.id.logicalTime, made.tensorId, clip.frames.count, seconds))
       log(clip.audioId != nil ? "the result has sound" : "the result has no sound")
+      if args.contains("--digest") {
+        let project = model.history.project
+        let frameIds = clip.frames
+        let audioId = clip.audioId
+        let (frames, audio) = await project.read { project in
+          var frames = Data()
+          for id in frameIds {
+            project.tensor(id: id)?.withUnsafeBytes { frames.append(contentsOf: $0) }
+          }
+          var audio = Data()
+          if let audioId { project.audio(id: audioId)?.withUnsafeBytes { audio.append(contentsOf: $0) } }
+          return (frames, audio)
+        }
+        func hex(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        log("digest frames \(hex(frames)) (\(frames.count) bytes), audio \(hex(audio)) (\(audio.count) bytes), all \(hex(frames + audio))")
+        if let directory = value("--frames-dir") {
+          let folder = URL(fileURLWithPath: directory)
+          try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+          try? frames.write(to: folder.appending(path: "frames.f16"))
+          try? audio.write(to: folder.appending(path: "audio.f32"))
+        }
+      }
       if let directory = value("--frames-dir") {
         let folder = URL(fileURLWithPath: directory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
