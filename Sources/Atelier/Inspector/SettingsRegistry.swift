@@ -17,17 +17,7 @@ nonisolated struct PipelineConfiguration: Sendable {
   var solAttentionStart = 2
   var solAttentionTau: Float = 0.5
 
-  /// MGK's configuration leaves Empty Picture off; Atelier turns it on (`emptyPictureSteps`, read
-  /// only for MiniMax H3 Image text to image), so settings saved before it existed run with it too.
-  /// A dump that names it (a step, preset or remote job) sets its own value over this.
-  init(_ base: MediaGenerationPipeline.Configuration) {
-    self.base = base
-    self.base.emptyPictureSteps = Self.defaultEmptyPictureSteps
-  }
-
-  /// KJNodes' default range for "text with empty image" (`end_percent` 0.25): two of H3 Image's
-  /// six steps.
-  static let defaultEmptyPictureSteps = 2
+  init(_ base: MediaGenerationPipeline.Configuration) { self.base = base }
 
   subscript<T>(dynamicMember keyPath: KeyPath<MediaGenerationPipeline.Configuration, T>) -> T {
     base[keyPath: keyPath]

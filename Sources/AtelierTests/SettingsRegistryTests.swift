@@ -49,8 +49,8 @@ struct SettingsRegistryTests {
     return traits
   }
 
-  /// Empty Picture is MiniMax H3 Image's alone, a step count in Sampling that Standard shows, on
-  /// (2, KJNodes' default range) unless a dump says otherwise.
+  /// Empty Picture is MiniMax H3 Image's alone, a step count in Sampling that Standard shows (off
+  /// unless set, MGK's default).
   @Test func emptyPictureStepsIsForH3ImageOnly() throws {
     let setting = try #require(SettingsRegistry.byID["emptyPictureSteps"])
     #expect(setting.section == .sampling)
@@ -60,7 +60,6 @@ struct SettingsRegistryTests {
       #expect(!setting.applies(traits(other)), "\(other)")
     }
     #expect(InspectorLayout.standard.isShown("emptyPictureSteps"))
-    #expect(PipelineConfiguration.defaultEmptyPictureSteps == 2)
   }
 
   /// Hidden for video models (not built for them); shown but disabled where the engine leaves it
