@@ -943,6 +943,8 @@ struct H3ImageInstallSheet: View {
   @Environment(ModelLibrary.self) private var library
   @Environment(\.dismiss) private var dismiss
   @State private var choosing = false
+  /// The downloads picked, held open (iPad) until Install starts with them.
+  @State private var picked: [ModelLibrary.ModelImport] = []
   @State private var trashFullPrecision = true
   @State private var format = MOSSImporter.EightBit.rowwise
 
@@ -978,7 +980,10 @@ struct H3ImageInstallSheet: View {
       Text("2. Import").font(.subheadline.bold())
       HStack {
         Button("Choose Downloaded Files…") { choosing = true }
-          .disabled(install.isRunning || (installedFormats.contains(format) && !install.isFinished))
+          .disabled(install.isRunning)
+        Text(picked.isEmpty ? "No files chosen" : picked.map(\.source.lastPathComponent).joined(separator: ", "))
+          .font(.callout).foregroundStyle(.secondary)
+          .lineLimit(2).truncationMode(.middle)
         Spacer()
       }
       Picker("Install", selection: $format) {
@@ -1021,6 +1026,9 @@ struct H3ImageInstallSheet: View {
         Button(install.isFinished ? "Done" : "Cancel", role: install.isFinished ? nil : .cancel) { dismiss() }
           .keyboardShortcut(install.isFinished ? .defaultAction : .cancelAction)
           .disabled(install.isRunning)
+        Button("Install") { startInstall() }
+          .keyboardShortcut(install.isFinished ? nil : .defaultAction)
+          .disabled(!canInstall)
       }
     }
     .sheetPadding()
@@ -1041,11 +1049,25 @@ struct H3ImageInstallSheet: View {
       allowsMultipleSelection: true
     ) { result in
       guard case .success(let urls) = result, !urls.isEmpty else { return }
-      let trash = trashFullPrecision
-      let format = format
-      Task { await library.installH3Image(files: urls, format: format, trashFullPrecision: trash) }
+      picked = urls.map(ModelLibrary.ModelImport.init(source:))
     }
     .fileDialogDefaultDirectory(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first)
+  }
+
+  /// Files are chosen, the format isn't installed yet, and no install has run in this sheet.
+  private var canInstall: Bool {
+    !picked.isEmpty && !install.isRunning && !install.isFinished && !installedFormats.contains(format)
+  }
+
+  private func startInstall() {
+    let urls = picked.map(\.source)
+    let held = picked
+    let trash = trashFullPrecision
+    let format = format
+    Task {
+      await library.installH3Image(files: urls, format: format, trashFullPrecision: trash)
+      withExtendedLifetime(held) {}
+    }
   }
 
   /// The picker's title for `format`.
