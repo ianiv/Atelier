@@ -946,7 +946,7 @@ struct H3ImageInstallSheet: View {
   /// The downloads picked, held open (iPad) until Install starts with them.
   @State private var picked: [ModelLibrary.ModelImport] = []
   @State private var trashFullPrecision = true
-  @State private var format = MOSSImporter.EightBit.rowwise
+  @State private var format = MOSSImporter.EightBit.rowwise8BitHadamard
 
   private var install: ModelLibrary.H3ImageInstall { library.h3ImageInstall }
   private var installedFormats: Set<MOSSImporter.EightBit> { library.installedH3ImageFormats }
@@ -1090,6 +1090,7 @@ struct H3ImageInstallSheet: View {
   /// The picker's title for `format`.
   private static func label(_ format: MOSSImporter.EightBit) -> String {
     switch format {
+    case .rowwise8BitHadamard: "8-bit SH (\(size(format)), closest to full precision)"
     case .rowwise6BitHadamard: "6-bit SH (\(size(format)), closer to full precision than 8-bit S)"
     case .rowwise4Bit: "4-bit S (\(size(format)), for Macs with less memory; takes a few hours to write)"
     default: "8-bit S (\(size(format)))"

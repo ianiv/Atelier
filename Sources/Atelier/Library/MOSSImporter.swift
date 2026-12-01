@@ -102,8 +102,8 @@ nonisolated enum MOSSImporter {
     }
   }
 
-  /// Draw Things' two 8-bit formats for MOSS, and the 4-bit S and 6-bit SH formats, which only the
-  /// MiniMax H3 Image install writes.
+  /// Draw Things' two 8-bit formats for MOSS, and the 4-bit S, 6-bit SH and 8-bit SH formats, which
+  /// only the MiniMax H3 Image install writes.
   enum EightBit: CaseIterable {
     /// Palettized ("8-bit", `_q8p.ckpt`): slow to write (k-means per tensor).
     case palettized
@@ -119,6 +119,13 @@ nonisolated enum MOSSImporter {
     /// 26.6 dB PSNR at 1024 x 1024 on an M5 Max), at about the same speed. Matrices whose rows
     /// don't divide into 256 fall back to the next codec, as with Q4_K.
     case rowwise6BitHadamard
+    /// Row-wise 8-bit with rotation ("8-bit SH", `_i8xh.ckpt`): 8-bit S's plain row-wise int8,
+    /// of the weights rotated by H256 (`.i8x(.hadamard256)`, from Atelier's ccv and s4nnc forks:
+    /// `ccv_nnc_quantize_8i_rowwise_hadamard_256`), so the GEMM rotates the activations as for
+    /// 6-bit SH. For MiniMax H3 Image it's the same size and speed as 8-bit S and the closest to
+    /// full precision of the copies (2048 x 2048 on an M5 Max: 27.1 dB PSNR and 0.037 LPIPS,
+    /// against 8-bit S's 22.6 dB and 0.075, and 6-bit SH's 25.7 dB and 0.041).
+    case rowwise8BitHadamard
 
     var fileSuffix: String {
       switch self {
@@ -126,6 +133,7 @@ nonisolated enum MOSSImporter {
       case .rowwise: "i8x.ckpt"
       case .rowwise4Bit: "i4x.ckpt"
       case .rowwise6BitHadamard: "i6xh.ckpt"
+      case .rowwise8BitHadamard: "i8xh.ckpt"
       }
     }
 
@@ -135,6 +143,7 @@ nonisolated enum MOSSImporter {
       case .rowwise: "8-bit S"
       case .rowwise4Bit: "4-bit S"
       case .rowwise6BitHadamard: "6-bit SH"
+      case .rowwise8BitHadamard: "8-bit SH"
       }
     }
 
@@ -146,6 +155,7 @@ nonisolated enum MOSSImporter {
       case .rowwise: [.i8x, .ezm7]
       case .rowwise4Bit: [.i8x(.q4k), .ezm7]
       case .rowwise6BitHadamard: [.i8x([.q6k, .hadamard256]), .ezm7]
+      case .rowwise8BitHadamard: [.i8x(.hadamard256), .ezm7]
       }
     }
   }

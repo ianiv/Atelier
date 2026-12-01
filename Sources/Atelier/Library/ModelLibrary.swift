@@ -920,7 +920,7 @@ final class ModelLibrary {
 
   /// Whether `model` can get an 8-bit copy in `format`: an imported full-precision MOSS,
   /// MiniMax H3 (video or Image) or LongCat-Video Avatar model without that copy yet. MiniMax H3
-  /// and LongCat only get 8-bit S, the format Draw Things' own files of them use, and MiniMax H3 Image 4-bit S and 6-bit SH too, for its install. A copy whose file exists but isn't registered was interrupted, and making it
+  /// and LongCat only get 8-bit S, the format Draw Things' own files of them use, and MiniMax H3 Image 4-bit S, 6-bit SH and 8-bit SH too, for its install. A copy whose file exists but isn't registered was interrupted, and making it
   /// again resumes it.
   func canMake8BitCopy(_ model: MediaGenerationResolvedModel, _ format: MOSSImporter.EightBit)
     -> Bool
@@ -930,13 +930,13 @@ final class ModelLibrary {
     let supported =
       version == .mossImage
         || ((version == .minimaxH3 || version == .minimaxH3Image || version == .longcatVideoAvatar1_5) && format == .rowwise)
-        || (version == .minimaxH3Image && (format == .rowwise4Bit || format == .rowwise6BitHadamard))
+        || (version == .minimaxH3Image && (format == .rowwise4Bit || format == .rowwise6BitHadamard || format == .rowwise8BitHadamard))
     return isCustom(model) && model.isDownloaded && model.file.hasSuffix("_f16.ckpt") && supported
       && quantizing[output] == nil && moving == nil && ModelZoo.specificationForModel(output) == nil
   }
 
   /// The formats the MiniMax H3 Image install makes, in the order its sheet offers them.
-  static let h3ImageFormats: [MOSSImporter.EightBit] = [.rowwise, .rowwise6BitHadamard, .rowwise4Bit]
+  static let h3ImageFormats: [MOSSImporter.EightBit] = [.rowwise8BitHadamard, .rowwise, .rowwise6BitHadamard, .rowwise4Bit]
 
   /// Whether `model` is an installed MiniMax H3 Image copy (an import, as only its install makes one).
   func isInstalledH3Image(_ model: MediaGenerationResolvedModel) -> Bool {
@@ -968,7 +968,7 @@ final class ModelLibrary {
 
   /// Writes `<name>_q8p.ckpt` or `<name>_i8x.ckpt` to `addFolder`, about half the model's size,
   /// and registers it there as "<name> (8-bit)" or "(8-bit S)" with the same specification
-  /// (`<name>_i4x.ckpt` and "(4-bit S)" for 4-bit S, `<name>_i6xh.ckpt` and "(6-bit SH)" for 6-bit SH).
+  /// (`<name>_i4x.ckpt` and "(4-bit S)" for 4-bit S, `<name>_i6xh.ckpt` and "(6-bit SH)" for 6-bit SH, `<name>_i8xh.ckpt` and "(8-bit SH)" for 8-bit SH).
   func make8BitCopy(_ model: MediaGenerationResolvedModel, _ format: MOSSImporter.EightBit) {
     guard canMake8BitCopy(model, format),
           var specification = ModelZoo.specificationForModel(model.file)
@@ -1136,7 +1136,7 @@ final class ModelLibrary {
   /// `h3ImageInstall`; returns whether the install finished.
   @discardableResult
   func installH3Image(
-    files: [URL], format: MOSSImporter.EightBit = .rowwise, trashFullPrecision: Bool
+    files: [URL], format: MOSSImporter.EightBit = .rowwise8BitHadamard, trashFullPrecision: Bool
   ) async -> Bool {
     // Holds picked files open (iPad) until the install ends.
     let held = files.map(ModelImport.init(source:))
