@@ -863,9 +863,9 @@ enum Automation {
   ///            [--input FILE] [--guidance G]]
   ///           [--delete-lora FILE] [--download MODEL [--cancel-after-bytes N]]
   ///           [--import-model FILE [--model-name NAME]] [--generate-model [MODEL] [--steps N]]
-  ///           [--install-h3-image MODEL.safetensors [--h3-image-vae VAE.safetensors] [--keep-full] [--4bit-s | --6bit-sh]]
-  ///           [--download-h3-image [--stop-download-after-bytes N] [--keep-full] [--4bit-s | --6bit-sh]]
-  ///           [--make-8bit MODEL [--8bit-s | --4bit-s | --6bit-sh]] [--compare-weights REFERENCE [--compare-model MODEL]]
+  ///           [--install-h3-image MODEL.safetensors [--h3-image-vae VAE.safetensors] [--keep-full] [--4bit-s | --6bit-sh | --8bit-sh]]
+  ///           [--download-h3-image [--stop-download-after-bytes N] [--keep-full] [--4bit-s | --6bit-sh | --8bit-sh]]
+  ///           [--make-8bit MODEL [--8bit-s | --4bit-s | --6bit-sh | --8bit-sh]] [--compare-weights REFERENCE [--compare-model MODEL]]
   ///           [--delete-model MODEL]
   ///           [--snapshot-dir DIR] [--quit]
   ///
@@ -874,7 +874,7 @@ enum Automation {
   /// cancels) a model download, and imports a model checkpoint and generates with it.
   /// --install-h3-image runs the guided MiniMax H3 Image install (`ModelLibrary.installH3Image`)
   /// on the model file, with the VAE given or found beside it: imports and registers the model,
-  /// converts the VAE, makes the 8-bit S copy (4-bit S with --4bit-s, 6-bit SH with --6bit-sh) and, unless --keep-full is given, trashes the
+  /// converts the VAE, makes the 8-bit S copy (4-bit S with --4bit-s, 6-bit SH with --6bit-sh, 8-bit SH with --8bit-sh) and, unless --keep-full is given, trashes the
   /// full-precision copy (never the .safetensors). Needs about 90 GB free and takes many minutes;
   /// the text encoder downloads afterwards if it's missing, and the run waits for that.
   private static func libraryCheck(
@@ -1111,7 +1111,7 @@ enum Automation {
         var sources: [URL] = []
         if let path = value("--install-h3-image") { sources.append(URL(fileURLWithPath: path)) }
         if let vae = value("--h3-image-vae") { sources.append(URL(fileURLWithPath: vae)) }
-        let format: MOSSImporter.EightBit = args.contains("--6bit-sh") ? .rowwise6BitHadamard : args.contains("--4bit-s") ? .rowwise4Bit : .rowwise
+        let format: MOSSImporter.EightBit = args.contains("--8bit-sh") ? .rowwise8BitHadamard : args.contains("--6bit-sh") ? .rowwise6BitHadamard : args.contains("--4bit-s") ? .rowwise4Bit : .rowwise
         // --stop-download-after-bytes N: Cancel once N bytes are in, then run again, which resumes.
         var stopAfter = value("--stop-download-after-bytes").flatMap(Int64.init)
         var finished = false
@@ -1186,7 +1186,7 @@ enum Automation {
 
       if let file = value("--make-8bit"), let entry = library.catalog.first(where: { $0.file == file }) {
         let format: MOSSImporter.EightBit =
-          args.contains("--6bit-sh") ? .rowwise6BitHadamard : args.contains("--4bit-s") ? .rowwise4Bit : args.contains("--8bit-s") ? .rowwise : .palettized
+          args.contains("--8bit-sh") ? .rowwise8BitHadamard : args.contains("--6bit-sh") ? .rowwise6BitHadamard : args.contains("--4bit-s") ? .rowwise4Bit : args.contains("--8bit-s") ? .rowwise : .palettized
         let started = Date()
         let copy = ModelLibrary.eightBitFile(for: file, format)
         library.make8BitCopy(entry, format)
