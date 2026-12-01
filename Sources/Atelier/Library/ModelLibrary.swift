@@ -936,7 +936,7 @@ final class ModelLibrary {
   }
 
   /// The formats the MiniMax H3 Image install makes, in the order its sheet offers them.
-  static let h3ImageFormats: [MOSSImporter.EightBit] = [.rowwise, .rowwise8BitHadamard, .rowwise6BitHadamard, .rowwise4Bit]
+  static let h3ImageFormats: [MOSSImporter.EightBit] = [.rowwise8BitHadamard, .rowwise, .rowwise6BitHadamard, .rowwise4Bit]
 
   /// Whether `model` is an installed MiniMax H3 Image copy (an import, as only its install makes one).
   func isInstalledH3Image(_ model: MediaGenerationResolvedModel) -> Bool {
@@ -1136,7 +1136,7 @@ final class ModelLibrary {
   /// `h3ImageInstall`; returns whether the install finished.
   @discardableResult
   func installH3Image(
-    files: [URL], format: MOSSImporter.EightBit = .rowwise, trashFullPrecision: Bool
+    files: [URL], format: MOSSImporter.EightBit = .rowwise8BitHadamard, trashFullPrecision: Bool
   ) async -> Bool {
     // Holds picked files open (iPad) until the install ends.
     let held = files.map(ModelImport.init(source:))

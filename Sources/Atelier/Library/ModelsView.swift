@@ -946,7 +946,7 @@ struct H3ImageInstallSheet: View {
   /// The downloads picked, held open (iPad) until Install starts with them.
   @State private var picked: [ModelLibrary.ModelImport] = []
   @State private var trashFullPrecision = true
-  @State private var format = MOSSImporter.EightBit.rowwise
+  @State private var format = MOSSImporter.EightBit.rowwise8BitHadamard
 
   private var install: ModelLibrary.H3ImageInstall { library.h3ImageInstall }
   private var installedFormats: Set<MOSSImporter.EightBit> { library.installedH3ImageFormats }
