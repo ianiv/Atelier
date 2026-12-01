@@ -448,7 +448,7 @@ final class CreateModel {
   /// The audio file for video models that take one.
   let audio = AudioClip()
   var canvasMode: CanvasMode = CreateModel.storedCanvasMode {
-    didSet { UserDefaults.standard.set(canvasMode.rawValue, forKey: "canvasMode") }
+    didSet { RunDefaults.set(canvasMode.rawValue, forKey: "canvasMode") }
   }
   private static var storedCanvasMode: CanvasMode {
     UserDefaults.standard.string(forKey: "canvasMode").flatMap(CanvasMode.init(rawValue:)) ?? .generate
@@ -485,7 +485,7 @@ final class CreateModel {
   let autoMask = AutoMaskSession()
   /// The brush's width in frame pixels.
   var brushSize = UserDefaults.standard.object(forKey: "brushSize") as? Double ?? 64 {
-    didSet { UserDefaults.standard.set(brushSize, forKey: "brushSize") }
+    didSet { RunDefaults.set(brushSize, forKey: "brushSize") }
   }
   /// The colours painted on the canvas image (`CanvasPaint`; `CanvasTools.swift` changes them):
   /// a layer of their own, apart from the mask. Each image remembers the last layer it had
@@ -505,15 +505,15 @@ final class CreateModel {
   /// The brush width for colours (Brush and Eraser on the Color layer) in frame pixels, apart from
   /// the mask brush's.
   var paintBrushSize = UserDefaults.standard.object(forKey: "paintBrushSize") as? Double ?? 32 {
-    didSet { UserDefaults.standard.set(paintBrushSize, forKey: "paintBrushSize") }
+    didSet { RunDefaults.set(paintBrushSize, forKey: "paintBrushSize") }
   }
   /// The colour Brush on the Color layer and the fills paint with.
   var paintColor = (UserDefaults.standard.string(forKey: "paintColor")).flatMap(CanvasPaint.Color.init(hex:)) ?? .black {
-    didSet { UserDefaults.standard.set(paintColor.hex, forKey: "paintColor") }
+    didSet { RunDefaults.set(paintColor.hex, forKey: "paintColor") }
   }
   /// The colours painted with last, newest first (`PaintBar`'s swatches), each once.
   var recentPaintColors = CreateModel.storedRecentPaintColors {
-    didSet { UserDefaults.standard.set(recentPaintColors.map(\.hex), forKey: "recentPaintColors") }
+    didSet { RunDefaults.set(recentPaintColors.map(\.hex), forKey: "recentPaintColors") }
   }
   /// The recent colours as stored, each once (`CanvasPaint.Color.matches`).
   private static var storedRecentPaintColors: [CanvasPaint.Color] {
@@ -527,17 +527,17 @@ final class CreateModel {
   }
   /// What Brush and Eraser draw on (the Mask | Color switch), remembered.
   var canvasLayer = UserDefaults.standard.string(forKey: "canvasLayer").flatMap(CanvasLayer.init(rawValue:)) ?? .mask {
-    didSet { UserDefaults.standard.set(canvasLayer.rawValue, forKey: "canvasLayer") }
+    didSet { RunDefaults.set(canvasLayer.rawValue, forKey: "canvasLayer") }
   }
   /// How strongly the mask's red shows over the image (Mask Opacity), for every image. Only what
   /// the canvas shows: the mask a run takes is the same at any opacity.
   var maskOpacity = UserDefaults.standard.object(forKey: "maskOpacity") as? Double ?? 0.5 {
-    didSet { UserDefaults.standard.set(maskOpacity, forKey: "maskOpacity") }
+    didSet { RunDefaults.set(maskOpacity, forKey: "maskOpacity") }
   }
   /// Merge into Image: an Edit run on part of the image, past its edges or with a mask merges
   /// its result back into the whole image (`RefineMerge`) instead of saving the frame alone.
   var mergeIntoImage = UserDefaults.standard.object(forKey: "mergeIntoImage") as? Bool ?? true {
-    didSet { UserDefaults.standard.set(mergeIntoImage, forKey: "mergeIntoImage") }
+    didSet { RunDefaults.set(mergeIntoImage, forKey: "mergeIntoImage") }
   }
   /// The canvas image came from outside the project (drop, paste, Open), not yet saved as a step.
   private var canvasIsImported = false

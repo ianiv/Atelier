@@ -28,7 +28,7 @@
         // The choice is saved like any other setting; put back what was there before exiting.
         let saved = UserDefaults.standard.string(forKey: ModelLibrary.addFolderKey)
         @MainActor func finish() {
-          if let saved { UserDefaults.standard.set(saved, forKey: ModelLibrary.addFolderKey) } else { UserDefaults.standard.removeObject(forKey: ModelLibrary.addFolderKey) }
+          RunDefaults.set(saved, forKey: ModelLibrary.addFolderKey)
           if let index = args.firstIndex(of: "--snapshot-dir"), index + 1 < args.count {
             snapshot(to: URL(fileURLWithPath: args[index + 1]).appendingPathComponent("add-folder.png"))
           }

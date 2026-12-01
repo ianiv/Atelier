@@ -59,6 +59,8 @@ nonisolated enum EightBitSHRepair {
     case busy
     /// Broken in a way this can't mend (or doesn't recognize), left as it was.
     case unrepairable(String)
+    /// Couldn't be read (an I/O error, SQLite's own): nothing about the file is known.
+    case failed(String)
   }
 
   // ccv's values (ccv.h, ccv_nnc.h, ccv_nnc_tensor_io.c) and s4nnc's codec identifiers (Store.swift).
@@ -136,6 +138,17 @@ nonisolated enum EightBitSHRepair {
     return overflow ? nil : count
   }
 
+  /// Whether an inline ezm7 row's 16 bytes can only be the rewrite's offset and length:
+  /// `ezm7Encode`'s payload is a 4-byte exponents size, the zipped exponents, then a byte per
+  /// value, so it's never 16 bytes for more than 12 values; and the rewrite only moves tensors
+  /// with more than one axis over 1 (`TensorData.makeExternalData`), in 16F.
+  static func mayBeEzm7Pointer(_ row: Row) -> Bool {
+    guard row.payloadBytes == 16, row.external != nil, row.datatype == float16Type,
+          row.dimensions.filter({ $0 > 1 }).count > 1, let count = elementCount(row.dimensions)
+    else { return false }
+    return count > 12
+  }
+
   /// What `row` becomes, or why it can't be mended. `externalBytes` is the size of `-tensordata`,
   /// nil when there's none; `ezm7Header` reads the Int32 at an offset in it (ezm7's compressed
   /// exponents size).
@@ -151,11 +164,7 @@ nonisolated enum EightBitSHRepair {
     }
     switch row.damage {
     case .ezm7NotMarkedExternal:
-      // `ezm7Encode`'s payload is a 4-byte exponents size, the zipped exponents, then a byte per
-      // value: never 16 bytes for more than 12 values. Its matrices have rows that didn't divide
-      // into 256 (squeezed to more than one axis, or the rewrite wouldn't have moved them).
-      guard row.payloadBytes == 16, let external = row.external, row.dimensions.filter({ $0 > 1 }).count > 1,
-            let count = elementCount(row.dimensions), count > 12, row.datatype == float16Type
+      guard mayBeEzm7Pointer(row), let external = row.external, let count = elementCount(row.dimensions)
       else { return .failure(unexpected) }
       if case .failure(let error) = pointsIntoStore(external, length: nil) { return .failure(error) }
       guard external.offset % externalAlignment == 0, external.length >= UInt64(count) + 4,
@@ -237,9 +246,57 @@ nonisolated enum EightBitSHRepair {
     guard FileManager.default.fileExists(atPath: path) else { return .unavailable }
     let rawQX = mayHoldRawQX(path)
     let name = (path as NSString).lastPathComponent
+    func outcome(_ error: RepairError) -> Outcome {
+      switch error {
+      case .busy:
+        return .busy
+      case .readOnly:
+        Log.library.error("Model file \(name, privacy: .public) needs mending but can't be written")
+        return .readOnly
+      case .sqlite(let message):
+        // Not about the file's shape (an I/O error, a file being written): tried again next time.
+        Log.library.error("Model file \(name, privacy: .public) couldn't be checked: \(message, privacy: .public)")
+        return .failed(message)
+      default:
+        Log.library.error("Model file \(name, privacy: .public) left as it was: \(error.description, privacy: .public)")
+        return .unrepairable(error.description)
+      }
+    }
+    let externalPath = path + "-tensordata"
+    let externalBytes = (try? FileManager.default.attributesOfItem(atPath: externalPath)[.size] as? Int64) ?? nil
+    let externalFile = FileHandle(forReadingAtPath: externalPath)
+    defer { try? externalFile?.close() }
+
+    // Looked at read-only first: most files have nothing to mend, and a read-only connection never
+    // rolls back another connection's journal. The app's own importers write through ccv's SQLite,
+    // whose locks this one can't see; a read-write connection would take their unfinished write's
+    // journal for a crashed one and roll it back. Read-only, that fails as busy instead.
+    var reader: OpaquePointer?
+    guard sqlite3_open_v2(path, &reader, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let reader else {
+      sqlite3_close(reader)
+      return .unavailable
+    }
+    sqlite3_busy_timeout(reader, 250)
+    let table = hasTable("tensors", reader)
+    let looked = (try? table.get()) == true ? brokenRows(reader, rawQX: rawQX) : .success([])
+    sqlite3_close(reader)
+    let found: [Row]
+    switch (table, looked) {
+    case (.failure(let error), _), (_, .failure(let error)): return outcome(error)
+    case (.success(false), _): return .notApplicable
+    case (.success(true), .success(let rows)): found = rows
+    }
+    guard !found.isEmpty else { return .clean }
+    switch fixes(for: found, externalBytes: externalBytes, ezm7Header: { Self.header(externalFile, $0) }) {
+    case .failure(let error): return outcome(error)
+    case .success: break
+    }
+    // A scripted run outside a temporary folder: checked like a repair would be, nothing written.
+    guard allowsWrites else { return .needsRepair(found.count) }
+
+    // Mending: read-write but never create, and no journal mode change (s4nnc's stores use the
+    // default rollback journal).
     var database: OpaquePointer?
-    // Read-write but never create, and no journal mode change: s4nnc's stores use the default
-    // rollback journal.
     guard sqlite3_open_v2(path, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let database else {
       sqlite3_close(database)
       return .unavailable
@@ -248,40 +305,6 @@ nonisolated enum EightBitSHRepair {
     // Short: this runs before a generation, and another writer means another app is rewriting the
     // file, which takes minutes, not moments.
     sqlite3_busy_timeout(database, 250)
-    func outcome(_ error: RepairError) -> Outcome {
-      if error == .busy { return .busy }
-      if error == .readOnly {
-        Log.library.error("Model file \(name, privacy: .public) needs mending but can't be written")
-        return .readOnly
-      }
-      Log.library.error("Model file \(name, privacy: .public) left as it was: \(error.description, privacy: .public)")
-      return .unrepairable(error.description)
-    }
-    switch hasTable("tensors", database) {
-    case .failure(let error): return outcome(error)
-    case .success(false): return .notApplicable
-    case .success(true): break
-    }
-
-    // Looking needs no lock beyond a read; most files have nothing to mend.
-    switch brokenRows(database, rawQX: rawQX) {
-    case .failure(let error): return outcome(error)
-    case .success(let rows) where rows.isEmpty: return .clean
-    case .success: break
-    }
-
-    guard allowsWrites else {
-      // Checked like a repair would be, but nothing is locked or written.
-      let externalPath = path + "-tensordata"
-      let externalBytes = (try? FileManager.default.attributesOfItem(atPath: externalPath)[.size] as? Int64) ?? nil
-      let externalFile = FileHandle(forReadingAtPath: externalPath)
-      defer { try? externalFile?.close() }
-      guard case .success(let rows) = brokenRows(database, rawQX: rawQX) else { return .busy }
-      switch fixes(for: rows, externalBytes: externalBytes, ezm7Header: { Self.header(externalFile, $0) }) {
-      case .failure(let error): return outcome(error)
-      case .success: return .needsRepair(rows.count)
-      }
-    }
     // SQLite opens a file it can't write read-only without saying so.
     guard sqlite3_db_readonly(database, "main") != 1 else { return outcome(.readOnly) }
     // BEGIN IMMEDIATE takes the write lock now, so no other writer (another app's engine
@@ -300,10 +323,6 @@ nonisolated enum EightBitSHRepair {
     case .success(let found): rows = found
     }
     guard !rows.isEmpty else { return rollBack(.clean) }
-    let externalPath = path + "-tensordata"
-    let externalBytes = (try? FileManager.default.attributesOfItem(atPath: externalPath)[.size] as? Int64) ?? nil
-    let externalFile = FileHandle(forReadingAtPath: externalPath)
-    defer { try? externalFile?.close() }
     let fixes: [Fix]
     switch Self.fixes(for: rows, externalBytes: externalBytes, ezm7Header: { Self.header(externalFile, $0) }) {
     case .failure(let error): return rollBack(outcome(error))
@@ -350,14 +369,14 @@ nonisolated enum EightBitSHRepair {
     WHERE \(rawQXRows)(((type >> 32) & 4294967295) = 1297 AND length(data) = 16)
     """
     guard sqlite3_prepare_v2(database, query, -1, &select, nil) == SQLITE_OK else {
-      return .failure(isBusy(database) ? .busy : .sqlite(message(database)))
+      return .failure(readFailure(database))
     }
     defer { sqlite3_finalize(select) }
     var rows: [Row] = []
     while true {
       let step = sqlite3_step(select)
       if step == SQLITE_DONE { break }
-      guard step == SQLITE_ROW else { return .failure(isBusy(database) ? .busy : .sqlite(message(database))) }
+      guard step == SQLITE_ROW else { return .failure(readFailure(database)) }
       let name = sqlite3_column_text(select, 0).map { String(cString: $0) } ?? ""
       var dimensions: [Int] = []
       if let blob = sqlite3_column_blob(select, 4) {
@@ -377,10 +396,14 @@ nonisolated enum EightBitSHRepair {
           offset: UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: 0, as: UInt64.self)),
           length: UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: 8, as: UInt64.self)))
       }
-      rows.append(Row(
+      let row = Row(
         name: name, type: sqlite3_column_int64(select, 1), format: sqlite3_column_int64(select, 2),
         datatype: sqlite3_column_int64(select, 3), dimensions: dimensions,
-        payloadBytes: Int(sqlite3_column_int64(select, 5)), external: external))
+        payloadBytes: Int(sqlite3_column_int64(select, 5)), external: external)
+      // An inline ezm7 payload of a few values can be 16 bytes too: only a matrix of more values
+      // than 16 bytes can hold (`mayBeEzm7Pointer`) is one the rewrite left pointing outside.
+      if row.damage == .ezm7NotMarkedExternal, !mayBeEzm7Pointer(row) { continue }
+      rows.append(row)
     }
     // A payload too big for one blob continues in tensor_splits (`_ccv_nnc_tensor_io_write_splits`),
     // which ccv reads only for rows with the split flag: parts left from an earlier write of the
@@ -391,12 +414,12 @@ nonisolated enum EightBitSHRepair {
       guard sqlite3_prepare_v2(
         database, "SELECT COALESCE(SUM(length(data)), 0) FROM tensor_splits WHERE name = ?1", -1, &splits, nil
       ) == SQLITE_OK
-      else { return .failure(isBusy(database) ? .busy : .sqlite(message(database))) }
+      else { return .failure(readFailure(database)) }
       defer { sqlite3_finalize(splits) }
       for index in split {
         sqlite3_reset(splits)
         sqlite3_bind_text(splits, 1, rows[index].name, -1, sqliteTransient)
-        guard sqlite3_step(splits) == SQLITE_ROW else { return .failure(isBusy(database) ? .busy : .sqlite(message(database))) }
+        guard sqlite3_step(splits) == SQLITE_ROW else { return .failure(readFailure(database)) }
         rows[index].payloadBytes += Int(sqlite3_column_int64(splits, 0))
       }
     }
@@ -413,13 +436,13 @@ nonisolated enum EightBitSHRepair {
   private static func hasTable(_ table: String, _ database: OpaquePointer) -> Result<Bool, RepairError> {
     var select: OpaquePointer?
     guard sqlite3_prepare_v2(database, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", -1, &select, nil) == SQLITE_OK
-    else { return isBusy(database) ? .failure(.busy) : .success(false) }
+    else { return readFailure(database) == .busy ? .failure(.busy) : .success(false) }
     defer { sqlite3_finalize(select) }
     sqlite3_bind_text(select, 1, table, -1, sqliteTransient)
     switch sqlite3_step(select) {
     case SQLITE_ROW: return .success(true)
     case SQLITE_DONE: return .success(false)
-    default: return isBusy(database) ? .failure(.busy) : .success(false)
+    default: return readFailure(database) == .busy ? .failure(.busy) : .success(false)
     }
   }
 
@@ -428,6 +451,14 @@ nonisolated enum EightBitSHRepair {
   private static func writeError(_ database: OpaquePointer) -> RepairError {
     if isBusy(database) { return .busy }
     if [SQLITE_READONLY, SQLITE_CANTOPEN, SQLITE_PERM].contains(sqlite3_errcode(database) & 0xFF) { return .readOnly }
+    return .sqlite(message(database))
+  }
+
+  /// What a failed read means: busy when another connection holds the file or is part way through
+  /// a write (`SQLITE_READONLY_ROLLBACK`: a read-only connection won't roll back its journal),
+  /// else an SQLite error.
+  private static func readFailure(_ database: OpaquePointer) -> RepairError {
+    if isBusy(database) || sqlite3_errcode(database) & 0xFF == SQLITE_READONLY { return .busy }
     return .sqlite(message(database))
   }
 

@@ -8,12 +8,19 @@ import Synchronization
 /// from the saved settings. (2026-12-01: `--model-folders-check` run without folder flags took
 /// the person's second models folder as a scratch folder and deleted it.)
 nonisolated enum ScratchFolders {
-  /// The temporary directories, with symlinks resolved and a trailing slash: the process's
-  /// `NSTemporaryDirectory()` (`/private/var/folders/…/T/`) and `/private/tmp/`.
-  static let roots: [String] = {
-    let candidates = [NSTemporaryDirectory(), FileManager.default.temporaryDirectory.path, "/tmp", "/private/tmp"]
-    return Array(Set(candidates.map { resolved($0) + "/" }))
+  /// The user's temporary directory as the system defines it (`/var/folders/…/T/`), not
+  /// `NSTemporaryDirectory()`, which follows `TMPDIR`: a `TMPDIR` of the home folder would make
+  /// every folder in it "temporary".
+  static let temporaryDirectory: URL = {
+    var buffer = [CChar](repeating: 0, count: Int(PATH_MAX))
+    let length = confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, buffer.count)
+    guard length > 0, length <= buffer.count else { return URL(fileURLWithPath: "/private/tmp", isDirectory: true) }
+    return URL(fileURLWithPath: String(cString: buffer), isDirectory: true)
   }()
+
+  /// The temporary directories, with symlinks resolved and a trailing slash: `temporaryDirectory`
+  /// and `/private/tmp/`.
+  static let roots: [String] = Array(Set([temporaryDirectory.path, "/private/tmp"].map { resolved($0) + "/" }))
 
   /// `path` made absolute, with `..` and symlinks resolved, including in the part of it that
   /// doesn't exist yet: the deepest existing folder is resolved and the rest appended.
@@ -43,7 +50,7 @@ nonisolated enum ScratchFolders {
 
   /// A new, empty folder for `name` inside the temporary directory.
   static func make(_ name: String) throws -> URL {
-    let folder = FileManager.default.temporaryDirectory
+    let folder = temporaryDirectory
       .appendingPathComponent("Atelier scripted \(name) \(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     return folder
@@ -54,7 +61,7 @@ nonisolated enum ScratchFolders {
   static func copy(of folder: URL, named name: String) -> URL {
     copies.withLock { copies in
       if let copy = copies[name] { return copy }
-      let copy = FileManager.default.temporaryDirectory
+      let copy = temporaryDirectory
         .appendingPathComponent("Atelier scripted \(name) \(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
       try? FileManager.default.removeItem(at: copy)
       if (try? FileManager.default.copyItem(at: folder, to: copy)) == nil {
@@ -66,4 +73,21 @@ nonisolated enum ScratchFolders {
   }
 
   private static let copies = Mutex<[String: URL]>([:])
+}
+
+/// Where the app keeps a setting it changes as it's used (the canvas mode, brush sizes, the Add
+/// To folder): the saved settings, or for a scripted run the launch arguments' domain, which is
+/// read ahead of the saved values and never saved, so a check that changes them leaves the
+/// person's settings as they were however it ends, a crash included.
+nonisolated enum RunDefaults {
+  static func set(_ value: Any?, forKey key: String) {
+    let defaults = UserDefaults.standard
+    guard Automation.isRequested else {
+      defaults.set(value, forKey: key)
+      return
+    }
+    var values = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
+    values[key] = value
+    defaults.setVolatileDomain(values, forName: UserDefaults.argumentDomain)
+  }
 }

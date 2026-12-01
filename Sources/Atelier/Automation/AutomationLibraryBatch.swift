@@ -34,8 +34,9 @@
         @MainActor func finish() {
           if let locked { try? fm.setAttributes([.immutable: false], ofItemAtPath: locked.path) }
           for url in trashed { try? fm.removeItem(at: url) }
-          if let savedAddFolder { defaults.set(savedAddFolder, forKey: ModelLibrary.addFolderKey) } else { defaults.removeObject(forKey: ModelLibrary.addFolderKey) }
-          if let savedFilter { defaults.set(savedFilter, forKey: "modelsFilter") } else { defaults.removeObject(forKey: "modelsFilter") }
+          // In the launch arguments' domain only (`RunDefaults`): the saved settings aren't touched.
+          RunDefaults.set(savedAddFolder, forKey: ModelLibrary.addFolderKey)
+          RunDefaults.set(savedFilter, forKey: "modelsFilter")
           library.modelScreen.selection = []
           log("DONE library batch check")
           if args.contains("--quit") { exit(0) }
@@ -60,7 +61,7 @@
           return finish()
         }
         library.addFolderPath = a.path
-        defaults.set(ModelsView.Filter.downloaded.rawValue, forKey: "modelsFilter")
+        RunDefaults.set(ModelsView.Filter.downloaded.rawValue, forKey: "modelsFilter")
 
         let one = "batch_check_1_f16.ckpt", two = "batch_check_2_f16.ckpt", three = "batch_check_3_f16.ckpt"
         let copy = "batch_check_1_q8p.ckpt", vae = "batch_check_1_vae_f16.ckpt", encoder = "batch_check_te_f16.ckpt"

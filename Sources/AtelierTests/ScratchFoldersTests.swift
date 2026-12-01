@@ -13,7 +13,7 @@ import Testing
     #expect(ScratchFolders.isTemporary(folder.appendingPathComponent("C/deeper").path))
     #expect(ScratchFolders.isTemporary("/tmp/atelier-check-A"))
     #expect(ScratchFolders.isTemporary("/private/tmp/atelier-check-A"))
-    #expect(ScratchFolders.isTemporary(NSTemporaryDirectory() + "x"))
+    #expect(ScratchFolders.isTemporary(ScratchFolders.temporaryDirectory.appendingPathComponent("x").path))
   }
 
   @Test func otherFoldersAreNot() {

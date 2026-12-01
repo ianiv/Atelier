@@ -78,15 +78,15 @@ import Testing
     #expect(ModelFileChecks(file: saved, rulesVersion: 2).known(path) == nil)
   }
 
-  /// A file that couldn't be opened (an unmounted drive), was held by another app or can't be
-  /// written is tried again next time.
+  /// A file that couldn't be opened (an unmounted drive) or read, was held by another app or can't
+  /// be written is tried again next time.
   @Test func keepsOnlyResultsWorthKeeping() throws {
     let folder = try Self.folder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let path = folder.appendingPathComponent("m_i8xh.ckpt").path
     try Data("model".utf8).write(to: URL(fileURLWithPath: path))
     let checks = ModelFileChecks(file: nil)
-    for outcome: EightBitSHRepair.Outcome in [.unavailable, .busy, .readOnly] {
+    for outcome: EightBitSHRepair.Outcome in [.unavailable, .busy, .readOnly, .needsRepair(1), .failed("disk I/O error")] {
       #expect(!checks.record(outcome, for: path))
       #expect(checks.known(path) == nil)
     }

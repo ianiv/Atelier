@@ -9,9 +9,9 @@ import Synchronization
 /// Results are keyed by path and stamped with the file's (and its `-tensordata`'s) size and
 /// modification date and with `EightBitSHRepair.rulesVersion`, so a file that changes, or a
 /// change to what the repair looks for, is read again. Kept: sound files (clean, mended, not a
-/// tensor store) and damage the repair can't mend, which a generation then reports without reading
-/// the file again. Not kept: files that couldn't be opened, were held by another app, or need write
-/// access the app doesn't have, so they're tried again.
+/// tensor store) and damage the repair recognizes and can't mend, which a generation then reports
+/// without reading the file again. Not kept: files that couldn't be opened or read, were held by
+/// another app, or need write access the app doesn't have, so they're tried again.
 final nonisolated class ModelFileChecks: Sendable {
   struct Stamp: Codable, Equatable {
     var size: Int64
@@ -86,7 +86,9 @@ final nonisolated class ModelFileChecks: Sendable {
     switch outcome {
     case .clean, .repaired, .notApplicable: damage = nil
     case .unrepairable(let reason): damage = reason
-    case .unavailable, .busy, .readOnly, .needsRepair: return false
+    // Only what the file's shape says is kept: a read that failed (I/O, a write part way through)
+    // says nothing about it.
+    case .unavailable, .busy, .readOnly, .needsRepair, .failed: return false
     }
     guard let stamp = Self.stamp(path) else { return false }
     entries.withLock { $0[path] = Entry(stamp: stamp, rulesVersion: rulesVersion, damage: damage) }

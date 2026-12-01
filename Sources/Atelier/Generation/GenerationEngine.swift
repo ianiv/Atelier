@@ -117,6 +117,14 @@ actor GenerationEngine {
   /// Whether `scanModelFiles` is running, and the folders to scan again once it's done.
   private var isScanningModelFiles = false
   private var pendingModelFileScan: [String]?
+  /// Model files a run in this process has loaded (or checked before loading). Neither the scan
+  /// nor a later run reads them again: the engine (its pipeline, the weights cache, JIT on-demand
+  /// reads) may hold them open, and closing another SQLite connection to one would drop the locks
+  /// the engine's own SQLite holds; a change to one since is the engine's own (fixed) rewrite.
+  private var loadedModelFiles: Set<String> = []
+  /// Whether the app is writing model files now (an import, a copy, a download, a move), set by
+  /// the library: the scan waits for the next change instead of reading a file part way through.
+  nonisolated let writingModelFiles = Mutex<(@MainActor @Sendable () -> Bool)?>(nil)
 
   private var isRunning = false
   private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -1132,12 +1140,19 @@ actor GenerationEngine {
     while true {
       let files = await Self.uncheckedModelFiles(in: directories, fileChecks)
       var unsaved = 0
-      for path in files {
+      for path in files where !loadedModelFiles.contains(path) {
+        // The importer, copier or downloader that's writing will refresh the lists when it's done,
+        // which schedules the scan again.
+        if let writing = writingModelFiles.withLock({ $0 }), await writing() {
+          if unsaved > 0 { fileChecks.save() }
+          pendingModelFileScan = nil
+          return
+        }
         // One file at a time, each in the engine's turn so it's never read beside a run that's
         // loading it (a generation waits at most for one file), with a pause between files so a
         // folder on a slow drive isn't read back to back with a run's loading.
         await waitForTurn()
-        if fileChecks.known(path) == nil {
+        if fileChecks.known(path) == nil, !loadedModelFiles.contains(path) {
           let outcome = await Self.repair(path)
           if fileChecks.record(outcome, for: path) { unsaved += 1 }
           // Saved as it goes (a mended or damaged file at once), so a quit loses little.
@@ -1189,7 +1204,7 @@ actor GenerationEngine {
   /// Before a run loads `paths`, in its turn: reports a file already found damaged, and checks
   /// (and mends) any the background scan hasn't reached yet. Files with a result cost two stats.
   private func checkModelFiles(_ paths: [String]) async throws {
-    for path in paths {
+    for path in paths where !loadedModelFiles.contains(path) {
       let name = (path as NSString).lastPathComponent
       switch fileChecks.known(path) {
       case .sound:
@@ -1215,8 +1230,12 @@ actor GenerationEngine {
           "\(name) needs repairing after an older Atelier rewrote it, but Atelier can't write to it. Make its drive or file writable and try again.")
       case .unrepairable:
         throw MediaGenerationKitError.generationFailed(Self.damagedMessage(name))
+      case .failed(let message):
+        throw MediaGenerationKitError.generationFailed("\(name) couldn't be checked before loading (\(message)). Try again.")
       }
     }
+    // Loaded from here on: not read again in this run (see `loadedModelFiles`).
+    loadedModelFiles.formUnion(paths)
   }
 
   private nonisolated static func damagedMessage(_ name: String) -> String {

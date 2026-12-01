@@ -225,6 +225,8 @@ final class ModelLibrary {
   init(create: CreateModel) {
     self.create = create
     create.library = self
+    // The engine's background check of model files waits while the app writes them.
+    create.engine.writingModelFiles.withLock { $0 = { [weak self] in self?.isWritingModelFiles ?? false } }
     create.onModelsReloaded = { [weak self] in
       guard let self else { return }
       Task { await self.reloadLoRAs() }
@@ -233,6 +235,13 @@ final class ModelLibrary {
       // asked for, reread it whenever the folders are.
       if catalogRequested { Task { await self.refresh() } }
     }
+  }
+
+  /// Whether model files are being written now: an import, an 8-bit copy, a download, a link
+  /// download, a move or the H3 Image install (`GenerationEngine.writingModelFiles`).
+  var isWritingModelFiles: Bool {
+    importTask != nil || modelImportTask != nil || !quantizing.isEmpty || !downloads.isEmpty
+      || !linkDownloadTasks.isEmpty || moving != nil || h3ImageInstall.isRunning
   }
 
   /// `refresh()` has been called: the catalog is wanted, so folder reloads keep it current.

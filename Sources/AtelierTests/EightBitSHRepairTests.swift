@@ -368,6 +368,31 @@ struct EightBitSHRepairTests {
     #expect(Self.contents(path) == contents)
   }
 
+  /// A real inline ezm7 payload of a few values can be exactly 16 bytes (seven equal values make
+  /// one): it's not a pointer the rewrite left, so a file with one is sound, and one beside real
+  /// damage doesn't stop the repair.
+  @Test func smallInlineEzm7IsNotDamage() throws {
+    let folder = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for damaged in [false, true] {
+      let path = Self.makeStore(in: folder, name: "small\(damaged)_i8xh.ckpt")
+      DynamicGraph().openStore(path) { $0.write("t-small-0-1", tensor: Tensor<Float16>([Float16](repeating: 0, count: 7), .CPU, .C(7)), codec: .ezm7) }
+      #expect(try Self.columns(path)["t-small-0-1"].map { [($0[0] >> 32) & 0xFFFF_FFFF, $0[2]] } == [0x511, 16])
+      if damaged {
+        try Self.firstRewrite(path)
+        #expect(try Self.identifier(path, "t-small-0-1") == 0x511)
+        #expect(EightBitSHRepair.repairIfNeeded(at: path) == .repaired(3))
+      } else {
+        let contents = Self.contents(path)
+        #expect(EightBitSHRepair.repairIfNeeded(at: path) == .clean)
+        #expect(Self.contents(path) == contents)
+      }
+      var small: Tensor<Float16>?
+      DynamicGraph().openStore(path, flags: .readOnly, externalStore: path + "-tensordata") { small = $0.read("t-small-0-1", codec: [.ezm7, .externalData]).map { Tensor<Float16>($0) } }
+      #expect(small?.shape == [7])
+    }
+  }
+
   @Test func fixFollowsTheEncoders() {
     let noHeader: (UInt64) -> Int32? = { _ in nil }
     let shape = [8, 512]
