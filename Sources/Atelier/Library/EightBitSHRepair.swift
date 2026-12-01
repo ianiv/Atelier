@@ -245,9 +245,11 @@ nonisolated enum EightBitSHRepair {
   /// system's SQLite and the engine its own, and closing this connection drops the process's POSIX
   /// locks on the file, including any the engine's SQLite holds while it reads. Between runs the
   /// engine has no read open on a model file, so nothing is lost then.
-  /// `rollsBackHotJournal`: a journal left by a write that never finished (a crash, a power cut)
-  /// keeps a read-only connection out (`SQLITE_READONLY_ROLLBACK`); when the caller knows the app
-  /// isn't writing the file, one read-write open lets SQLite roll it back, as any open would.
+  /// `rollsBackHotJournal`: whether a journal left beside the file may be rolled back, which any
+  /// read-write open does: only when the caller knows the app isn't writing the file. Apple's
+  /// SQLite reads such a file read-only as if rolled back; a build that refuses instead
+  /// (`SQLITE_READONLY_ROLLBACK`) gets one read-write open, then the file is looked at again. A file
+  /// that needs mending is opened read-write only then, too.
   static func repairIfNeeded(at path: String, allowsWrites: Bool = true, rollsBackHotJournal: Bool = true) -> Outcome {
     guard FileManager.default.fileExists(atPath: path) else { return .unavailable }
     let rawQX = mayHoldRawQX(path)
@@ -324,6 +326,9 @@ nonisolated enum EightBitSHRepair {
     }
     // A scripted run outside a temporary folder: checked like a repair would be, nothing written.
     guard allowsWrites else { return .needsRepair(found.count) }
+    // A read-write open rolls back a journal beside the file; while the app may be writing it,
+    // that could be its own write's (see above), so not now.
+    guard rollsBackHotJournal || !FileManager.default.fileExists(atPath: path + "-journal") else { return .busy }
 
     // Mending: read-write but never create, and no journal mode change (s4nnc's stores use the
     // default rollback journal).
