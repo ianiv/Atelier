@@ -214,9 +214,12 @@ struct ProjectCompactionTests {
     #expect(sqlite3_exec(other, "SELECT count(*) FROM sqlite_master", nil, nil, nil) == SQLITE_OK)
     #expect(released == nil)
     // `deinit` shuts down and checkpoints on a background queue: the -wal empties when it's done.
+    // That's a utility-QoS block, which waits behind higher-priority work: alongside the rest of
+    // the tests it started ~18 s after the release (then took milliseconds), so the deadline only
+    // bounds a hang.
     let wal = url.path + "-wal"
     func walBytes() -> Int64? { (try? FileManager.default.attributesOfItem(atPath: wal)[.size] as? NSNumber)?.int64Value }
-    let deadline = Date().addingTimeInterval(10)
+    let deadline = Date().addingTimeInterval(120)
     while Date() < deadline, ProjectCompaction.isOpen(url) || walBytes() != 0 {
       try await Task.sleep(for: .milliseconds(50))
     }
