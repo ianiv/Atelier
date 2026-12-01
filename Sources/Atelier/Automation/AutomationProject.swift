@@ -10,7 +10,8 @@ extension Automation {
   ///   Atelier --project-check [--keep DIR] [--quit]
   ///
   /// With `--keep DIR` the scratch project is left at DIR/Check.sqlite3 for other readers
-  /// (DTDB Browser, sqlite3).
+  /// (DTDB Browser, sqlite3). DIR must be inside a temporary folder (it replaces the files there),
+  /// or the run is refused before anything changes.
   static func projectCheck(_ model: CreateModel) {
     let args = CommandLine.arguments
     let keep = args.firstIndex(of: "--keep").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
@@ -26,8 +27,10 @@ extension Automation {
       }
       guard let base = model.settings, let modelFile = model.selectedModel else { return }
 
+      // It deletes Check.sqlite3 and Branches.sqlite3 there first: a temporary folder only.
+      if let keep { requireScratch([keep], for: "--project-check --keep") }
       let directory = keep.map { URL(fileURLWithPath: $0, isDirectory: true) }
-        ?? FileManager.default.temporaryDirectory.appendingPathComponent(
+        ?? ScratchFolders.temporaryDirectory.appendingPathComponent(
           "atelier-project-check-\(UUID().uuidString)", isDirectory: true)
       try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
       let url = directory.appendingPathComponent("Check.sqlite3")

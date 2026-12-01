@@ -232,7 +232,7 @@ struct MOSSImportTests {
     let bf16 = Tensor<BFloat16>(from: Tensor<Float>(values, .CPU, .NC(rows, columns)))
     let graph = DynamicGraph()
     graph.openStore(source) { $0.write(key, tensor: bf16) }
-    MOSSImporter.quantize(source, to: output, format: .palettized, progress: { _ in })
+    try MOSSImporter.quantize(source, to: output, format: .palettized, progress: { _ in })
 
     var copied: Tensor<Float>?
     graph.openStore(output, flags: .readOnly) { store in
@@ -247,6 +247,86 @@ struct MOSSImportTests {
     }
     // q8p keeps 256 levels per block; over [-1, 1] that's well under 0.02.
     #expect(worst < 0.02)
+  }
+
+  /// A store of a few MiniMax H3-like tensors to copy, and where the copy goes.
+  private static func quantizeFixture() throws -> (folder: URL, source: String, output: String, keys: [String]) {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("MOSSImportTests-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let source = folder.appendingPathComponent("model_f16.ckpt").path
+    let output = folder.appendingPathComponent("model_i8xh.ckpt").path
+    let keys = ["__dit__[t-x_q-0-0]", "__dit__[t-x_k-0-0]", "__dit__[t-x_norm1-0-0]", "__dit__[t-proj_out-0-0]"]
+    let graph = DynamicGraph()
+    graph.openStore(source) { store in
+      for (index, key) in keys.enumerated() {
+        let isVector = key.contains("norm")
+        let values = (0..<(isVector ? 256 : 8 * 256)).map { Float16(Float(($0 * 7 + index) % 31) / 31 - 0.5) }
+        store.write(key, tensor: Tensor<Float16>(values, .CPU, isVector ? .C(256) : .NC(8, 256)))
+      }
+    }
+    return (folder, source, output, keys)
+  }
+
+  private static func keys(of path: String) -> Set<String> {
+    var keys = Set<String>()
+    DynamicGraph().openStore(path, flags: .readOnly) { keys = Set($0.keys) }
+    return keys
+  }
+
+  /// A copy appears at its name only when whole: it's written under the partial name, which is no
+  /// checkpoint name, and renamed at the end.
+  @Test func eightBitCopyIsRenamedWhenWhole() throws {
+    let fixture = try Self.quantizeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.folder) }
+    var sawPartial = false
+    try MOSSImporter.quantize(fixture.source, to: fixture.output, format: .rowwise8BitHadamard, miniMaxH3: true) { _ in
+      sawPartial = sawPartial
+        || (FileManager.default.fileExists(atPath: MOSSImporter.partialPath(for: fixture.output))
+          && !FileManager.default.fileExists(atPath: fixture.output))
+    }
+    #expect(sawPartial)
+    #expect(!FileManager.default.fileExists(atPath: MOSSImporter.partialPath(for: fixture.output)))
+    #expect(Self.keys(of: fixture.output) == Set(fixture.keys))
+    #expect(!ModelLibrary.checkpointExtensions.contains(
+      (MOSSImporter.partialPath(for: fixture.output) as NSString).pathExtension.lowercased()))
+  }
+
+  /// An interrupted copy resumes from its partial file, and one interrupted before partial files
+  /// (left unregistered at its own name) is taken up the same way.
+  @Test func eightBitCopyResumes() throws {
+    for oldStyle in [false, true] {
+      let fixture = try Self.quantizeFixture()
+      defer { try? FileManager.default.removeItem(at: fixture.folder) }
+      let started = oldStyle ? fixture.output : MOSSImporter.partialPath(for: fixture.output)
+      let marker = Tensor<Float16>([1, 2, 3], .CPU, .C(3))
+      // A tensor the copy would write differently: kept, so it really resumed.
+      DynamicGraph().openStore(started) { $0.write(fixture.keys[2], tensor: marker) }
+      try MOSSImporter.quantize(fixture.source, to: fixture.output, format: .rowwise, miniMaxH3: true) { _ in }
+      #expect(!FileManager.default.fileExists(atPath: MOSSImporter.partialPath(for: fixture.output)))
+      #expect(Self.keys(of: fixture.output) == Set(fixture.keys))
+      var kept: Tensor<Float16>?
+      DynamicGraph().openStore(fixture.output, flags: .readOnly) { kept = $0.read(fixture.keys[2]).map { Tensor<Float16>($0) } }
+      #expect(kept?.shape == [3], "old style \(oldStyle)")
+    }
+  }
+
+  /// A source that isn't there (an unmounted drive) or isn't a store opens as an empty store; that
+  /// fails the copy instead of making and registering an empty one, and keeps a partial copy to
+  /// resume.
+  @Test func eightBitCopyFailsWithoutASource() throws {
+    let fixture = try Self.quantizeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.folder) }
+    let partial = MOSSImporter.partialPath(for: fixture.output)
+    DynamicGraph().openStore(partial) { $0.write(fixture.keys[0], tensor: Tensor<Float16>([1, 2], .CPU, .C(2))) }
+    let notAStore = fixture.folder.appendingPathComponent("text_f16.ckpt").path
+    try Data("not a database".utf8).write(to: URL(fileURLWithPath: notAStore))
+    for source in [fixture.folder.appendingPathComponent("missing_f16.ckpt").path, notAStore] {
+      #expect(throws: MOSSImporter.QuantizeError.sourceMissing((source as NSString).lastPathComponent)) {
+        try MOSSImporter.quantize(source, to: fixture.output, format: .rowwise8BitHadamard, miniMaxH3: true) { _ in }
+      }
+      #expect(!FileManager.default.fileExists(atPath: fixture.output))
+      #expect(Self.keys(of: partial) == [fixture.keys[0]])
+    }
   }
 
   @Test func otherQuantizationIsRefusedByName() throws {

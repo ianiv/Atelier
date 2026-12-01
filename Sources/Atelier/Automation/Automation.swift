@@ -162,6 +162,24 @@ enum Automation {
   ) {
     self.library = library
     let args = CommandLine.arguments
+    // Forcing JIT Weights Loading makes the engine rewrite model files in place: only in
+    // temporary models folders (copies), never the person's.
+    if isRequested, forcesModelRewrite {
+      requireScratch([model.modelsDirectory] + model.additionalModelsDirectories, for: "-performance.external_store_v2")
+    }
+    // `--generate --download` adds files to the models folder: only to a temporary one.
+    if isRequested, args.contains("--generate"), args.contains("--download") {
+      requireScratch([model.modelsDirectory] + model.additionalModelsDirectories, for: "--generate --download")
+    }
+    // Checks that delete History steps (their own) work in a project named on the command line,
+    // never the person's current or default one.
+    let deletesSteps = ["--generate", "--create-delete-check", "--input-entries-check", "--edit-tools-check", "--paint-check", "--timeline-check", "--reference-video-check"]
+      .filter(args.contains)
+    if !deletesSteps.isEmpty, !args.contains("--project") {
+      print("FAIL \(deletesSteps.joined(separator: " ")): pass --project NAME (a scratch project); nothing was changed")
+      fflush(stdout)
+      exit(2)
+    }
     if let index = args.firstIndex(of: "--show"), index + 1 < args.count,
       let section = ContentView.Section.allCases.first(where: {
         $0.rawValue.caseInsensitiveCompare(args[index + 1]) == .orderedSame
@@ -869,6 +887,10 @@ enum Automation {
   ///           [--delete-model MODEL]
   ///           [--snapshot-dir DIR] [--quit]
   ///
+  /// The flags that change model files (--import-lora, --delete-lora, --download, --import-model,
+  /// --install-h3-image, --download-h3-image, --make-8bit, --delete-model) need every models folder
+  /// inside a temporary folder (copies), or the run is refused before anything changes.
+  ///
   /// Loads the catalog, imports a LoRA and checks it's registered and offered only for models of
   /// its family, generates with it in the same session, deletes a LoRA, starts (and optionally
   /// cancels) a model download, and imports a model checkpoint and generates with it.
@@ -887,6 +909,13 @@ enum Automation {
       return args[index + 1]
     }
     let snapshotDir = value("--snapshot-dir").map { URL(fileURLWithPath: $0) }
+    // The flags that add, convert, download or delete model files only run in temporary models
+    // folders (copies); listing the catalog and generating read the person's folders as they are.
+    let mutating = ["--import-lora", "--delete-lora", "--download", "--import-model", "--install-h3-image", "--download-h3-image", "--make-8bit", "--delete-model"]
+      .filter(args.contains)
+    if !mutating.isEmpty {
+      requireScratch([model.modelsDirectory] + model.additionalModelsDirectories, for: "--library-check " + mutating.joined(separator: " "))
+    }
     Task { @MainActor in
       let started = Date()
       func log(_ message: String) {
@@ -1940,7 +1969,9 @@ extension Automation {
   ///   Atelier --model-folders-check -modelsDirectory A \
   ///     -additionalModelsDirectories '(B, C)' [--quit]
   ///
-  /// A and C are scratch folders (C must not exist yet); B is a real models folder, read only.
+  /// A and C are scratch folders inside a temporary folder (C must not exist yet); B is a real
+  /// models folder, read only. Refuses, changing nothing, without those flags or when A or C isn't
+  /// in a temporary folder (`Automation.requireScratch`).
   /// Writes LoRA entries into A and C, then checks that B's models can be picked, that LoRAs from
   /// every folder are offered with the first folder winning a duplicate, and that C is picked up
   /// once it appears and dropped once it goes away.
@@ -1953,14 +1984,24 @@ extension Automation {
         while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(200)) }
         return condition()
       }
-      let a = model.modelsDirectory
-      guard model.additionalModelsDirectories.count == 2 else {
-        log("FAIL pass -additionalModelsDirectories '(B, C)'")
+      // A and C are written and C deleted, so they come only from the command line and must be
+      // temporary; the saved folders are never used (2026-12-01 a run without flags deleted the
+      // person's second folder).
+      guard namesModelsFolders, model.additionalModelsDirectories.count == 2 else {
+        log("FAIL --model-folders-check: pass -modelsDirectory A -additionalModelsDirectories '(B, C)' with A and C inside a temporary folder; nothing was changed")
+        if CommandLine.arguments.contains("--quit") { exit(2) }
         return
       }
+      let a = model.modelsDirectory
       let b = model.additionalModelsDirectories[0]
       let c = model.additionalModelsDirectories[1]
+      requireScratch([a, c, c + "-staging"], for: "--model-folders-check")
       let fm = FileManager.default
+      guard !fm.fileExists(atPath: c), !fm.fileExists(atPath: c + "-staging") else {
+        log("FAIL --model-folders-check: C (\(c)) must not exist yet; nothing was changed")
+        if CommandLine.arguments.contains("--quit") { exit(2) }
+        return
+      }
       func writeLoRAs(_ entries: [(name: String, file: String)], in folder: String) {
         try? fm.createDirectory(atPath: folder, withIntermediateDirectories: true)
         let json = entries.map {
@@ -1973,6 +2014,7 @@ extension Automation {
         }
       }
       check(!fm.fileExists(atPath: c), "C doesn't exist yet")
+      // Everything below writes only in A and in C, which this check makes and removes itself.
       writeLoRAs(
         [("Shared from A", "folders_shared_lora_f16.ckpt"), ("Only A", "folders_a_lora_f16.ckpt")],
         in: a)

@@ -30,7 +30,7 @@ extension ModelLibrary {
 
   func setAddFolder(_ folder: URL) {
     addFolderPath = folder.path
-    UserDefaults.standard.set(folder.path, forKey: Self.addFolderKey)
+    RunDefaults.set(folder.path, forKey: Self.addFolderKey)
     Task { await refresh() }
   }
 

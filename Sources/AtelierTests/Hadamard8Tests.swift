@@ -1,4 +1,5 @@
 @testable import Atelier
+@preconcurrency import Diffusion
 import Foundation
 @preconcurrency import NNC
 import Testing
@@ -123,6 +124,82 @@ import Testing
     let rotated = Self.relativeError(
       try Self.run(codec: [.i8x(.hadamard256), .ezm7], jit: false, m: m), reference)
     #expect(rotated < 0.05, "8-bit SH decoded on the CPU: \(rotated)")
+  }
+
+  /// The engine's JIT external-store rewrite (`TensorData.makeExternalData`, JIT Weights Loading
+  /// Always, or Automatic on Macs with less memory) reads each matrix with `.jit` and writes it back
+  /// with `.externalData`. The rotated payload has to come through whole with its Hadamard bit
+  /// (s4nnc's `i8xEncodeHadamard256` passing an already-quantized tensor through; without it the
+  /// matrix was stored raw and loading crashed), and every way of reading it from `-tensordata` has
+  /// to mark the tensor rotated (the eager-file, eager-mmap and on-demand decoders), or the GEMM
+  /// would multiply by W R without rotating the activations.
+  @Test func externalStoreRewrite() throws {
+    let m = 16
+    let reference = Self.reference(Self.inputs(m), Self.weights(), m: m)
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "Hadamard8Tests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let path = folder.appendingPathComponent("dense_i8xh.ckpt").path
+    let externalStore = TensorData.externalStore(filePath: path)
+    let graph = DynamicGraph()
+    let x = Tensor<Float16>(Self.inputs(m).map(Float16.init), .CPU, .NC(m, Self.k))
+    let input = graph.variable(x.toGPU(0))
+    let writer = Dense(count: Self.n, noBias: true)
+    writer.compile(inputs: input)
+    writer.weight.copy(from: Tensor<Float16>(Self.weights().map(Float16.init), .CPU, .NC(Self.n, Self.k)))
+    graph.openStore(path) { $0.write("dense", model: writer, codec: [.i8x(.hadamard256), .ezm7]) }
+    // A matrix whose rows don't divide into 256, as H3 Image's proj_in: written by the ezm7
+    // fallback, which has to come out of the rewrite marked external too (s4nnc's
+    // `ezm7EncodeWithExternalStore`), or its offset and length are decoded as ezm7 data.
+    let oddWidth = 96
+    let oddInput = graph.variable(Tensor<Float16>(Self.inputs(m).prefix(m * oddWidth).map(Float16.init), .CPU, .NC(m, oddWidth)).toGPU(0))
+    let oddWeights = Array(Self.weights().prefix(Self.n * oddWidth))
+    let oddWriter = Dense(count: Self.n, noBias: true)
+    oddWriter.compile(inputs: oddInput)
+    oddWriter.weight.copy(from: Tensor<Float16>(oddWeights.map(Float16.init), .CPU, .NC(Self.n, oddWidth)))
+    graph.openStore(path) { $0.write("odd", model: oddWriter, codec: [.i8x(.hadamard256), .ezm7]) }
+    var oddReference = [Float](repeating: 0, count: m * Self.n)
+    let oddX = Array(Self.inputs(m).prefix(m * oddWidth))
+    for i in 0..<m {
+      for j in 0..<Self.n {
+        oddReference[i * Self.n + j] = (0..<oddWidth).reduce(0) { $0 + oddX[i * oddWidth + $1] * oddWeights[j * oddWidth + $1] }
+      }
+    }
+    TensorData.makeExternalData(for: path, graph: graph)
+    #expect(TensorData.externalStoreExists(filePath: path))
+    graph.openStore(path, flags: .readOnly, externalStore: externalStore) { store in
+      let codecs = store.keys.compactMap { store.codec(for: $0) }
+      #expect(codecs.contains([.i8x(.hadamard256), .externalData]))
+      #expect(codecs.contains([.ezm7, .externalData]))
+      #expect(!codecs.contains(.externalData), "a matrix was moved out raw")
+      #expect(!codecs.contains(.ezm7), "an ezm7 matrix in -tensordata isn't marked external")
+    }
+    let reads: [(String, DynamicGraph.Store.Codec)] = [
+      ("fread", [.jit, .i8x, .ezm7, .externalData]),
+      ("mmap", [.jit, .i8x, .ezm7, .externalData(.mmap)]),
+      ("whole file", [.jit, .i8x, .ezm7, .externalData(.wholeFile)]),
+      ("on demand", [.jit, .i8x, .ezm7, .externalOnDemand]),
+      ("CPU decode", [.i8x, .ezm7, .externalData]),
+    ]
+    for (label, codec) in reads {
+      let reader = Dense(count: Self.n, noBias: true)
+      reader.compile(inputs: input)
+      graph.openStore(path, flags: .readOnly, externalStore: externalStore) {
+        $0.read("dense", model: reader, codec: codec)
+      }
+      let y = reader(inputs: input)[0].as(of: Float16.self).toCPU()
+      let error = Self.relativeError((0..<(m * Self.n)).map { Float(y[$0 / Self.n, $0 % Self.n]) }, reference)
+      #expect(error < 0.05, "8-bit SH after the external-store rewrite, read \(label): \(error)")
+      let oddReader = Dense(count: Self.n, noBias: true)
+      oddReader.compile(inputs: oddInput)
+      graph.openStore(path, flags: .readOnly, externalStore: externalStore) {
+        $0.read("odd", model: oddReader, codec: codec)
+      }
+      let oddY = oddReader(inputs: oddInput)[0].as(of: Float16.self).toCPU()
+      let oddError = Self.relativeError((0..<(m * Self.n)).map { Float(oddY[$0 / Self.n, $0 % Self.n]) }, oddReference)
+      #expect(oddError < 0.02, "ezm7 matrix after the external-store rewrite, read \(label): \(oddError)")
+    }
   }
 
   /// Rows that aren't a multiple of 256 can't be rotated; the codec falls through to ezm7.

@@ -81,7 +81,7 @@ extension Automation {
         model.mergeIntoImage = mergeBefore
         model.canvasMode = modeBefore
         // Exactly as they were: a key that wasn't set stays unset (the app's default).
-        for (key, value) in storedBefore { UserDefaults.standard.set(value, forKey: key) }
+        for (key, value) in storedBefore { RunDefaults.set(value, forKey: key) }
         model.moodboard.replace(with: moodboardBefore.map { ($0.image, $0.weight) })
         // Its own Generate presses would otherwise stay in ⌘↑'s list.
         model.restoreRecentPrompts(recentPromptsBefore)

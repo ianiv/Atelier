@@ -445,9 +445,13 @@ final class GrainProfileStore {
     }
   }
 
-  /// Moves the profile's file to the Trash, or deletes it where there's no Trash (iPad).
+  /// Moves the profile's file to the Trash, or deletes it where there's no Trash (iPad). A test's
+  /// or scripted run's library (not the default folder) deletes outright, so their files don't
+  /// fill the person's Trash.
   func delete(_ profile: GrainProfile) throws {
-    if let url = files[profile.name], FileManager.default.fileExists(atPath: url.path), (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) == nil {
+    if let url = files[profile.name], FileManager.default.fileExists(atPath: url.path),
+       directory != Self.defaultDirectory || (try? FileManager.default.trashItem(at: url, resultingItemURL: nil)) == nil
+    {
       try FileManager.default.removeItem(at: url)
     }
     files[profile.name] = nil

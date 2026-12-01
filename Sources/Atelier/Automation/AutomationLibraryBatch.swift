@@ -5,11 +5,12 @@
 
   extension Automation {
     /// `--library-batch-check`: Move To and Move to Trash on several models and LoRAs at once
-    /// (the Models and LoRAs screens' multi-selections), on small stand-in files. Launch with two
-    /// scratch folders as argument defaults, so the saved settings and the real models stay as
-    /// they are:
+    /// (the Models and LoRAs screens' multi-selections), on small stand-in files. Without folder
+    /// flags it makes two empty temporary folders A and B and works there; folders given as
+    /// argument defaults must be inside a temporary folder, or it refuses and changes nothing
+    /// (`Automation.scratchModelFolders`):
     ///
-    ///   Atelier --library-batch-check -modelsDirectory A -additionalModelsDirectories '(B)' \
+    ///   Atelier --library-batch-check [-modelsDirectory A -additionalModelsDirectories '(B)'] \
     ///     [--show models --snapshot-dir DIR] [--quit]
     ///
     /// Both must be empty or missing. Writes three imported models in A sharing a text encoder,
@@ -33,18 +34,21 @@
         @MainActor func finish() {
           if let locked { try? fm.setAttributes([.immutable: false], ofItemAtPath: locked.path) }
           for url in trashed { try? fm.removeItem(at: url) }
-          if let savedAddFolder { defaults.set(savedAddFolder, forKey: ModelLibrary.addFolderKey) } else { defaults.removeObject(forKey: ModelLibrary.addFolderKey) }
-          if let savedFilter { defaults.set(savedFilter, forKey: "modelsFilter") } else { defaults.removeObject(forKey: "modelsFilter") }
+          // In the launch arguments' domain only (`RunDefaults`): the saved settings aren't touched.
+          RunDefaults.set(savedAddFolder, forKey: ModelLibrary.addFolderKey)
+          RunDefaults.set(savedFilter, forKey: "modelsFilter")
           library.modelScreen.selection = []
           log("DONE library batch check")
           if args.contains("--quit") { exit(0) }
         }
-        let a = URL(fileURLWithPath: model.modelsDirectory, isDirectory: true)
-        guard let bPath = model.additionalModelsDirectories.first, model.additionalModelsDirectories.count == 1 else {
-          log("FAIL pass -additionalModelsDirectories '(B)'")
+        // Temporary folders only: its own, or the ones named on the command line (refused unless
+        // temporary), never the saved ones.
+        let folders = await scratchModelFolders(model, count: 2, for: "--library-batch-check")
+        guard folders.count == 2 else {
+          log("FAIL pass -additionalModelsDirectories '(B)' with -modelsDirectory A, or no folder flags")
           return finish()
         }
-        let b = URL(fileURLWithPath: bPath, isDirectory: true)
+        let a = folders[0], b = folders[1]
         for folder in [a, b] {
           try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
           guard ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).isEmpty else {
@@ -57,7 +61,7 @@
           return finish()
         }
         library.addFolderPath = a.path
-        defaults.set(ModelsView.Filter.downloaded.rawValue, forKey: "modelsFilter")
+        RunDefaults.set(ModelsView.Filter.downloaded.rawValue, forKey: "modelsFilter")
 
         let one = "batch_check_1_f16.ckpt", two = "batch_check_2_f16.ckpt", three = "batch_check_3_f16.ckpt"
         let copy = "batch_check_1_q8p.ckpt", vae = "batch_check_1_vae_f16.ckpt", encoder = "batch_check_te_f16.ckpt"
