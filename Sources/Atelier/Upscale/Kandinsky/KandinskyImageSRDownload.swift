@@ -1,0 +1,101 @@
+import Foundation
+import Observation
+
+/// Downloads Kandinsky ImageSR 2.0's published files from Hugging Face, at the pinned commit
+/// (`KandinskyImageSRFiles.revision`), into the models folder's "Kandinsky-ImageSR-2.0", one at a
+/// time, skipping ones already there at full size. One download at a time for the app. Uses
+/// FlashVSR+'s downloader (`FlashVSRDownload.download`), as `ReCaVSRDownload` does.
+@MainActor
+@Observable
+final class KandinskyImageSRDownload {
+  static let shared = KandinskyImageSRDownload()
+
+  private(set) var downloading = false
+  /// Whether every published file is there, and whether the 8-bit copy is (with or without the
+  /// published transformer), as last looked (`refresh`).
+  private(set) var isDownloaded = KandinskyImageSRFiles.downloaded
+  private(set) var hasEightBitCopy = KandinskyImageSRFiles.hasEightBitCopy(in: KandinskyImageSRFiles.folder)
+  private(set) var fraction: Double = 0
+  /// Why the last download didn't finish, until another starts.
+  private(set) var failure: String?
+  private var task: Task<Void, Never>?
+
+  /// Looks at the models folder again (it may have changed, or files been placed by hand).
+  func refresh() {
+    isDownloaded = KandinskyImageSRFiles.downloaded
+    hasEightBitCopy = KandinskyImageSRFiles.hasEightBitCopy(in: KandinskyImageSRFiles.folder)
+  }
+
+  /// Bytes left to download for `weights` (`KandinskyImageSRFiles.downloads`).
+  static func remainingBytes(for weights: UpscaleWeights = .full) -> Int64 {
+    let root = KandinskyImageSRFiles.folder
+    return KandinskyImageSRFiles.downloads(for: weights, in: root).reduce(0) { sum, file in
+      sum + (KandinskyImageSRFiles.present(file, in: root) ? 0 : file.bytes)
+    }
+  }
+
+  /// Downloads what `weights` needs: only the configs and the VAE when it's 8-bit and the 8-bit
+  /// copy is already there, else every published file, the companions first.
+  func start(for weights: UpscaleWeights = .full) {
+    guard task == nil else { return }
+    downloading = true
+    fraction = 0
+    failure = nil
+    let root = KandinskyImageSRFiles.folder
+    let files = KandinskyImageSRFiles.downloads(for: weights, in: root)
+    task = Task {
+      do {
+        try await Self.download(files, into: root) { self.fraction = $0 }
+      } catch {
+        if !(error is CancellationError), (error as? URLError)?.code != .cancelled {
+          failure = "Couldn't download Kandinsky ImageSR: \(error.localizedDescription)"
+        }
+      }
+      downloading = false
+      task = nil
+      refresh()
+    }
+  }
+
+  func cancel() {
+    task?.cancel()
+  }
+
+  enum Failure: LocalizedError {
+    case wrongSize(String, Int64?, Int64)
+
+    var errorDescription: String? {
+      switch self {
+      case .wrongSize(let path, let got, let expected):
+        "\(path) arrived as \(got.map { "\($0)" } ?? "nothing"), not \(expected) bytes."
+      }
+    }
+  }
+
+  /// Downloads `files` from the pinned commit into `root`, skipping those already there at full
+  /// size, reporting the fraction of their bytes done. Each must arrive at its listed size: the
+  /// commit is pinned, so another size means a broken download, and it's left to be fetched again.
+  /// `start` uses it, and the scripted check (into a temporary folder).
+  static func download(
+    _ files: [(path: String, bytes: Int64)], into root: URL, progress: @escaping @MainActor (Double) -> Void
+  ) async throws {
+    let total = Double(max(files.reduce(0) { $0 + $1.bytes }, 1))
+    var done: Int64 = 0
+    for file in files {
+      try Task.checkCancellation()
+      if !KandinskyImageSRFiles.present(file, in: root) {
+        let destination = root.appending(path: file.path)
+        let before = done
+        try await FlashVSRDownload.download(KandinskyImageSRFiles.source(file.path), to: destination) { written in
+          progress(Double(before + written) / total)
+        }
+        guard KandinskyImageSRFiles.present(file, in: root) else {
+          let size = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? nil
+          throw Failure.wrongSize(file.path, size, file.bytes)
+        }
+      }
+      done += file.bytes
+      progress(Double(done) / total)
+    }
+  }
+}

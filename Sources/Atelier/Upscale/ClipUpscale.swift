@@ -180,6 +180,23 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
   }
 }
 
+/// Which copy of an upscaler's network a job reads: ReCaVSR's DiT (`ReCaVSRFiles.Weights`) or
+/// Kandinsky ImageSR's (`KandinskyImageSRFiles`). The raw values are what AppStorage, saved
+/// queues and remote jobs hold, so they never change.
+nonisolated enum UpscaleWeights: String, CaseIterable, Codable, Sendable {
+  /// The published BF16 weights, run in half precision.
+  case full
+  /// The local 8-bit copy: about half the memory.
+  case eightBit
+
+  var title: String {
+    switch self {
+    case .full: "Full"
+    case .eightBit: "8-bit"
+    }
+  }
+}
+
 /// A queued job that upscales a clip instead of generating: the request's size and seed are
 /// the result's (its model stays the source's), and the frames come from the source clip when
 /// the job runs.

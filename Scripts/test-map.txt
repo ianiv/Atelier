@@ -64,3 +64,5 @@ Sources/Atelier/Timeline/    | TimelineLayoutTests,ClipTests | --timeline-check,
 Sources/Atelier/Upscale/     | ImageUpscaleTests | --upscale-check,--timeline-export-check
 Sources/Atelier/Upscale/FlashVSR/ | none | --flashvsr-check
 Sources/Atelier/Upscale/ReCaVSR/ | ReCaVSRTests | --recavsr-check
+Sources/Atelier/Upscale/Kandinsky/ | KandinskyImageSRTests | --kandinsky-image-check
+Sources/Atelier/Automation/AutomationKandinskyImage.swift | KandinskyImageSRTests | --kandinsky-image-check
