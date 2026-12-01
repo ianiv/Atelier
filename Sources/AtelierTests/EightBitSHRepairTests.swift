@@ -393,6 +393,35 @@ struct EightBitSHRepairTests {
     }
   }
 
+  /// A journal left by a write that never finished (a crash, a power cut) keeps a read-only
+  /// connection out. With the app not writing the file, the repair rolls it back (one read-write
+  /// open) and looks again; told the app may be writing it, it leaves it and reports busy.
+  @Test func rollsBackAJournalLeftByAnUnfinishedWrite() throws {
+    let folder = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = Self.makeStore(in: folder, name: "source_i8xh.ckpt")
+    let crashed = folder.appendingPathComponent("crashed_i8xh.ckpt").path
+    let before = try Self.snapshot(source)
+    try Self.withDatabase(source) { database in
+      // A tiny cache spills the changed pages to the file, so the journal is written and synced
+      // first, as in a long write cut short.
+      sqlite3_exec(database, "PRAGMA cache_size = 1", nil, nil, nil)
+      #expect(sqlite3_exec(database, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+      #expect(sqlite3_exec(database, "UPDATE tensors SET format = format + 1", nil, nil, nil) == SQLITE_OK)
+      // The file and its journal as a crash right now would leave them.
+      try FileManager.default.copyItem(atPath: source, toPath: crashed)
+      try FileManager.default.copyItem(atPath: source + "-journal", toPath: crashed + "-journal")
+      sqlite3_exec(database, "ROLLBACK", nil, nil, nil)
+    }
+    let contents = Self.contents(crashed)
+    #expect(contents[2] != nil)
+    #expect(EightBitSHRepair.repairIfNeeded(at: crashed, rollsBackHotJournal: false) == .busy)
+    #expect(Self.contents(crashed) == contents)
+    #expect(EightBitSHRepair.repairIfNeeded(at: crashed) == .clean)
+    #expect(!FileManager.default.fileExists(atPath: crashed + "-journal"))
+    #expect(try Self.snapshot(crashed).sameReads(as: before))
+  }
+
   @Test func fixFollowsTheEncoders() {
     let noHeader: (UInt64) -> Int32? = { _ in nil }
     let shape = [8, 512]

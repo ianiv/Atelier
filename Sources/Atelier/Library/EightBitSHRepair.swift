@@ -221,6 +221,8 @@ nonisolated enum EightBitSHRepair {
     case missingExternalStore
     case weightsLost(String)
     case busy
+    /// A journal from a write that never finished (`SQLITE_READONLY_ROLLBACK`).
+    case hotJournal
     case readOnly
     case sqlite(String)
 
@@ -232,6 +234,7 @@ nonisolated enum EightBitSHRepair {
       case .weightsLost(let name): "the rewrite ran twice and re-encoded \(name) from its offset, so its weights are lost"
       case .busy: "another connection holds the file"
       case .readOnly: "the file can't be written"
+      case .hotJournal: "a write to it never finished"
       case .sqlite(let message): message
       }
     }
@@ -242,7 +245,10 @@ nonisolated enum EightBitSHRepair {
   /// system's SQLite and the engine its own, and closing this connection drops the process's POSIX
   /// locks on the file, including any the engine's SQLite holds while it reads. Between runs the
   /// engine has no read open on a model file, so nothing is lost then.
-  static func repairIfNeeded(at path: String, allowsWrites: Bool = true) -> Outcome {
+  /// `rollsBackHotJournal`: a journal left by a write that never finished (a crash, a power cut)
+  /// keeps a read-only connection out (`SQLITE_READONLY_ROLLBACK`); when the caller knows the app
+  /// isn't writing the file, one read-write open lets SQLite roll it back, as any open would.
+  static func repairIfNeeded(at path: String, allowsWrites: Bool = true, rollsBackHotJournal: Bool = true) -> Outcome {
     guard FileManager.default.fileExists(atPath: path) else { return .unavailable }
     let rawQX = mayHoldRawQX(path)
     let name = (path as NSString).lastPathComponent
@@ -253,6 +259,9 @@ nonisolated enum EightBitSHRepair {
       case .readOnly:
         Log.library.error("Model file \(name, privacy: .public) needs mending but can't be written")
         return .readOnly
+      case .hotJournal:
+        // Not rolled back (the app may be writing it, or the caller can't write): tried again.
+        return .busy
       case .sqlite(let message):
         // Not about the file's shape (an I/O error, a file being written): tried again next time.
         Log.library.error("Model file \(name, privacy: .public) couldn't be checked: \(message, privacy: .public)")
@@ -270,16 +279,38 @@ nonisolated enum EightBitSHRepair {
     // Looked at read-only first: most files have nothing to mend, and a read-only connection never
     // rolls back another connection's journal. The app's own importers write through ccv's SQLite,
     // whose locks this one can't see; a read-write connection would take their unfinished write's
-    // journal for a crashed one and roll it back. Read-only, that fails as busy instead.
-    var reader: OpaquePointer?
-    guard sqlite3_open_v2(path, &reader, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let reader else {
-      sqlite3_close(reader)
-      return .unavailable
+    // journal for a crashed one and roll it back. Read-only, that fails instead (`.hotJournal`),
+    // and is rolled back only when the caller knows the app isn't writing the file.
+    func look() -> (Result<Bool, RepairError>, Result<[Row], RepairError>)? {
+      var reader: OpaquePointer?
+      guard sqlite3_open_v2(path, &reader, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let reader else {
+        sqlite3_close(reader)
+        return nil
+      }
+      defer { sqlite3_close(reader) }
+      sqlite3_busy_timeout(reader, 250)
+      let table = hasTable("tensors", reader)
+      return (table, (try? table.get()) == true ? brokenRows(reader, rawQX: rawQX) : .success([]))
     }
-    sqlite3_busy_timeout(reader, 250)
-    let table = hasTable("tensors", reader)
-    let looked = (try? table.get()) == true ? brokenRows(reader, rawQX: rawQX) : .success([])
-    sqlite3_close(reader)
+    guard var result = look() else { return .unavailable }
+    let isHot = { (result: (Result<Bool, RepairError>, Result<[Row], RepairError>)) in
+      if case .failure(.hotJournal) = result.0 { return true }
+      if case .failure(.hotJournal) = result.1 { return true }
+      return false
+    }
+    if isHot(result), allowsWrites, rollsBackHotJournal {
+      // Opening it read-write and reading rolls the journal back; then look again.
+      var database: OpaquePointer?
+      if sqlite3_open_v2(path, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let database {
+        sqlite3_busy_timeout(database, 250)
+        sqlite3_exec(database, "SELECT count(*) FROM sqlite_master", nil, nil, nil)
+        Log.library.notice("Model file \(name, privacy: .public) had a journal from an unfinished write; rolled back")
+      }
+      sqlite3_close(database)
+      guard let again = look() else { return .unavailable }
+      result = again
+    }
+    let (table, looked) = result
     let found: [Row]
     switch (table, looked) {
     case (.failure(let error), _), (_, .failure(let error)): return outcome(error)
@@ -435,14 +466,19 @@ nonisolated enum EightBitSHRepair {
 
   private static func hasTable(_ table: String, _ database: OpaquePointer) -> Result<Bool, RepairError> {
     var select: OpaquePointer?
+    // Not a database at all (`SQLITE_NOTADB`) is no tensor store; any other failure (I/O, a
+    // corrupt file, busy) says nothing about it.
+    func failure() -> Result<Bool, RepairError> {
+      sqlite3_errcode(database) & 0xFF == SQLITE_NOTADB ? .success(false) : .failure(readFailure(database))
+    }
     guard sqlite3_prepare_v2(database, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", -1, &select, nil) == SQLITE_OK
-    else { return readFailure(database) == .busy ? .failure(.busy) : .success(false) }
+    else { return failure() }
     defer { sqlite3_finalize(select) }
     sqlite3_bind_text(select, 1, table, -1, sqliteTransient)
     switch sqlite3_step(select) {
     case SQLITE_ROW: return .success(true)
     case SQLITE_DONE: return .success(false)
-    default: return readFailure(database) == .busy ? .failure(.busy) : .success(false)
+    default: return failure()
     }
   }
 
@@ -458,6 +494,8 @@ nonisolated enum EightBitSHRepair {
   /// a write (`SQLITE_READONLY_ROLLBACK`: a read-only connection won't roll back its journal),
   /// else an SQLite error.
   private static func readFailure(_ database: OpaquePointer) -> RepairError {
+    // SQLITE_READONLY_ROLLBACK, (SQLITE_READONLY | (3 << 8)): Swift doesn't import the macro.
+    if sqlite3_extended_errcode(database) == 776 { return .hotJournal }
     if isBusy(database) || sqlite3_errcode(database) & 0xFF == SQLITE_READONLY { return .busy }
     return .sqlite(message(database))
   }
