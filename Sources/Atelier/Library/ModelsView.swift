@@ -85,9 +85,10 @@ struct ModelsView: View {
     #endif
   }
 
-  /// MiniMax H3 Image isn't in the download catalog (it needs two manual downloads and a
-  /// conversion), so until it's installed it has a row of its own, shown like a model that isn't
-  /// downloaded: under Available and All, under Downloaded while it installs, and by the filter.
+  /// Atelier's MiniMax H3 Image install (converted on this Mac, 8-bit SH by default) has a row of its
+  /// own, shown like a model that isn't downloaded: under Available and All, under Downloaded while
+  /// it installs, and by the filter. It stays until an 8-bit SH copy is installed, beside the
+  /// community catalog's ready-made H3 Image downloads, which don't count: they aren't 8-bit SH.
   private var showsH3ImageRow: Bool {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     let shown =
@@ -95,7 +96,7 @@ struct ModelsView: View {
       case .downloaded: library.h3ImageInstall.isRunning
       case .available, .all: true
       }
-    return !library.h3ImageInstalled && shown
+    return !library.installedH3ImageFormats.contains(.rowwise8BitHadamard) && shown
       && (query.isEmpty || ModelRow.h3ImageName.localizedCaseInsensitiveContains(query))
   }
 
@@ -466,7 +467,7 @@ enum ModelRow: Identifiable {
   case h3Image
 
   static let h3ImageID = "minimax-h3-image-install"
-  static let h3ImageName = "MiniMax H3 Image"
+  static let h3ImageName = "MiniMax H3 Image (8-bit SH, converted on this Mac)"
 
   var id: String { model?.file ?? Self.h3ImageID }
   var name: String { model?.name ?? Self.h3ImageName }
