@@ -117,7 +117,7 @@ nonisolated enum MOSSImporter {
     /// ConvRot), so the weights are stored as W·R and the GEMM rotates the activations. For MiniMax
     /// H3 Image it's 17 GB against 8-bit S's 21 GB and closer to full precision (28.9 against
     /// 26.6 dB PSNR at 1024 x 1024 on an M5 Max), at about the same speed. Matrices whose rows
-    /// don't divide into 256 fall back to the next codec, as with Q4_K.
+    /// don't divide into 256 can't be rotated and fall back to the next codec (ezm7).
     case rowwise6BitHadamard
     /// Row-wise 8-bit with rotation ("8-bit SH", `_i8xh.ckpt`): 8-bit S's plain row-wise int8,
     /// of the weights rotated by H256 (`.i8x(.hadamard256)`, from Atelier's ccv and s4nnc forks:
@@ -147,8 +147,9 @@ nonisolated enum MOSSImporter {
       }
     }
 
-    /// The codecs a matrix is written with. Q4_K packs rows in 256-value blocks; a matrix whose
-    /// rows don't divide into them is turned away by that encoder and written by the next one.
+    /// The codecs a matrix is written with. The Hadamard formats rotate 256-value blocks; a matrix
+    /// whose rows don't divide into them is turned away by that encoder and written by the next one
+    /// (ezm7). Plain Q4_K and row-wise int8 pad uneven rows and take every matrix.
     var matrixCodec: DynamicGraph.Store.Codec {
       switch self {
       case .palettized: [.q8p, .ezm7]

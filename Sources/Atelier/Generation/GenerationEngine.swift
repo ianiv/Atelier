@@ -111,7 +111,7 @@ actor GenerationEngine {
   /// references, for the models in `versionsWithInputDependentWeights`; see
   /// `dropCachedModelsIfInputsChanged`. Missing means unknown.
   private var cachedWithReferences: [String: Bool] = [:]
-  /// The SH copies `repairSHCopiesIfNeeded` has looked at in this run, by path.
+  /// The model files `repairSHCopiesIfNeeded` has looked at in this run, by path.
   private var checkedSHCopies: Set<String> = []
 
   private var isRunning = false
@@ -1100,14 +1100,15 @@ actor GenerationEngine {
     return context.makeImage()
   }
 
-  /// Mends any of `models` that is an SH copy the engine's external-store rewrite broke
-  /// (`EightBitSHRepair`), in the engine's turn, so no run here is reading it. Each file is looked
-  /// at once per run, before the engine first loads it: afterwards the engine (and its weights
-  /// cache) may hold it open, and closing another SQLite connection to it would drop the locks the
-  /// engine's own SQLite holds; and files the engine rewrites itself now come out sound. The check
-  /// runs on a queue of its own, not the actor's thread.
+  /// Mends any of `models` whose file the engine's external-store rewrite broke before the s4nnc
+  /// fix (`EightBitSHRepair`), in the engine's turn, so no run here is reading it. Each file is
+  /// looked at once per run, before the engine first loads it: afterwards the engine (and its
+  /// weights cache) may hold it open, and closing another SQLite connection to it would drop the
+  /// locks the engine's own SQLite holds; and files the engine rewrites itself now come out sound.
+  /// A file that couldn't be opened (an unmounted drive) is looked at again next time. The check is
+  /// one query over the tensors table, on a queue of its own, not the actor's thread.
   private func repairSHCopiesIfNeeded(_ models: [String]) async throws {
-    for model in models where EightBitSHRepair.appliesTo(model) {
+    for model in models {
       let path = ModelZoo.filePathForModelDownloaded(model)
       guard !checkedSHCopies.contains(path) else { continue }
       let outcome = await withCheckedContinuation { continuation in
@@ -1119,6 +1120,8 @@ actor GenerationEngine {
       switch outcome {
       case .notApplicable, .clean, .repaired:
         checkedSHCopies.insert(path)
+      case .unavailable:
+        break
       case .busy:
         throw MediaGenerationKitError.generationFailed(
           "\(name)'s file is being changed by another app. Try again when it's done.")

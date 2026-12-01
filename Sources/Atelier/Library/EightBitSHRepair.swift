@@ -1,35 +1,39 @@
 import Foundation
 import SQLite3
 
-/// Mends 8-bit SH and 6-bit SH copies (`_i8xh.ckpt`, `_i6xh.ckpt`, which only Atelier's MiniMax H3
-/// Image install writes) that the engine's external-store rewrite broke, so they load again without
-/// being made again (the download is 40 GB), and recognizes the ones it can't mend.
+/// Mends model files the engine's external-store rewrite broke before Atelier's s4nnc fork fixed
+/// its encoders, so they load again without being made or downloaded again (MiniMax H3 Image's
+/// download is 40 GB), and recognizes the ones it can't mend.
 ///
 /// The rewrite (`TensorData.makeExternalData`, run when JIT Weights Loading is Always or Always
 /// (Partial), when Automatic picks it on a Mac with less memory, or by another app sharing the
-/// folder) reads each matrix with `.jit` and writes it back with `.externalData`. Before Atelier's
-/// s4nnc fork fixed them, two of s4nnc's encoders got that wrong:
+/// folder) reads each matrix with `.jit` and writes it back with `.externalData`. Two of s4nnc's
+/// encoders got that wrong:
 ///
+/// - `ezm7EncodeWithExternalStore` wrote the payload to `-tensordata` and the offset and length to
+///   the row, but never set the external bit. Matrices reach it as the fallback of the Hadamard
+///   codecs (8-bit SH, 6-bit SH) for rows that don't divide into 256-value blocks, such as H3
+///   Image's `proj_in`; plain Q4_K, Q5_K, Q6_K and row-wise int8 pad uneven rows instead, but any
+///   file with an ezm7 matrix had it. Read back as inline ezm7, those 16 bytes are decoded as
+///   compressed data: a wild write in `ezm7Decode` (SIGBUS). The payload in `-tensordata` is right;
+///   the row only needs the external bit (`0x1000_0511`). This is looked for in every model file.
 /// - `i8xEncodeHadamard256` turned an already-rotated QX tensor away (`i8xEncode` and `i8xXEncode`
 ///   pass theirs through), so ccv's `ccv_nnc_tensor_write` stored 8-bit SH matrices as they were:
 ///   no codec, the in-memory datatype (`CCV_QX | CCV_NNC_QX_8I_ROWWISE` over 16F) and reserved
 ///   (`CCV_NNC_QX_8I_ROWWISE_HADAMARD_256`). The bytes are right: a QX row-wise tensor's data is
 ///   the i8x payload itself (`i8xDecodeJit` copies the payload straight into one). Mended by giving
 ///   the row the identifier the fixed encoder writes, `0x8a1e9b` with the Hadamard bit, and
-///   datatype 16F with reserved 0.
-/// - `ezm7EncodeWithExternalStore` wrote the payload to `-tensordata` and the offset and length to
-///   the row, but never set the external bit. Matrices reach it as the fallback for rows that
-///   don't divide into 256-value blocks (H3 Image's `proj_in`). Read back as inline ezm7, those 16
-///   bytes are decoded as compressed data: a wild write in `ezm7Decode` (SIGBUS). The payload in
-///   `-tensordata` is right; the row only needs the external bit (`0x1000_0511`).
+///   datatype 16F with reserved 0. Looked for only in 8-bit SH files (`_i8xh.ckpt`, which only
+///   Atelier's H3 Image install writes).
 ///
-/// The first rewrite leaves the raw QX rows in the file itself (identifier 0), so the file is still
-/// bigger than its `-tensordata` and the next load rewrites it again: the raw QX rows move out
-/// through `encodeWithExternalStore` (identifier `0x1000_0000`), harmless, but the ezm7 rows are
-/// read as inline ezm7, decoded from their 16 bytes into garbage and written back as that garbage,
-/// and the first rewrite's `-tensordata` (the only copy of their weights) is truncated. A file with
-/// raw QX rows in `-tensordata` and ezm7 rows missing the external bit has been through that, and
-/// is reported as damaged rather than mended.
+/// In an 8-bit SH file the first rewrite leaves the raw QX rows in the file itself (identifier 0),
+/// so the file is still bigger than its `-tensordata` and the next load rewrites it again (other
+/// files shrink on the first rewrite and aren't rewritten again): the raw QX rows move out through
+/// `encodeWithExternalStore` (identifier `0x1000_0000`), harmless, but the ezm7 rows are read as
+/// inline ezm7, decoded from their 16 bytes into garbage and written back as that garbage, and the
+/// first rewrite's `-tensordata` (the only copy of their weights) is truncated. A file with raw QX
+/// rows in `-tensordata` and ezm7 rows missing the external bit has been through that, and is
+/// reported as damaged rather than mended.
 ///
 /// Only rows with exactly those shapes are touched: raw QX rows must have the payload size their
 /// shape needs, and an ezm7 row's 16 bytes must point at an ezm7 payload in `-tensordata` whose
@@ -38,8 +42,10 @@ import SQLite3
 /// it's done whole or not at all, and a file with nothing to mend isn't even locked.
 nonisolated enum EightBitSHRepair {
   enum Outcome: Equatable {
-    /// Not an 8-bit SH or 6-bit SH file, or not a tensor store.
+    /// Opened, but not a tensor store.
     case notApplicable
+    /// Missing, or couldn't be opened (an unmounted drive): not looked at.
+    case unavailable
     /// Nothing to mend.
     case clean
     /// This many rows were mended.
@@ -64,9 +70,10 @@ nonisolated enum EightBitSHRepair {
   /// (`openStore`'s default, which the engine's rewrite uses).
   static let externalAlignment: UInt64 = 16384
 
-  /// Whether the repair looks at `path`: Atelier's own SH copies.
-  static func appliesTo(_ path: String) -> Bool {
-    [MOSSImporter.EightBit.rowwise8BitHadamard, .rowwise6BitHadamard].contains { path.hasSuffix("_" + $0.fileSuffix) }
+  /// Whether raw QX rows are looked for in `path`: 8-bit SH copies, the only files whose
+  /// rotated matrices the unfixed rewrite stored raw.
+  static func mayHoldRawQX(_ path: String) -> Bool {
+    path.hasSuffix("_" + MOSSImporter.EightBit.rowwise8BitHadamard.fileSuffix)
   }
 
   enum Damage: Equatable {
@@ -211,18 +218,19 @@ nonisolated enum EightBitSHRepair {
     }
   }
 
-  /// Mends the file at `path` if it's an SH copy the rewrite broke; see the type's comment. Call it
+  /// Mends the model file at `path` if the rewrite broke it; see the type's comment. Call it
   /// only before the engine first loads the file in this run: closing this connection drops the
   /// process's POSIX locks on the file, including any the engine's own SQLite holds on it.
   static func repairIfNeeded(at path: String) -> Outcome {
-    guard appliesTo(path), FileManager.default.fileExists(atPath: path) else { return .notApplicable }
+    guard FileManager.default.fileExists(atPath: path) else { return .unavailable }
+    let rawQX = mayHoldRawQX(path)
     let name = (path as NSString).lastPathComponent
     var database: OpaquePointer?
     // Read-write but never create, and no journal mode change: s4nnc's stores use the default
     // rollback journal.
     guard sqlite3_open_v2(path, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let database else {
       sqlite3_close(database)
-      return .notApplicable
+      return .unavailable
     }
     defer { sqlite3_close(database) }
     // Short: this runs before a generation, and another writer means another app is rewriting the
@@ -230,7 +238,7 @@ nonisolated enum EightBitSHRepair {
     sqlite3_busy_timeout(database, 250)
     func outcome(_ error: RepairError) -> Outcome {
       if error == .busy { return .busy }
-      Log.library.error("SH copy \(name, privacy: .public) left as it was: \(error.description, privacy: .public)")
+      Log.library.error("Model file \(name, privacy: .public) left as it was: \(error.description, privacy: .public)")
       return .unrepairable(error.description)
     }
     switch hasTable("tensors", database) {
@@ -240,7 +248,7 @@ nonisolated enum EightBitSHRepair {
     }
 
     // Looking needs no lock beyond a read; most files have nothing to mend.
-    switch brokenRows(database) {
+    switch brokenRows(database, rawQX: rawQX) {
     case .failure(let error): return outcome(error)
     case .success(let rows) where rows.isEmpty: return .clean
     case .success: break
@@ -257,7 +265,7 @@ nonisolated enum EightBitSHRepair {
     }
     // Again inside the transaction: what's there now is what gets changed.
     let rows: [Row]
-    switch brokenRows(database) {
+    switch brokenRows(database, rawQX: rawQX) {
     case .failure(let error): return rollBack(outcome(error))
     case .success(let found): rows = found
     }
@@ -301,19 +309,19 @@ nonisolated enum EightBitSHRepair {
     let inStore = qx.filter { $0.external != nil }.count
     let ezm7 = rows.count - qx.count
     Log.library.notice(
-      "Repaired SH copy \(name, privacy: .public): \(qx.count) 8-bit SH tensors (\(inStore) in -tensordata) given back their i8x codec, \(ezm7) ezm7 tensors marked external")
+      "Repaired model file \(name, privacy: .public): \(qx.count) 8-bit SH tensors (\(inStore) in -tensordata) given back their i8x codec, \(ezm7) ezm7 tensors marked external")
     return .repaired(rows.count)
   }
 
   /// The rows with one of the rewrite's shapes: no codec (identifier 0, or only the external bit)
   /// and a QX type, or inline ezm7 whose data is 16 bytes.
-  static func brokenRows(_ database: OpaquePointer) -> Result<[Row], RepairError> {
+  static func brokenRows(_ database: OpaquePointer, rawQX: Bool) -> Result<[Row], RepairError> {
     var select: OpaquePointer?
     // length() of a blob comes from its header; overflow pages aren't read.
+    let rawQXRows = rawQX ? "((datatype & 1044480) = 262144 AND ((type >> 32) & 4294967295) IN (0, 268435456)) OR " : ""
     let query = """
     SELECT name, type, format, datatype, dim, length(data), CASE WHEN length(data) = 16 THEN data END FROM tensors
-    WHERE ((datatype & 1044480) = 262144 AND ((type >> 32) & 4294967295) IN (0, 268435456))
-      OR (((type >> 32) & 4294967295) = 1297 AND length(data) = 16)
+    WHERE \(rawQXRows)(((type >> 32) & 4294967295) = 1297 AND length(data) = 16)
     """
     guard sqlite3_prepare_v2(database, query, -1, &select, nil) == SQLITE_OK else {
       return .failure(isBusy(database) ? .busy : .sqlite(message(database)))

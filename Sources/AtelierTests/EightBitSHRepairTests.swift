@@ -233,15 +233,21 @@ struct EightBitSHRepairTests {
     #expect(Self.contents(path) == contents)
   }
 
-  /// Only Atelier's SH copies are touched, and a sound one isn't written to at all.
-  @Test func leavesOtherFilesAlone() throws {
+  /// Any model file gets its ezm7 matrices marked external (Draw Things' downloads the engine
+  /// rewrote, 6-bit SH copies), but raw QX rows are taken only in 8-bit SH files, the one format
+  /// whose rewrite left them; a sound file isn't written to at all.
+  @Test func mendsEzm7InAnyFileAndRawQXOnlyIn8BitSH() throws {
     let folder = try Self.folder()
     defer { try? FileManager.default.removeItem(at: folder) }
-    let other = Self.makeStore(in: folder, name: "model_i8x.ckpt")
+    let other = Self.makeStore(in: folder, name: "model_i6xh.ckpt")
+    let before = try Self.snapshot(other)
     try Self.firstRewrite(other)
-    let otherContents = Self.contents(other)
-    #expect(EightBitSHRepair.repairIfNeeded(at: other) == .notApplicable)
-    #expect(Self.contents(other) == otherContents)
+    let rawQX = try Self.columns(other).filter { Self.rotated.contains($0.key) }
+    #expect(EightBitSHRepair.repairIfNeeded(at: other) == .repaired(1))
+    #expect(try Self.identifier(other, Self.odd) == 0x1000_0511)
+    #expect(try Self.columns(other).filter { Self.rotated.contains($0.key) } == rawQX)
+    #expect(try Self.snapshot(other).dense.filter { $0.key.hasPrefix(Self.odd) } == before.dense.filter { $0.key.hasPrefix(Self.odd) })
+    #expect(EightBitSHRepair.repairIfNeeded(at: other) == .clean)
 
     let sound = Self.makeStore(in: folder)
     TensorData.makeExternalData(for: sound, graph: DynamicGraph())
@@ -254,7 +260,29 @@ struct EightBitSHRepairTests {
     let notAStore = folder.appendingPathComponent("text_i8xh.ckpt")
     try Data("not a database".utf8).write(to: notAStore)
     #expect(EightBitSHRepair.repairIfNeeded(at: notAStore.path) == .notApplicable)
-    #expect(EightBitSHRepair.repairIfNeeded(at: folder.appendingPathComponent("missing_i8xh.ckpt").path) == .notApplicable)
+    // Missing (an unmounted drive): not looked at, so looked at again once it's back.
+    #expect(EightBitSHRepair.repairIfNeeded(at: folder.appendingPathComponent("missing_i8xh.ckpt").path) == .unavailable)
+  }
+
+  /// Which formats write a matrix whose rows don't divide into 256 (H3 Image's proj_in) with the
+  /// ezm7 fallback: only the Hadamard ones. Plain Q4_K (4-bit S) and row-wise int8 (8-bit S) pad
+  /// uneven rows.
+  @Test func onlyHadamardFormatsWriteEzm7Matrices() throws {
+    let folder = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let path = folder.appendingPathComponent("formats.ckpt").path
+    let proj = Tensor<Float16>((0..<(5376 * 96)).map { Float16(sin(Float($0) * 0.01)) }, .CPU, .NC(5376, 96))
+    var codecs: [MOSSImporter.EightBit: DynamicGraph.Store.Codec] = [:]
+    DynamicGraph().openStore(path) { store in
+      for format in MOSSImporter.EightBit.allCases {
+        store.write("\(format)", tensor: proj, codec: format.matrixCodec)
+        codecs[format] = store.codec(for: "\(format)")
+      }
+    }
+    for format in MOSSImporter.EightBit.allCases {
+      let isHadamard = format == .rowwise8BitHadamard || format == .rowwise6BitHadamard
+      #expect((codecs[format] == .ezm7) == isHadamard, "\(format.title): \(String(describing: codecs[format]?.rawValue))")
+    }
   }
 
   /// Anything not exactly the rewrite's damage leaves the whole file as it was.
@@ -363,10 +391,8 @@ struct EightBitSHRepairTests {
 
     #expect(EightBitSHRepair.payloadBytes([3]) == nil)
     #expect(EightBitSHRepair.payloadBytes([2, 3, 256]) == ((6 * 256 + 127) & -128) + 6 * 2)
-    #expect(EightBitSHRepair.appliesTo("/m/minimax_h3_image_pruned_bf16_i8xh.ckpt"))
-    #expect(EightBitSHRepair.appliesTo("/m/minimax_h3_image_pruned_bf16_i6xh.ckpt"))
-    #expect(!EightBitSHRepair.appliesTo("/m/minimax_h3_image_pruned_bf16_i8x.ckpt"))
-    #expect(!EightBitSHRepair.appliesTo("/m/minimax_h3_image_i4x.ckpt"))
-    #expect(!EightBitSHRepair.appliesTo("/m/minimax_h3_image_pruned_bf16_i8xh.ckpt.partial"))
+    #expect(EightBitSHRepair.mayHoldRawQX("/m/minimax_h3_image_pruned_bf16_i8xh.ckpt"))
+    #expect(!EightBitSHRepair.mayHoldRawQX("/m/minimax_h3_image_pruned_bf16_i6xh.ckpt"))
+    #expect(!EightBitSHRepair.mayHoldRawQX("/m/minimax_h3_image_pruned_bf16_i8x.ckpt"))
   }
 }
