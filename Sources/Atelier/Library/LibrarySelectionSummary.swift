@@ -71,8 +71,9 @@ struct LibrarySelectionSummary: View {
       LabeledContent("Size on disk", value: ModelsView.bytes(summary.bytes))
       Text("Not counting shared text encoders and VAEs.")
         .font(.caption).foregroundStyle(.secondary)
-      // The MiniMax H3 Image row counts once its install has finished.
-      let downloadedCount = summary.downloaded + (includesH3Image && library.h3ImageInstalled ? 1 : 0)
+      // The MiniMax H3 Image row counts once its install has made the 8-bit SH copy.
+      let downloadedCount =
+        summary.downloaded + (includesH3Image && library.installedH3ImageFormats.contains(.rowwise8BitHadamard) ? 1 : 0)
       if downloadedCount != count {
         LabeledContent("Downloaded", value: "\(downloadedCount) of \(count)")
       }

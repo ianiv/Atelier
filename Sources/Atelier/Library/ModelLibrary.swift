@@ -190,9 +190,6 @@ final class ModelLibrary {
   private var h3ImageDownloadFolder: String?
   /// The guided MiniMax H3 Image install (`installH3Image`), for its sheet.
   private(set) var h3ImageInstall = H3ImageInstall()
-  /// A MiniMax H3 Image model and its VAE are both in the models folders. The Models list offers
-  /// the guided install until they are.
-  private(set) var h3ImageInstalled = false
   private(set) var freeSpace: Int64?
   /// The move to another models folder running now (see `ModelMove.swift`); one at a time.
   var moving: MoveProgress?
@@ -307,11 +304,6 @@ final class ModelLibrary {
     self.sizes = sizes
     self.folders = folders
     freeSpace = free
-    h3ImageInstalled =
-      Self.folder(of: H3ImageVAEImporter.file, in: directories) != nil
-        && catalog.contains {
-          $0.isDownloaded && ModelZoo.specificationForModel($0.file)?.version == .minimaxH3Image
-        }
   }
 
   @concurrent private nonisolated static func measure(
