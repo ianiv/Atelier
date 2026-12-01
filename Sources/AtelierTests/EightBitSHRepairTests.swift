@@ -347,6 +347,27 @@ struct EightBitSHRepairTests {
     #expect(EightBitSHRepair.repairIfNeeded(at: path) == .repaired(3))
   }
 
+  /// A file that needs mending but can't be written (a read-only volume, another user's file)
+  /// says so instead of being called damaged, and is left as it was.
+  @Test func saysWhenItCantWrite() throws {
+    let folder = try Self.folder()
+    defer {
+      try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+      try? FileManager.default.removeItem(at: folder)
+    }
+    let path = Self.makeStore(in: folder)
+    try Self.firstRewrite(path)
+    let contents = Self.contents(path)
+    try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: path)
+    #expect(EightBitSHRepair.repairIfNeeded(at: path) == .readOnly)
+    #expect(Self.contents(path) == contents)
+    // Writable file in a folder where the journal can't be made.
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+    #expect(EightBitSHRepair.repairIfNeeded(at: path) == .readOnly)
+    #expect(Self.contents(path) == contents)
+  }
+
   @Test func fixFollowsTheEncoders() {
     let noHeader: (UInt64) -> Int32? = { _ in nil }
     let shape = [8, 512]

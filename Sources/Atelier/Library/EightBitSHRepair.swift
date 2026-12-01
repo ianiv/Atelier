@@ -46,6 +46,8 @@ nonisolated enum EightBitSHRepair {
     case notApplicable
     /// Missing, or couldn't be opened (an unmounted drive): not looked at.
     case unavailable
+    /// Needs mending, but the file can't be written (a read-only volume, another user's file).
+    case readOnly
     /// Nothing to mend.
     case clean
     /// This many rows were mended.
@@ -69,6 +71,9 @@ nonisolated enum EightBitSHRepair {
   /// `DynamicGraph._Store.writeBytes` starts each payload at a multiple of the store's chunk size
   /// (`openStore`'s default, which the engine's rewrite uses).
   static let externalAlignment: UInt64 = 16384
+  /// Bumped whenever what the repair looks for changes, so files checked by older rules are read
+  /// again (`ModelFileChecks`).
+  static let rulesVersion = 1
 
   /// Whether raw QX rows are looked for in `path`: 8-bit SH copies, the only files whose
   /// rotated matrices the unfixed rewrite stored raw.
@@ -204,6 +209,7 @@ nonisolated enum EightBitSHRepair {
     case missingExternalStore
     case weightsLost(String)
     case busy
+    case readOnly
     case sqlite(String)
 
     var description: String {
@@ -213,14 +219,17 @@ nonisolated enum EightBitSHRepair {
       case .missingExternalStore: "its -tensordata file is missing"
       case .weightsLost(let name): "the rewrite ran twice and re-encoded \(name) from its offset, so its weights are lost"
       case .busy: "another connection holds the file"
+      case .readOnly: "the file can't be written"
       case .sqlite(let message): message
       }
     }
   }
 
-  /// Mends the model file at `path` if the rewrite broke it; see the type's comment. Call it
-  /// only before the engine first loads the file in this run: closing this connection drops the
-  /// process's POSIX locks on the file, including any the engine's own SQLite holds on it.
+  /// Mends the model file at `path` if the rewrite broke it; see the type's comment. Call it only in
+  /// the engine's turn (`GenerationEngine`), never beside a run that's loading: this uses the
+  /// system's SQLite and the engine its own, and closing this connection drops the process's POSIX
+  /// locks on the file, including any the engine's SQLite holds while it reads. Between runs the
+  /// engine has no read open on a model file, so nothing is lost then.
   static func repairIfNeeded(at path: String) -> Outcome {
     guard FileManager.default.fileExists(atPath: path) else { return .unavailable }
     let rawQX = mayHoldRawQX(path)
@@ -238,6 +247,10 @@ nonisolated enum EightBitSHRepair {
     sqlite3_busy_timeout(database, 250)
     func outcome(_ error: RepairError) -> Outcome {
       if error == .busy { return .busy }
+      if error == .readOnly {
+        Log.library.error("Model file \(name, privacy: .public) needs mending but can't be written")
+        return .readOnly
+      }
       Log.library.error("Model file \(name, privacy: .public) left as it was: \(error.description, privacy: .public)")
       return .unrepairable(error.description)
     }
@@ -254,10 +267,12 @@ nonisolated enum EightBitSHRepair {
     case .success: break
     }
 
+    // SQLite opens a file it can't write read-only without saying so.
+    guard sqlite3_db_readonly(database, "main") != 1 else { return outcome(.readOnly) }
     // BEGIN IMMEDIATE takes the write lock now, so no other writer (another app's engine
     // rewriting the file) can come between the check and the change.
     guard sqlite3_exec(database, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else {
-      return outcome(isBusy(database) ? .busy : .sqlite(message(database)))
+      return outcome(writeError(database))
     }
     func rollBack(_ result: Outcome) -> Outcome {
       sqlite3_exec(database, "ROLLBACK", nil, nil, nil)
@@ -299,11 +314,12 @@ nonisolated enum EightBitSHRepair {
       sqlite3_bind_int64(update, 4, row.type)
       sqlite3_bind_int64(update, 5, row.datatype)
       guard sqlite3_step(update) == SQLITE_DONE, sqlite3_changes(database) == 1 else {
-        return rollBack(outcome(isBusy(database) ? .busy : .sqlite("\(row.name): \(message(database))")))
+        let error = writeError(database)
+        return rollBack(outcome(error == .sqlite(message(database)) ? .sqlite("\(row.name): \(message(database))") : error))
       }
     }
     guard sqlite3_exec(database, "COMMIT", nil, nil, nil) == SQLITE_OK else {
-      return rollBack(outcome(isBusy(database) ? .busy : .sqlite(message(database))))
+      return rollBack(outcome(writeError(database)))
     }
     let qx = rows.filter { $0.damage == .rawQX }
     let inStore = qx.filter { $0.external != nil }.count
@@ -388,6 +404,14 @@ nonisolated enum EightBitSHRepair {
     case SQLITE_DONE: return .success(false)
     default: return isBusy(database) ? .failure(.busy) : .success(false)
     }
+  }
+
+  /// What a failed write means: busy, can't be written (`SQLITE_READONLY`; `SQLITE_CANTOPEN` or
+  /// `SQLITE_PERM` when the rollback journal can't be made beside the file), or another error.
+  private static func writeError(_ database: OpaquePointer) -> RepairError {
+    if isBusy(database) { return .busy }
+    if [SQLITE_READONLY, SQLITE_CANTOPEN, SQLITE_PERM].contains(sqlite3_errcode(database) & 0xFF) { return .readOnly }
+    return .sqlite(message(database))
   }
 
   private static func isBusy(_ database: OpaquePointer) -> Bool {

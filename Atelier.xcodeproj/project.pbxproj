@@ -89,6 +89,7 @@
 		019DECB5A1E70541745FDF70 /* ModelLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 248FF150659188D7C4B12A12 /* ModelLibrary.swift */; };
 		A7C3E91F4D2B6A8E0F1C5D93 /* MOSSImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8D4FA204E3C7B9F102D6EA4 /* MOSSImporter.swift */; };
 		5B8F0A1E00000000000A0001 /* EightBitSHRepair.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B8F0A1E00000000000A0002 /* EightBitSHRepair.swift */; };
+		5B8F0A1E00000000000A0021 /* ModelFileChecks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B8F0A1E00000000000A0022 /* ModelFileChecks.swift */; };
 		59BBDC7A87A0427257581D5C /* HuggingFaceLink.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D344C28F894F4DDADA6AEA6 /* HuggingFaceLink.swift */; };
 		DC2FD97141EB73484F1CB0E3 /* HuggingFaceAuth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B1FA442CEEAB7F518C7AE6C /* HuggingFaceAuth.swift */; };
 		B8D3F4C2AAD6D37A2B811F31 /* SafetensorsMerge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 468263FB0CAE2EF9AF05884B /* SafetensorsMerge.swift */; };
@@ -296,6 +297,7 @@
 		21E31F9C3FD8B3C49DB10302 /* ReCaVSRTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9716C5CC927EB4F63FBFC0A9 /* ReCaVSRTests.swift */; };
 		B8C0CC000000000000000011 /* Hadamard8Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8C0CC000000000000000012 /* Hadamard8Tests.swift */; };
 		5B8F0A1E00000000000A0003 /* EightBitSHRepairTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B8F0A1E00000000000A0004 /* EightBitSHRepairTests.swift */; };
+		5B8F0A1E00000000000A0023 /* ModelFileChecksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B8F0A1E00000000000A0024 /* ModelFileChecksTests.swift */; };
 		2F5E204A6500D7675B33E763 /* AutomationReCaVSR.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7BD68E493CDB95E8BB1788B /* AutomationReCaVSR.swift */; };
 		216720036236C936CA9144AD /* ReCaVSRSourceProjection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 70CDCD0504E19F9764A0E5FA /* ReCaVSRSourceProjection.swift */; };
 		DBA854E23C87D5B72AF0C16A /* ReCaVSRLocalAttention.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4341D80DCB6B00217FEFD8C8 /* ReCaVSRLocalAttention.swift */; };
@@ -500,6 +502,7 @@
 		248FF150659188D7C4B12A12 /* ModelLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelLibrary.swift; sourceTree = "<group>"; };
 		B8D4FA204E3C7B9F102D6EA4 /* MOSSImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MOSSImporter.swift; sourceTree = "<group>"; };
 		5B8F0A1E00000000000A0002 /* EightBitSHRepair.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EightBitSHRepair.swift; sourceTree = "<group>"; };
+		5B8F0A1E00000000000A0022 /* ModelFileChecks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelFileChecks.swift; sourceTree = "<group>"; };
 		7D344C28F894F4DDADA6AEA6 /* HuggingFaceLink.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HuggingFaceLink.swift; sourceTree = "<group>"; };
 		7B1FA442CEEAB7F518C7AE6C /* HuggingFaceAuth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HuggingFaceAuth.swift; sourceTree = "<group>"; };
 		468263FB0CAE2EF9AF05884B /* SafetensorsMerge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafetensorsMerge.swift; sourceTree = "<group>"; };
@@ -673,6 +676,7 @@
 		9716C5CC927EB4F63FBFC0A9 /* ReCaVSRTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReCaVSRTests.swift; sourceTree = "<group>"; };
 		B8C0CC000000000000000012 /* Hadamard8Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Hadamard8Tests.swift; sourceTree = "<group>"; };
 		5B8F0A1E00000000000A0004 /* EightBitSHRepairTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EightBitSHRepairTests.swift; sourceTree = "<group>"; };
+		5B8F0A1E00000000000A0024 /* ModelFileChecksTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelFileChecksTests.swift; sourceTree = "<group>"; };
 		B7BD68E493CDB95E8BB1788B /* AutomationReCaVSR.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationReCaVSR.swift; sourceTree = "<group>"; };
 		70CDCD0504E19F9764A0E5FA /* ReCaVSRSourceProjection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReCaVSRSourceProjection.swift; sourceTree = "<group>"; };
 		4341D80DCB6B00217FEFD8C8 /* ReCaVSRLocalAttention.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReCaVSRLocalAttention.swift; sourceTree = "<group>"; };
@@ -1041,6 +1045,7 @@
 				248FF150659188D7C4B12A12 /* ModelLibrary.swift */,
 				B8D4FA204E3C7B9F102D6EA4 /* MOSSImporter.swift */,
 				5B8F0A1E00000000000A0002 /* EightBitSHRepair.swift */,
+				5B8F0A1E00000000000A0022 /* ModelFileChecks.swift */,
 				7D344C28F894F4DDADA6AEA6 /* HuggingFaceLink.swift */,
 				7B1FA442CEEAB7F518C7AE6C /* HuggingFaceAuth.swift */,
 				468263FB0CAE2EF9AF05884B /* SafetensorsMerge.swift */,
@@ -1181,6 +1186,7 @@
 				9716C5CC927EB4F63FBFC0A9 /* ReCaVSRTests.swift */,
 				B8C0CC000000000000000012 /* Hadamard8Tests.swift */,
 				5B8F0A1E00000000000A0004 /* EightBitSHRepairTests.swift */,
+				5B8F0A1E00000000000A0024 /* ModelFileChecksTests.swift */,
 				B1C2D3E4F5A60718293A4B5D /* MaskMemoryTests.swift */,
 				85A51EA9C886F73666DD39F5 /* CanvasPaintTests.swift */,
 				AD3EB2AC39F419465F5DED48 /* CanvasEditTests.swift */,
@@ -1644,6 +1650,7 @@
 				019DECB5A1E70541745FDF70 /* ModelLibrary.swift in Sources */,
 				A7C3E91F4D2B6A8E0F1C5D93 /* MOSSImporter.swift in Sources */,
 				5B8F0A1E00000000000A0001 /* EightBitSHRepair.swift in Sources */,
+				5B8F0A1E00000000000A0021 /* ModelFileChecks.swift in Sources */,
 				59BBDC7A87A0427257581D5C /* HuggingFaceLink.swift in Sources */,
 				DC2FD97141EB73484F1CB0E3 /* HuggingFaceAuth.swift in Sources */,
 				B8D3F4C2AAD6D37A2B811F31 /* SafetensorsMerge.swift in Sources */,
@@ -1823,6 +1830,7 @@
 				21E31F9C3FD8B3C49DB10302 /* ReCaVSRTests.swift in Sources */,
 				B8C0CC000000000000000011 /* Hadamard8Tests.swift in Sources */,
 				5B8F0A1E00000000000A0003 /* EightBitSHRepairTests.swift in Sources */,
+				5B8F0A1E00000000000A0023 /* ModelFileChecksTests.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5C /* MaskMemoryTests.swift in Sources */,
 				F7BDCE83BC20EC1A650D038B /* CanvasPaintTests.swift in Sources */,
 				CA233C72EE664C4483CEEC45 /* CanvasEditTests.swift in Sources */,

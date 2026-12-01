@@ -1564,6 +1564,8 @@ final class ModelLibrary {
     guard generation == loraGeneration else { return }
     self.loras = loras
     loadedLoRARegistries = stamps
+    // A LoRA import ends here rather than in `afterChange`.
+    create.engine.scheduleModelFileScan(directories.map(\.path))
   }
 
   /// For screens that show LoRAs, on appear: rereads them only if a folder's custom_lora.json

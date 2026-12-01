@@ -111,8 +111,12 @@ actor GenerationEngine {
   /// references, for the models in `versionsWithInputDependentWeights`; see
   /// `dropCachedModelsIfInputsChanged`. Missing means unknown.
   private var cachedWithReferences: [String: Bool] = [:]
-  /// The model files `repairSHCopiesIfNeeded` has looked at in this run, by path.
-  private var checkedSHCopies: Set<String> = []
+  /// What `EightBitSHRepair` found in each model file, kept across launches (in memory only for
+  /// scripted runs, which keep out of the user's settings).
+  let fileChecks = ModelFileChecks(file: Automation.isRequested ? nil : ModelFileChecks.defaultFile)
+  /// Whether `scanModelFiles` is running, and the folders to scan again once it's done.
+  private var isScanningModelFiles = false
+  private var pendingModelFileScan: [String]?
 
   private var isRunning = false
   private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -267,7 +271,9 @@ actor GenerationEngine {
     {
       throw MediaGenerationKitError.generationFailed(ModelDefaults.missingFilesMessage(model: specification.name, files: missing))
     }
-    try await repairSHCopiesIfNeeded([request.model] + (request.configuration.refinerModel.map { [$0] } ?? []))
+    try await checkModelFiles(Self.files(
+      models: [request.model] + (request.configuration.refinerModel.map { [$0] } ?? []),
+      loras: request.configuration.loras.compactMap(\.file)))
     let pipeline = try await pipeline(for: request.model)
     await applyPerformanceSettings(using: pipeline)
     await dropCachedModelsIfInputsChanged(request)
@@ -973,7 +979,7 @@ actor GenerationEngine {
   func checkReflectedFields(model: String, steps: Int) async throws -> [ReflectedField] {
     await waitForTurn()
     defer { endTurn() }
-    try await repairSHCopiesIfNeeded([model])
+    try await checkModelFiles(Self.files(models: [model], loras: []))
     var pipeline = try await pipeline(for: model)
     await applyPerformanceSettings(using: pipeline)
     pipeline.configuration.steps = steps
@@ -1100,36 +1106,115 @@ actor GenerationEngine {
     return context.makeImage()
   }
 
-  /// Mends any of `models` whose file the engine's external-store rewrite broke before the s4nnc
-  /// fix (`EightBitSHRepair`), in the engine's turn, so no run here is reading it. Each file is
-  /// looked at once per run, before the engine first loads it: afterwards the engine (and its
-  /// weights cache) may hold it open, and closing another SQLite connection to it would drop the
-  /// locks the engine's own SQLite holds; and files the engine rewrites itself now come out sound.
-  /// A file that couldn't be opened (an unmounted drive) is looked at again next time. The check is
-  /// one query over the tensors table, on a queue of its own, not the actor's thread.
-  private func repairSHCopiesIfNeeded(_ models: [String]) async throws {
-    for model in models {
-      let path = ModelZoo.filePathForModelDownloaded(model)
-      guard !checkedSHCopies.contains(path) else { continue }
-      let outcome = await withCheckedContinuation { continuation in
-        DispatchQueue.global(qos: .userInitiated).async {
-          continuation.resume(returning: EightBitSHRepair.repairIfNeeded(at: path))
+  // MARK: - Model file checks
+
+  /// Looks at the model files in `directories` the engine's external-store rewrite may have broken
+  /// before the s4nnc fix (`EightBitSHRepair`), mending those it can, in the background: at launch
+  /// and whenever the models folders or their files change (a folder added, an import, an 8-bit
+  /// copy). Only files without a result at their present size and date are read
+  /// (`ModelFileChecks`), so after the first launch of a version with new rules that's only new or
+  /// changed files. Returns at once.
+  /// Scripted runs (and the unit tests, which run in one) don't scan: the folders a run points at
+  /// may be the person's own, and a run's files are still checked before they load.
+  nonisolated func scheduleModelFileScan(_ directories: [String]) {
+    guard !Automation.isRequested else { return }
+    Task(priority: .background) { await self.scanModelFiles(directories) }
+  }
+
+  private func scanModelFiles(_ directories: [String]) async {
+    guard !isScanningModelFiles else {
+      pendingModelFileScan = directories
+      return
+    }
+    isScanningModelFiles = true
+    defer { isScanningModelFiles = false }
+    var directories = directories
+    while true {
+      let files = await Self.uncheckedModelFiles(in: directories, fileChecks)
+      var unsaved = 0
+      for path in files {
+        // One file at a time, each in the engine's turn so it's never read beside a run that's
+        // loading it (a generation waits at most for one file), with a pause between files so a
+        // folder on a slow drive isn't read back to back with a run's loading.
+        await waitForTurn()
+        if fileChecks.known(path) == nil {
+          let outcome = await Self.repair(path)
+          if fileChecks.record(outcome, for: path) { unsaved += 1 }
+          // Saved as it goes (a mended or damaged file at once), so a quit loses little.
+          if unsaved >= 20 || outcome != .clean, unsaved > 0 {
+            fileChecks.save()
+            unsaved = 0
+          }
+          if case .unrepairable(let reason) = outcome {
+            Log.library.error("Model file \(path, privacy: .public) is damaged: \(reason, privacy: .public)")
+          }
         }
+        endTurn()
+        try? await Task.sleep(for: .milliseconds(50))
       }
-      let name = ModelZoo.specificationForModel(model)?.name ?? model
+      if unsaved > 0 { fileChecks.save() }
+      guard let next = pendingModelFileScan else { break }
+      pendingModelFileScan = nil
+      directories = next
+    }
+  }
+
+  @concurrent private nonisolated static func uncheckedModelFiles(in directories: [String], _ checks: ModelFileChecks) async -> [String] {
+    checks.unchecked(ModelFileChecks.modelFiles(in: directories))
+  }
+
+  /// `EightBitSHRepair.repairIfNeeded` on a queue of its own, not the actor's thread.
+  private nonisolated static func repair(_ path: String) async -> EightBitSHRepair.Outcome {
+    await withCheckedContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        continuation.resume(returning: EightBitSHRepair.repairIfNeeded(at: path))
+      }
+    }
+  }
+
+  /// The paths of the files a run of `models` with `loras` loads: each model's own file and the
+  /// files its specification names (text encoders, VAE, refiners' companions), and the LoRAs'.
+  nonisolated static func files(models: [String], loras: [String]) -> [String] {
+    var files = Set(loras)
+    for model in models {
+      files.insert(model)
+      if let specification = ModelZoo.specificationForModel(model) { files.formUnion(ModelLibrary.files(of: specification)) }
+    }
+    return files.sorted().map { ModelZoo.filePathForModelDownloaded($0) }
+  }
+
+  /// Before a run loads `paths`, in its turn: reports a file already found damaged, and checks
+  /// (and mends) any the background scan hasn't reached yet. Files with a result cost two stats.
+  private func checkModelFiles(_ paths: [String]) async throws {
+    for path in paths {
+      let name = (path as NSString).lastPathComponent
+      switch fileChecks.known(path) {
+      case .sound:
+        continue
+      case .damaged:
+        throw MediaGenerationKitError.generationFailed(Self.damagedMessage(name))
+      case nil:
+        guard FileManager.default.fileExists(atPath: path) else { continue }
+      }
+      let outcome = await Self.repair(path)
+      if fileChecks.record(outcome, for: path) { fileChecks.save() }
       switch outcome {
-      case .notApplicable, .clean, .repaired:
-        checkedSHCopies.insert(path)
-      case .unavailable:
+      case .notApplicable, .clean, .repaired, .unavailable:
         break
       case .busy:
         throw MediaGenerationKitError.generationFailed(
-          "\(name)'s file is being changed by another app. Try again when it's done.")
-      case .unrepairable:
+          "\(name) is being changed by another app. Try again when it's done.")
+      case .readOnly:
         throw MediaGenerationKitError.generationFailed(
-          "\(name)'s file is damaged and can't be repaired. Delete it in Models and install it again.")
+          "\(name) needs repairing after an older Atelier rewrote it, but Atelier can't write to it. Make its drive or file writable and try again.")
+      case .unrepairable:
+        throw MediaGenerationKitError.generationFailed(Self.damagedMessage(name))
       }
     }
+  }
+
+  private nonisolated static func damagedMessage(_ name: String) -> String {
+    "\(name) is damaged and can't be repaired. Delete it in Models and install or download it again."
   }
 
   private func pipeline(for model: String) async throws -> MediaGenerationPipeline {

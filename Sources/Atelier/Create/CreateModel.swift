@@ -1973,6 +1973,9 @@ final class CreateModel {
     // Assigned after the last await, so callers pick a selection before the model picker redraws.
     self.models = models
     self.modelFiles = modelFiles
+    // At launch, after a folder comes or goes and after an import or copy (`afterChange`): looks
+    // for files an older engine's rewrite broke, reading only new or changed ones.
+    engine.scheduleModelFileScan(directories)
   }
 
   // MARK: - Settings
