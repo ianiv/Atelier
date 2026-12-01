@@ -6,10 +6,11 @@
 
   extension Automation {
     /// `--hf-link-check`: importing from Hugging Face links, against small public test repos.
-    /// Launch with an empty scratch folder as the only models folder, as argument defaults, so the
-    /// saved settings, ~/Atelier and the real models folder stay as they are:
+    /// Without folder flags it makes an empty temporary folder SCRATCH and makes it the only models
+    /// folder; a SCRATCH given as argument defaults must be inside a temporary folder, or it refuses
+    /// and changes nothing (`Automation.scratchModelFolders`):
     ///
-    ///   Atelier --hf-link-check -modelsDirectory SCRATCH -additionalModelsDirectories '()' \
+    ///   Atelier --hf-link-check [-modelsDirectory SCRATCH -additionalModelsDirectories '()'] \
     ///     [--import-lora] [--diffusers] [--gated] [--quit]
     ///
     /// Refuses unless SCRATCH is empty and the only folder. The token is kept in memory (from
@@ -41,7 +42,10 @@
           if args.contains("--quit") { exit(0) }
         }
         let fm = FileManager.default
-        let scratch = URL(fileURLWithPath: model.modelsDirectory, isDirectory: true).standardizedFileURL
+        // A temporary folder only: its own, or the one named on the command line (refused unless
+        // temporary), never the saved one.
+        let folders = await scratchModelFolders(model, count: 1, for: "--hf-link-check")
+        let scratch = folders[0].standardizedFileURL
         try? fm.createDirectory(at: scratch, withIntermediateDirectories: true)
         // `--fibo --resume` picks up a Fibo download an earlier run left in SCRATCH.
         guard args.contains("--resume") || ((try? fm.contentsOfDirectory(atPath: scratch.path)) ?? []).isEmpty else {

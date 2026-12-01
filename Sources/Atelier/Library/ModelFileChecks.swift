@@ -86,7 +86,7 @@ final nonisolated class ModelFileChecks: Sendable {
     switch outcome {
     case .clean, .repaired, .notApplicable: damage = nil
     case .unrepairable(let reason): damage = reason
-    case .unavailable, .busy, .readOnly: return false
+    case .unavailable, .busy, .readOnly, .needsRepair: return false
     }
     guard let stamp = Self.stamp(path) else { return false }
     entries.withLock { $0[path] = Entry(stamp: stamp, rulesVersion: rulesVersion, damage: damage) }

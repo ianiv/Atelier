@@ -48,6 +48,9 @@ nonisolated enum EightBitSHRepair {
     case unavailable
     /// Needs mending, but the file can't be written (a read-only volume, another user's file).
     case readOnly
+    /// Needs mending, but the caller didn't allow writing (a scripted run, outside a temporary
+    /// folder); left as it was.
+    case needsRepair(Int)
     /// Nothing to mend.
     case clean
     /// This many rows were mended.
@@ -230,7 +233,7 @@ nonisolated enum EightBitSHRepair {
   /// system's SQLite and the engine its own, and closing this connection drops the process's POSIX
   /// locks on the file, including any the engine's SQLite holds while it reads. Between runs the
   /// engine has no read open on a model file, so nothing is lost then.
-  static func repairIfNeeded(at path: String) -> Outcome {
+  static func repairIfNeeded(at path: String, allowsWrites: Bool = true) -> Outcome {
     guard FileManager.default.fileExists(atPath: path) else { return .unavailable }
     let rawQX = mayHoldRawQX(path)
     let name = (path as NSString).lastPathComponent
@@ -267,6 +270,18 @@ nonisolated enum EightBitSHRepair {
     case .success: break
     }
 
+    guard allowsWrites else {
+      // Checked like a repair would be, but nothing is locked or written.
+      let externalPath = path + "-tensordata"
+      let externalBytes = (try? FileManager.default.attributesOfItem(atPath: externalPath)[.size] as? Int64) ?? nil
+      let externalFile = FileHandle(forReadingAtPath: externalPath)
+      defer { try? externalFile?.close() }
+      guard case .success(let rows) = brokenRows(database, rawQX: rawQX) else { return .busy }
+      switch fixes(for: rows, externalBytes: externalBytes, ezm7Header: { Self.header(externalFile, $0) }) {
+      case .failure(let error): return outcome(error)
+      case .success: return .needsRepair(rows.count)
+      }
+    }
     // SQLite opens a file it can't write read-only without saying so.
     guard sqlite3_db_readonly(database, "main") != 1 else { return outcome(.readOnly) }
     // BEGIN IMMEDIATE takes the write lock now, so no other writer (another app's engine
@@ -290,12 +305,7 @@ nonisolated enum EightBitSHRepair {
     let externalFile = FileHandle(forReadingAtPath: externalPath)
     defer { try? externalFile?.close() }
     let fixes: [Fix]
-    switch Self.fixes(for: rows, externalBytes: externalBytes, ezm7Header: { offset in
-      guard let externalFile, (try? externalFile.seek(toOffset: offset)) != nil,
-            let bytes = try? externalFile.read(upToCount: 4), bytes.count == 4
-      else { return nil }
-      return bytes.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(as: Int32.self)) }
-    }) {
+    switch Self.fixes(for: rows, externalBytes: externalBytes, ezm7Header: { Self.header(externalFile, $0) }) {
     case .failure(let error): return rollBack(outcome(error))
     case .success(let found): fixes = found
     }
@@ -391,6 +401,13 @@ nonisolated enum EightBitSHRepair {
       }
     }
     return .success(rows)
+  }
+
+  /// The Int32 at `offset` in `-tensordata`: an ezm7 payload's compressed exponents size.
+  private static func header(_ file: FileHandle?, _ offset: UInt64) -> Int32? {
+    guard let file, (try? file.seek(toOffset: offset)) != nil, let bytes = try? file.read(upToCount: 4), bytes.count == 4
+    else { return nil }
+    return bytes.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(as: Int32.self)) }
   }
 
   private static func hasTable(_ table: String, _ database: OpaquePointer) -> Result<Bool, RepairError> {

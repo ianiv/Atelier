@@ -1903,7 +1903,7 @@ final class CreateModel {
   }
 
   /// Rereads the models when a models folder has come or gone since the last read.
-  private var isReloadingModels = false
+  private(set) var isReloadingModels = false
   private func checkModelsDirectories() async {
     guard !isReloadingModels else { return }
     let reachable = await reachableModelsDirectories()

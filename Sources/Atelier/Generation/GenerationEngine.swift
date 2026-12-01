@@ -1164,10 +1164,13 @@ actor GenerationEngine {
   }
 
   /// `EightBitSHRepair.repairIfNeeded` on a queue of its own, not the actor's thread.
+  /// A scripted run only mends files inside a temporary folder (`ScratchFolders`); others it
+  /// checks without writing.
   private nonisolated static func repair(_ path: String) async -> EightBitSHRepair.Outcome {
-    await withCheckedContinuation { continuation in
+    let allowsWrites = !Automation.isRequested || ScratchFolders.isTemporary(path)
+    return await withCheckedContinuation { continuation in
       DispatchQueue.global(qos: .userInitiated).async {
-        continuation.resume(returning: EightBitSHRepair.repairIfNeeded(at: path))
+        continuation.resume(returning: EightBitSHRepair.repairIfNeeded(at: path, allowsWrites: allowsWrites))
       }
     }
   }
@@ -1204,6 +1207,9 @@ actor GenerationEngine {
       case .busy:
         throw MediaGenerationKitError.generationFailed(
           "\(name) is being changed by another app. Try again when it's done.")
+      case .needsRepair:
+        throw MediaGenerationKitError.generationFailed(
+          "\(name) needs repairing, and a scripted run only changes model files inside a temporary folder. Run on a copy there.")
       case .readOnly:
         throw MediaGenerationKitError.generationFailed(
           "\(name) needs repairing after an older Atelier rewrote it, but Atelier can't write to it. Make its drive or file writable and try again.")
