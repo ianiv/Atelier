@@ -912,8 +912,9 @@ final class ModelLibrary {
 
   /// Whether `model` can get an 8-bit copy in `format`: an imported full-precision MOSS,
   /// MiniMax H3 (video or Image) or LongCat-Video Avatar model without that copy yet. MiniMax H3
-  /// and LongCat only get 8-bit S, the format Draw Things' own files of them use, and MiniMax H3 Image 4-bit S, 6-bit SH and 8-bit SH too, for its install. A copy whose file exists but isn't registered was interrupted, and making it
-  /// again resumes it.
+  /// and LongCat only get 8-bit S, the format Draw Things' own files of them use, and MiniMax H3 Image 4-bit S, 6-bit SH and 8-bit SH too, for its install. A copy left
+  /// unfinished (its partial file, or from before those, its file unregistered) was interrupted,
+  /// and making it again resumes it.
   func canMake8BitCopy(_ model: MediaGenerationResolvedModel, _ format: MOSSImporter.EightBit)
     -> Bool
   {
@@ -952,10 +953,17 @@ final class ModelLibrary {
   @concurrent private nonisolated static func quantize(
     _ source: String, to destination: String, format: MOSSImporter.EightBit, miniMaxH3: Bool,
     longCat: Bool = false, progress: @escaping @Sendable (Float) -> Void
-  ) async {
-    MOSSImporter.quantize(
-      source, to: destination, format: format, miniMaxH3: miniMaxH3, longCat: longCat,
-      progress: progress)
+  ) async -> MOSSImporter.QuantizeError? {
+    do {
+      try MOSSImporter.quantize(
+        source, to: destination, format: format, miniMaxH3: miniMaxH3, longCat: longCat,
+        progress: progress)
+      return nil
+    } catch let error as MOSSImporter.QuantizeError {
+      return error
+    } catch {
+      return .writeFailed("", error.localizedDescription)
+    }
   }
 
   /// Writes `<name>_q8p.ckpt` or `<name>_i8x.ckpt` to `addFolder`, about half the model's size,
@@ -979,11 +987,16 @@ final class ModelLibrary {
       }
     }
     Task {
-      await Self.quantize(
+      // Written under a partial name and renamed when whole (`MOSSImporter.quantize`), so it's
+      // registered only once every tensor is in it.
+      let failure = await Self.quantize(
         source, to: destination, format: format,
         miniMaxH3: specification.version == .minimaxH3 || specification.version == .minimaxH3Image,
         longCat: specification.version == .longcatVideoAvatar1_5, progress: progress)
-      if FileManager.default.fileExists(atPath: destination) {
+      if let failure {
+        Log.library.error("\(format.title, privacy: .public) copy of \(model.file, privacy: .public) failed: \(String(describing: failure), privacy: .public)")
+        errorMessage = "Couldn't write the \(format.title) copy of \(model.name). \(failure.localizedDescription)"
+      } else if FileManager.default.fileExists(atPath: destination) {
         specification.file = output
         specification.name = "\(model.name) (\(format.title))"
         do {
@@ -992,7 +1005,7 @@ final class ModelLibrary {
           errorMessage = "Couldn't list the \(format.title) copy of \(model.name): \(error.localizedDescription)"
         }
       } else {
-        errorMessage = "Couldn't write an \(format.title) copy of \(model.name)."
+        errorMessage = "Couldn't write the \(format.title) copy of \(model.name)."
       }
       await afterChange()
       quantizing[output] = nil
