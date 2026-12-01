@@ -202,12 +202,19 @@ nonisolated enum MOSSImporter {
       throw QuantizeError.outputExists((output as NSString).lastPathComponent)
     }
     var unreadable: String?
+    var sourceMissing = false
     var partialOpened = true
     let graph = DynamicGraph()
     let sourceOpened = try graph.openStore(
       path, flags: .readOnly, externalStore: TensorData.externalStore(filePath: path)
     ) { store in
       let keys = store.keys
+      // s4nnc opens a missing, unmounted or non-SQLite file as an empty store: nothing to copy is
+      // a source that couldn't be read, not a finished copy.
+      guard !keys.isEmpty else {
+        sourceMissing = true
+        return
+      }
       let opened = try graph.openStore(partial) { out in
         let written = Set(out.keys)
         func write(_ key: String, _ tensor: AnyTensor, _ codec: DynamicGraph.Store.Codec = []) throws {
@@ -274,7 +281,11 @@ nonisolated enum MOSSImporter {
       }
       if case .failure = opened { partialOpened = false }
     }
-    if case .failure = sourceOpened { throw QuantizeError.unreadable((path as NSString).lastPathComponent) }
+    // Kept: the partial file may be a copy to resume once the source is back.
+    if case .failure = sourceOpened { sourceMissing = true }
+    if sourceMissing {
+      throw QuantizeError.sourceMissing((path as NSString).lastPathComponent)
+    }
     guard partialOpened else {
       throw QuantizeError.writeFailed("", "couldn't open \((partial as NSString).lastPathComponent)")
     }
@@ -319,6 +330,7 @@ nonisolated enum MOSSImporter {
 
   enum QuantizeError: LocalizedError, Equatable {
     case unreadable(String)
+    case sourceMissing(String)
     case writeFailed(String, String)
     case incomplete(String, count: Int)
     case outputExists(String)
@@ -327,6 +339,7 @@ nonisolated enum MOSSImporter {
     var errorDescription: String? {
       switch self {
       case .unreadable(let key): "The model's \(key) couldn't be read, so its file may be damaged."
+      case .sourceMissing(let name): "\(name) couldn't be read. Check that its drive is connected and try again."
       case .writeFailed(_, let reason): "Writing it failed (\(reason)). Check there's room on the drive and try again: it picks up where it stopped."
       case .incomplete(let key, let count): "\(count) of the model's tensors, \(key) among them, didn't get written."
       case .outputExists(let name): "\(name) is already there. Move it to the Trash and try again."

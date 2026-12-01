@@ -111,9 +111,8 @@ actor GenerationEngine {
   /// references, for the models in `versionsWithInputDependentWeights`; see
   /// `dropCachedModelsIfInputsChanged`. Missing means unknown.
   private var cachedWithReferences: [String: Bool] = [:]
-  /// The 8-bit SH files `repairEightBitSHIfNeeded` last left sound, by path, with their
-  /// `fileStamp` then.
-  private var checkedEightBitSH: [String: String] = [:]
+  /// The SH copies `repairSHCopiesIfNeeded` has looked at in this run, by path.
+  private var checkedSHCopies: Set<String> = []
 
   private var isRunning = false
   private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -268,7 +267,7 @@ actor GenerationEngine {
     {
       throw MediaGenerationKitError.generationFailed(ModelDefaults.missingFilesMessage(model: specification.name, files: missing))
     }
-    try repairEightBitSHIfNeeded([request.model] + (request.configuration.refinerModel.map { [$0] } ?? []))
+    try await repairSHCopiesIfNeeded([request.model] + (request.configuration.refinerModel.map { [$0] } ?? []))
     let pipeline = try await pipeline(for: request.model)
     await applyPerformanceSettings(using: pipeline)
     await dropCachedModelsIfInputsChanged(request)
@@ -974,6 +973,7 @@ actor GenerationEngine {
   func checkReflectedFields(model: String, steps: Int) async throws -> [ReflectedField] {
     await waitForTurn()
     defer { endTurn() }
+    try await repairSHCopiesIfNeeded([model])
     var pipeline = try await pipeline(for: model)
     await applyPerformanceSettings(using: pipeline)
     pipeline.configuration.steps = steps
@@ -1100,18 +1100,25 @@ actor GenerationEngine {
     return context.makeImage()
   }
 
-  /// Mends any of `models` that is an 8-bit SH copy the engine's external-store rewrite broke
-  /// (`EightBitSHRepair`), before the engine loads it, in the engine's turn so no run here has the
-  /// file open. A file found sound isn't looked at again until its size or date changes (the
-  /// engine's own rewrite changes both).
-  private func repairEightBitSHIfNeeded(_ models: [String]) throws {
-    for model in models where EightBitSHRepair.isEightBitSH(model) {
+  /// Mends any of `models` that is an SH copy the engine's external-store rewrite broke
+  /// (`EightBitSHRepair`), in the engine's turn, so no run here is reading it. Each file is looked
+  /// at once per run, before the engine first loads it: afterwards the engine (and its weights
+  /// cache) may hold it open, and closing another SQLite connection to it would drop the locks the
+  /// engine's own SQLite holds; and files the engine rewrites itself now come out sound. The check
+  /// runs on a queue of its own, not the actor's thread.
+  private func repairSHCopiesIfNeeded(_ models: [String]) async throws {
+    for model in models where EightBitSHRepair.appliesTo(model) {
       let path = ModelZoo.filePathForModelDownloaded(model)
-      if let stamp = checkedEightBitSH[path], stamp == Self.fileStamp(path) { continue }
+      guard !checkedSHCopies.contains(path) else { continue }
+      let outcome = await withCheckedContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+          continuation.resume(returning: EightBitSHRepair.repairIfNeeded(at: path))
+        }
+      }
       let name = ModelZoo.specificationForModel(model)?.name ?? model
-      switch EightBitSHRepair.repairIfNeeded(at: path) {
+      switch outcome {
       case .notApplicable, .clean, .repaired:
-        checkedEightBitSH[path] = Self.fileStamp(path)
+        checkedSHCopies.insert(path)
       case .busy:
         throw MediaGenerationKitError.generationFailed(
           "\(name)'s file is being changed by another app. Try again when it's done.")
@@ -1120,16 +1127,6 @@ actor GenerationEngine {
           "\(name)'s file is damaged and can't be repaired. Delete it in Models and install it again.")
       }
     }
-  }
-
-  /// The sizes and dates of a model file and its `-tensordata`, for `repairEightBitSHIfNeeded`.
-  private nonisolated static func fileStamp(_ path: String) -> String {
-    [path, TensorData.externalStore(filePath: path)].map { file in
-      let attributes = try? FileManager.default.attributesOfItem(atPath: file)
-      let size = (attributes?[.size] as? Int64).map(String.init) ?? "-"
-      let date = (attributes?[.modificationDate] as? Date).map { String($0.timeIntervalSinceReferenceDate) } ?? "-"
-      return size + "@" + date
-    }.joined(separator: "|")
   }
 
   private func pipeline(for model: String) async throws -> MediaGenerationPipeline {

@@ -149,12 +149,31 @@ import Testing
     writer.compile(inputs: input)
     writer.weight.copy(from: Tensor<Float16>(Self.weights().map(Float16.init), .CPU, .NC(Self.n, Self.k)))
     graph.openStore(path) { $0.write("dense", model: writer, codec: [.i8x(.hadamard256), .ezm7]) }
+    // A matrix whose rows don't divide into 256, as H3 Image's proj_in: written by the ezm7
+    // fallback, which has to come out of the rewrite marked external too (s4nnc's
+    // `ezm7EncodeWithExternalStore`), or its offset and length are decoded as ezm7 data.
+    let oddWidth = 96
+    let oddInput = graph.variable(Tensor<Float16>(Self.inputs(m).prefix(m * oddWidth).map(Float16.init), .CPU, .NC(m, oddWidth)).toGPU(0))
+    let oddWeights = Array(Self.weights().prefix(Self.n * oddWidth))
+    let oddWriter = Dense(count: Self.n, noBias: true)
+    oddWriter.compile(inputs: oddInput)
+    oddWriter.weight.copy(from: Tensor<Float16>(oddWeights.map(Float16.init), .CPU, .NC(Self.n, oddWidth)))
+    graph.openStore(path) { $0.write("odd", model: oddWriter, codec: [.i8x(.hadamard256), .ezm7]) }
+    var oddReference = [Float](repeating: 0, count: m * Self.n)
+    let oddX = Array(Self.inputs(m).prefix(m * oddWidth))
+    for i in 0..<m {
+      for j in 0..<Self.n {
+        oddReference[i * Self.n + j] = (0..<oddWidth).reduce(0) { $0 + oddX[i * oddWidth + $1] * oddWeights[j * oddWidth + $1] }
+      }
+    }
     TensorData.makeExternalData(for: path, graph: graph)
     #expect(TensorData.externalStoreExists(filePath: path))
     graph.openStore(path, flags: .readOnly, externalStore: externalStore) { store in
       let codecs = store.keys.compactMap { store.codec(for: $0) }
       #expect(codecs.contains([.i8x(.hadamard256), .externalData]))
+      #expect(codecs.contains([.ezm7, .externalData]))
       #expect(!codecs.contains(.externalData), "a matrix was moved out raw")
+      #expect(!codecs.contains(.ezm7), "an ezm7 matrix in -tensordata isn't marked external")
     }
     let reads: [(String, DynamicGraph.Store.Codec)] = [
       ("fread", [.jit, .i8x, .ezm7, .externalData]),
@@ -172,6 +191,14 @@ import Testing
       let y = reader(inputs: input)[0].as(of: Float16.self).toCPU()
       let error = Self.relativeError((0..<(m * Self.n)).map { Float(y[$0 / Self.n, $0 % Self.n]) }, reference)
       #expect(error < 0.05, "8-bit SH after the external-store rewrite, read \(label): \(error)")
+      let oddReader = Dense(count: Self.n, noBias: true)
+      oddReader.compile(inputs: oddInput)
+      graph.openStore(path, flags: .readOnly, externalStore: externalStore) {
+        $0.read("odd", model: oddReader, codec: codec)
+      }
+      let oddY = oddReader(inputs: oddInput)[0].as(of: Float16.self).toCPU()
+      let oddError = Self.relativeError((0..<(m * Self.n)).map { Float(oddY[$0 / Self.n, $0 % Self.n]) }, oddReference)
+      #expect(oddError < 0.02, "ezm7 matrix after the external-store rewrite, read \(label): \(oddError)")
     }
   }
 

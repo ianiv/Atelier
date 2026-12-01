@@ -1,36 +1,44 @@
 import Foundation
 import SQLite3
 
-/// Mends 8-bit SH copies (`_i8xh.ckpt`) that the engine's external-store rewrite broke, so they
-/// load again without being made again (the MiniMax H3 Image download is 40 GB).
+/// Mends 8-bit SH and 6-bit SH copies (`_i8xh.ckpt`, `_i6xh.ckpt`, which only Atelier's MiniMax H3
+/// Image install writes) that the engine's external-store rewrite broke, so they load again without
+/// being made again (the download is 40 GB), and recognizes the ones it can't mend.
 ///
 /// The rewrite (`TensorData.makeExternalData`, run when JIT Weights Loading is Always or Always
 /// (Partial), when Automatic picks it on a Mac with less memory, or by another app sharing the
 /// folder) reads each matrix with `.jit` and writes it back with `.externalData`. Before Atelier's
-/// s4nnc fork passed an already-rotated tensor through `i8xEncodeHadamard256` (as `i8xEncode`
-/// and `i8xXEncode` always did), that encoder turned the QX tensor away and ccv's
-/// `ccv_nnc_tensor_write` stored it as it was: no codec, the in-memory datatype (QX row-wise,
-/// `CCV_QX | CCV_NNC_QX_8I_ROWWISE` over 16F) and reserved (`CCV_NNC_QX_8I_ROWWISE_HADAMARD_256`).
-/// The first rewrite leaves those rows in the file itself (identifier 0); the file is then still
-/// bigger than its `-tensordata`, so the next load rewrites again and moves them out raw through
-/// s4nnc's `encodeWithExternalStore` (identifier `0x1000_0000`, the data an offset and length).
-/// Loading either into a Float16 parameter fails: an assertion in `ccv_nnc_tensor_read`, or a
-/// SIGBUS writing into the read-only mapping (`ezm7Decode`).
+/// s4nnc fork fixed them, two of s4nnc's encoders got that wrong:
 ///
-/// The bytes are right: a QX row-wise tensor's data is the i8x payload itself (`i8xDecodeJit`
-/// copies the payload straight into one, and `i8xEncode`'s QX pass-through copies it straight
-/// back). Only the row's codec and type are wrong, so the repair rewrites those two columns, as
-/// the fixed encoder would have written them: identifier `0x8a1e9b` with the Hadamard bit (plus
-/// the external bit for a row in `-tensordata`), datatype 16F and reserved 0. Nothing in
-/// `-tensordata` changes.
+/// - `i8xEncodeHadamard256` turned an already-rotated QX tensor away (`i8xEncode` and `i8xXEncode`
+///   pass theirs through), so ccv's `ccv_nnc_tensor_write` stored 8-bit SH matrices as they were:
+///   no codec, the in-memory datatype (`CCV_QX | CCV_NNC_QX_8I_ROWWISE` over 16F) and reserved
+///   (`CCV_NNC_QX_8I_ROWWISE_HADAMARD_256`). The bytes are right: a QX row-wise tensor's data is
+///   the i8x payload itself (`i8xDecodeJit` copies the payload straight into one). Mended by giving
+///   the row the identifier the fixed encoder writes, `0x8a1e9b` with the Hadamard bit, and
+///   datatype 16F with reserved 0.
+/// - `ezm7EncodeWithExternalStore` wrote the payload to `-tensordata` and the offset and length to
+///   the row, but never set the external bit. Matrices reach it as the fallback for rows that
+///   don't divide into 256-value blocks (H3 Image's `proj_in`). Read back as inline ezm7, those 16
+///   bytes are decoded as compressed data: a wild write in `ezm7Decode` (SIGBUS). The payload in
+///   `-tensordata` is right; the row only needs the external bit (`0x1000_0511`).
 ///
-/// It only acts on a file named `_i8xh.ckpt` (only Atelier's H3 Image install writes them) whose
-/// rows with no codec and a QX type all have exactly that shape and the size the payload must have;
-/// anything else is left alone and reported. All rows change in one transaction, so it's done
-/// whole or not at all, and a file that has none is left untouched (it isn't even locked).
+/// The first rewrite leaves the raw QX rows in the file itself (identifier 0), so the file is still
+/// bigger than its `-tensordata` and the next load rewrites it again: the raw QX rows move out
+/// through `encodeWithExternalStore` (identifier `0x1000_0000`), harmless, but the ezm7 rows are
+/// read as inline ezm7, decoded from their 16 bytes into garbage and written back as that garbage,
+/// and the first rewrite's `-tensordata` (the only copy of their weights) is truncated. A file with
+/// raw QX rows in `-tensordata` and ezm7 rows missing the external bit has been through that, and
+/// is reported as damaged rather than mended.
+///
+/// Only rows with exactly those shapes are touched: raw QX rows must have the payload size their
+/// shape needs, and an ezm7 row's 16 bytes must point at an ezm7 payload in `-tensordata` whose
+/// header matches its size (a real inline ezm7 payload holds a byte per value, so a matrix's can't
+/// be 16 bytes). Anything else is left alone and reported. All rows change in one transaction, so
+/// it's done whole or not at all, and a file with nothing to mend isn't even locked.
 nonisolated enum EightBitSHRepair {
   enum Outcome: Equatable {
-    /// Not an 8-bit SH file, or not a tensor store.
+    /// Not an 8-bit SH or 6-bit SH file, or not a tensor store.
     case notApplicable
     /// Nothing to mend.
     case clean
@@ -38,40 +46,56 @@ nonisolated enum EightBitSHRepair {
     case repaired(Int)
     /// Another connection held the file, so it was left as it was.
     case busy
-    /// Broken in a way this doesn't recognize, left as it was.
+    /// Broken in a way this can't mend (or doesn't recognize), left as it was.
     case unrepairable(String)
   }
 
-  // ccv's values (ccv.h, ccv_nnc.h) and s4nnc's codec identifiers (Store.swift).
-  static let qxType: Int64 = 0x40000  // CCV_QX
-  static let rowwiseSubtype: Int64 = 0x900  // CCV_NNC_QX_8I_ROWWISE
-  static let float16Type: Int64 = 0x20000  // CCV_16F
-  static let hadamard256Reserved: Int64 = 0x100  // CCV_NNC_QX_8I_ROWWISE_HADAMARD_256
-  static let i8xIdentifier: Int64 = 0x8a_1e9b
-  static let hadamardIdentifier: Int64 = 0x0100_0000  // i8xHadamard256Identifier
+  // ccv's values (ccv.h, ccv_nnc.h, ccv_nnc_tensor_io.c) and s4nnc's codec identifiers (Store.swift).
+  static let qxType: Int64 = 0x40000 // CCV_QX
+  static let rowwiseSubtype: Int64 = 0x900 // CCV_NNC_QX_8I_ROWWISE
+  static let float16Type: Int64 = 0x20000 // CCV_16F
+  static let hadamard256Reserved: Int64 = 0x100 // CCV_NNC_QX_8I_ROWWISE_HADAMARD_256
+  static let splitFormat: Int64 = 1 << 32 // CCV_NNC_TENSOR_IO_SPLIT_FORMAT
+  static let i8xIdentifier: Int64 = 0x8A_1E9B
+  static let ezm7Identifier: Int64 = 0x511
+  static let hadamardIdentifier: Int64 = 0x0100_0000 // i8xHadamard256Identifier
   static let externalIdentifier: Int64 = 0x1000_0000
+  /// `DynamicGraph._Store.writeBytes` starts each payload at a multiple of the store's chunk size
+  /// (`openStore`'s default, which the engine's rewrite uses).
+  static let externalAlignment: UInt64 = 16384
 
-  static func isEightBitSH(_ path: String) -> Bool {
-    path.hasSuffix("_" + MOSSImporter.EightBit.rowwise8BitHadamard.fileSuffix)
+  /// Whether the repair looks at `path`: Atelier's own SH copies.
+  static func appliesTo(_ path: String) -> Bool {
+    [MOSSImporter.EightBit.rowwise8BitHadamard, .rowwise6BitHadamard].contains { path.hasSuffix("_" + $0.fileSuffix) }
   }
 
-  /// A row with no codec and a QX type: what the broken rewrite left.
+  enum Damage: Equatable {
+    /// An 8-bit SH matrix stored as its in-memory QX tensor.
+    case rawQX
+    /// An ezm7 row in `-tensordata` without the external bit.
+    case ezm7NotMarkedExternal
+  }
+
+  /// A row with one of the shapes the rewrite left.
   struct Row: Equatable {
     var name: String
     var type: Int64
+    var format: Int64 = 0
     var datatype: Int64
     var dimensions: [Int]
-    /// The payload's size in the file: the row's data and any `tensor_splits` parts (ccv splits
-    /// a payload too big for one blob).
+    /// The payload's size in the file: the row's data and, for a split row, its `tensor_splits`
+    /// parts (ccv splits a payload too big for one blob).
     var payloadBytes: Int
-    /// The offset and length a row in `-tensordata` points at, when its data is those 16 bytes.
-    var external: (offset: UInt64, length: UInt64)?
+    /// The offset and length the row points at, when its data is those 16 bytes.
+    var external: Pointer?
 
-    static func == (a: Row, b: Row) -> Bool {
-      a.name == b.name && a.type == b.type && a.datatype == b.datatype && a.dimensions == b.dimensions
-        && a.payloadBytes == b.payloadBytes && a.external?.offset == b.external?.offset
-        && a.external?.length == b.external?.length
+    struct Pointer: Equatable {
+      var offset: UInt64
+      var length: UInt64
     }
+
+    var identifier: Int64 { (type >> 32) & 0xFFFF_FFFF }
+    var damage: Damage { identifier == ezm7Identifier ? .ezm7NotMarkedExternal : .rawQX }
   }
 
   /// A mended row's new columns.
@@ -84,66 +108,114 @@ nonisolated enum EightBitSHRepair {
   /// `ccv_nnc_tensor_data_size_without_padding` counts them for `CCV_NNC_QX_8I_ROWWISE`: the int8
   /// values padded to 128, then one scale per row.
   static func payloadBytes(_ dimensions: [Int]) -> Int? {
-    guard dimensions.count > 1, let rowLength = dimensions.last, rowLength > 0, dimensions.allSatisfy({ $0 > 0 }) else { return nil }
+    guard dimensions.count > 1, let rowLength = dimensions.last, let count = elementCount(dimensions), count % rowLength == 0 else { return nil }
+    return ((count + 127) & -128) + (count / rowLength) * 2
+  }
+
+  static func elementCount(_ dimensions: [Int]) -> Int? {
+    guard !dimensions.isEmpty, dimensions.allSatisfy({ $0 > 0 }) else { return nil }
     let (count, overflow) = dimensions.reduce((1, false)) { partial, dimension in
       let (product, overflowed) = partial.0.multipliedReportingOverflow(by: dimension)
       return (product, partial.1 || overflowed)
     }
-    guard !overflow, count % rowLength == 0 else { return nil }
-    return ((count + 127) & -128) + (count / rowLength) * 2
+    return overflow ? nil : count
   }
 
   /// What `row` becomes, or why it can't be mended. `externalBytes` is the size of `-tensordata`,
-  /// nil when there's none.
-  static func fix(for row: Row, externalBytes: Int64?) -> Result<Fix, RepairError> {
-    let identifier = (row.type >> 32) & 0xffff_ffff
-    let datatype = row.datatype & 0xffff_ffff
-    let reserved = (row.datatype >> 32) & 0xffff_ffff
+  /// nil when there's none; `ezm7Header` reads the Int32 at an offset in it (ezm7's compressed
+  /// exponents size).
+  static func fix(for row: Row, externalBytes: Int64?, ezm7Header: (UInt64) -> Int32?) -> Result<Fix, RepairError> {
     let unexpected = RepairError.unexpectedRow(row.name)
-    // QX row-wise int8 over 16F (what the H3 Image install writes), rotated: never stored this way
-    // on purpose, since the rotation lives in the codec's identifier, not the stored type.
-    guard identifier == 0 || identifier == externalIdentifier,
-          datatype & 0xff000 == qxType, datatype & 0xf00 == rowwiseSubtype,
-          (datatype & 0xff) << 12 == float16Type, reserved == hadamard256Reserved,
-          // Only rotated rows of whole 256-value blocks can have that reserved.
-          let rowLength = row.dimensions.last, rowLength % 256 == 0,
-          let expected = payloadBytes(row.dimensions)
-    else { return .failure(unexpected) }
-    if identifier == externalIdentifier {
-      guard let external = row.external, row.payloadBytes == 16 else { return .failure(unexpected) }
+    func pointsIntoStore(_ external: Row.Pointer, length: UInt64?) -> Result<Void, RepairError> {
       guard let externalBytes else { return .failure(.missingExternalStore) }
-      guard external.length == UInt64(expected),
-            external.offset.addingReportingOverflow(external.length).overflow == false,
+      guard length.map({ external.length == $0 }) ?? true, external.length > 0,
+            !external.offset.addingReportingOverflow(external.length).overflow,
             external.offset + external.length <= UInt64(max(externalBytes, 0))
       else { return .failure(.wrongSize(row.name)) }
-    } else {
-      guard row.payloadBytes == expected else { return .failure(.wrongSize(row.name)) }
+      return .success(())
     }
-    let newIdentifier = i8xIdentifier | hadamardIdentifier | (identifier & externalIdentifier)
-    return .success(Fix(type: (newIdentifier << 32) | (row.type & 0xffff_ffff), datatype: float16Type))
+    switch row.damage {
+    case .ezm7NotMarkedExternal:
+      // `ezm7Encode`'s payload is a 4-byte exponents size, the zipped exponents, then a byte per
+      // value: never 16 bytes for more than 12 values. Its matrices have rows that didn't divide
+      // into 256 (squeezed to more than one axis, or the rewrite wouldn't have moved them).
+      guard row.payloadBytes == 16, let external = row.external, row.dimensions.filter({ $0 > 1 }).count > 1,
+            let count = elementCount(row.dimensions), count > 12, row.datatype == float16Type
+      else { return .failure(unexpected) }
+      if case .failure(let error) = pointsIntoStore(external, length: nil) { return .failure(error) }
+      guard external.offset % externalAlignment == 0, external.length >= UInt64(count) + 4,
+            let zipped = ezm7Header(external.offset), zipped >= 0,
+            UInt64(zipped) + 4 + UInt64(count) == external.length
+      else { return .failure(.wrongSize(row.name)) }
+      return .success(Fix(type: ((ezm7Identifier | externalIdentifier) << 32) | (row.type & 0xFFFF_FFFF), datatype: row.datatype))
+    case .rawQX:
+      let identifier = row.identifier
+      let datatype = row.datatype & 0xFFFF_FFFF
+      let reserved = (row.datatype >> 32) & 0xFFFF_FFFF
+      // QX row-wise int8 over 16F (what the H3 Image install writes), rotated: never stored this
+      // way on purpose, since the rotation lives in the codec's identifier, not the stored type.
+      guard identifier == 0 || identifier == externalIdentifier,
+            datatype & 0xFF000 == qxType, datatype & 0xF00 == rowwiseSubtype,
+            (datatype & 0xFF) << 12 == float16Type, reserved == hadamard256Reserved,
+            // Only rotated rows of whole 256-value blocks can have that reserved.
+            let rowLength = row.dimensions.last, rowLength % 256 == 0,
+            let expected = payloadBytes(row.dimensions)
+      else { return .failure(unexpected) }
+      if identifier == externalIdentifier {
+        guard let external = row.external, row.payloadBytes == 16 else { return .failure(unexpected) }
+        if case .failure(let error) = pointsIntoStore(external, length: UInt64(expected)) { return .failure(error) }
+      } else {
+        guard row.payloadBytes == expected else { return .failure(.wrongSize(row.name)) }
+      }
+      let newIdentifier = i8xIdentifier | hadamardIdentifier | (identifier & externalIdentifier)
+      return .success(Fix(type: (newIdentifier << 32) | (row.type & 0xFFFF_FFFF), datatype: float16Type))
+    }
+  }
+
+  /// The fixes for all of `rows`, or why the file can't be mended.
+  static func fixes(for rows: [Row], externalBytes: Int64?, ezm7Header: (UInt64) -> Int32?) -> Result<[Fix], RepairError> {
+    // Raw QX rows in -tensordata mean the rewrite ran twice; the second time re-encoded the ezm7
+    // rows from their 16 bytes, so their weights are gone (see the type's comment).
+    if let lost = rows.first(where: { $0.damage == .ezm7NotMarkedExternal }),
+       rows.contains(where: { $0.damage == .rawQX && $0.identifier == externalIdentifier })
+    {
+      return .failure(.weightsLost(lost.name))
+    }
+    var fixes: [Fix] = []
+    for row in rows {
+      switch fix(for: row, externalBytes: externalBytes, ezm7Header: ezm7Header) {
+      case .failure(let error): return .failure(error)
+      case .success(let fix): fixes.append(fix)
+      }
+    }
+    return .success(fixes)
   }
 
   enum RepairError: Error, Equatable, CustomStringConvertible {
     case unexpectedRow(String)
     case wrongSize(String)
     case missingExternalStore
+    case weightsLost(String)
+    case busy
     case sqlite(String)
 
     var description: String {
       switch self {
-      case .unexpectedRow(let name): "\(name) isn't stored the way the rewrite breaks 8-bit SH tensors"
+      case .unexpectedRow(let name): "\(name) isn't stored the way the rewrite breaks tensors"
       case .wrongSize(let name): "\(name)'s data isn't the size its shape needs"
       case .missingExternalStore: "its -tensordata file is missing"
+      case .weightsLost(let name): "the rewrite ran twice and re-encoded \(name) from its offset, so its weights are lost"
+      case .busy: "another connection holds the file"
       case .sqlite(let message): message
       }
     }
   }
 
-  /// Mends the file at `path` if it's an 8-bit SH copy the rewrite broke; see the type's comment.
-  /// Call it only where nothing else in the app has the file open for writing: before the engine
-  /// loads it, in the engine's turn.
+  /// Mends the file at `path` if it's an SH copy the rewrite broke; see the type's comment. Call it
+  /// only before the engine first loads the file in this run: closing this connection drops the
+  /// process's POSIX locks on the file, including any the engine's own SQLite holds on it.
   static func repairIfNeeded(at path: String) -> Outcome {
-    guard isEightBitSH(path), FileManager.default.fileExists(atPath: path) else { return .notApplicable }
+    guard appliesTo(path), FileManager.default.fileExists(atPath: path) else { return .notApplicable }
     let name = (path as NSString).lastPathComponent
     var database: OpaquePointer?
     // Read-write but never create, and no journal mode change: s4nnc's stores use the default
@@ -153,57 +225,65 @@ nonisolated enum EightBitSHRepair {
       return .notApplicable
     }
     defer { sqlite3_close(database) }
-    sqlite3_busy_timeout(database, 2000)
-    guard hasTable("tensors", database) else { return .notApplicable }
+    // Short: this runs before a generation, and another writer means another app is rewriting the
+    // file, which takes minutes, not moments.
+    sqlite3_busy_timeout(database, 250)
+    func outcome(_ error: RepairError) -> Outcome {
+      if error == .busy { return .busy }
+      Log.library.error("SH copy \(name, privacy: .public) left as it was: \(error.description, privacy: .public)")
+      return .unrepairable(error.description)
+    }
+    switch hasTable("tensors", database) {
+    case .failure(let error): return outcome(error)
+    case .success(false): return .notApplicable
+    case .success(true): break
+    }
 
     // Looking needs no lock beyond a read; most files have nothing to mend.
     switch brokenRows(database) {
-    case .failure(let error):
-      Log.library.error("8-bit SH check of \(name, privacy: .public) failed: \(error.description, privacy: .public)")
-      return .unrepairable(error.description)
-    case .success(let rows) where rows.isEmpty:
-      return .clean
-    case .success:
-      break
+    case .failure(let error): return outcome(error)
+    case .success(let rows) where rows.isEmpty: return .clean
+    case .success: break
     }
 
     // BEGIN IMMEDIATE takes the write lock now, so no other writer (another app's engine
     // rewriting the file) can come between the check and the change.
     guard sqlite3_exec(database, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else {
-      let busy = sqlite3_errcode(database) == SQLITE_BUSY || sqlite3_errcode(database) == SQLITE_LOCKED
-      Log.library.error("8-bit SH repair of \(name, privacy: .public) couldn't lock the file: \(message(database), privacy: .public)")
-      return busy ? .busy : .unrepairable(message(database))
+      return outcome(isBusy(database) ? .busy : .sqlite(message(database)))
     }
-    func rollBack(_ outcome: Outcome) -> Outcome {
+    func rollBack(_ result: Outcome) -> Outcome {
       sqlite3_exec(database, "ROLLBACK", nil, nil, nil)
-      return outcome
+      return result
     }
     // Again inside the transaction: what's there now is what gets changed.
     let rows: [Row]
     switch brokenRows(database) {
-    case .failure(let error): return rollBack(.unrepairable(error.description))
+    case .failure(let error): return rollBack(outcome(error))
     case .success(let found): rows = found
     }
     guard !rows.isEmpty else { return rollBack(.clean) }
     let externalPath = path + "-tensordata"
     let externalBytes = (try? FileManager.default.attributesOfItem(atPath: externalPath)[.size] as? Int64) ?? nil
-    var fixes: [(Row, Fix)] = []
-    for row in rows {
-      switch fix(for: row, externalBytes: externalBytes) {
-      case .failure(let error):
-        Log.library.error("8-bit SH repair of \(name, privacy: .public) left the file as it was: \(error.description, privacy: .public)")
-        return rollBack(.unrepairable(error.description))
-      case .success(let fix):
-        fixes.append((row, fix))
-      }
+    let externalFile = FileHandle(forReadingAtPath: externalPath)
+    defer { try? externalFile?.close() }
+    let fixes: [Fix]
+    switch Self.fixes(for: rows, externalBytes: externalBytes, ezm7Header: { offset in
+      guard let externalFile, (try? externalFile.seek(toOffset: offset)) != nil,
+            let bytes = try? externalFile.read(upToCount: 4), bytes.count == 4
+      else { return nil }
+      return bytes.withUnsafeBytes { Int32(littleEndian: $0.loadUnaligned(as: Int32.self)) }
+    }) {
+    case .failure(let error): return rollBack(outcome(error))
+    case .success(let found): fixes = found
     }
     var update: OpaquePointer?
     guard sqlite3_prepare_v2(
       database, "UPDATE tensors SET type = ?1, datatype = ?2 WHERE name = ?3 AND type = ?4 AND datatype = ?5", -1,
-      &update, nil) == SQLITE_OK
-    else { return rollBack(.unrepairable(message(database))) }
+      &update, nil
+    ) == SQLITE_OK
+    else { return rollBack(outcome(.sqlite(message(database)))) }
     defer { sqlite3_finalize(update) }
-    for (row, fix) in fixes {
+    for (row, fix) in zip(rows, fixes) {
       sqlite3_reset(update)
       sqlite3_bind_int64(update, 1, fix.type)
       sqlite3_bind_int64(update, 2, fix.datatype)
@@ -211,43 +291,44 @@ nonisolated enum EightBitSHRepair {
       sqlite3_bind_int64(update, 4, row.type)
       sqlite3_bind_int64(update, 5, row.datatype)
       guard sqlite3_step(update) == SQLITE_DONE, sqlite3_changes(database) == 1 else {
-        Log.library.error("8-bit SH repair of \(name, privacy: .public) failed at \(row.name, privacy: .public): \(message(database), privacy: .public)")
-        return rollBack(.unrepairable(message(database)))
+        return rollBack(outcome(isBusy(database) ? .busy : .sqlite("\(row.name): \(message(database))")))
       }
     }
     guard sqlite3_exec(database, "COMMIT", nil, nil, nil) == SQLITE_OK else {
-      let busy = sqlite3_errcode(database) == SQLITE_BUSY
-      Log.library.error("8-bit SH repair of \(name, privacy: .public) couldn't commit: \(message(database), privacy: .public)")
-      return rollBack(busy ? .busy : .unrepairable(message(database)))
+      return rollBack(outcome(isBusy(database) ? .busy : .sqlite(message(database))))
     }
-    let inStore = fixes.filter { $0.0.external != nil }.count
+    let qx = rows.filter { $0.damage == .rawQX }
+    let inStore = qx.filter { $0.external != nil }.count
+    let ezm7 = rows.count - qx.count
     Log.library.notice(
-      "Repaired 8-bit SH \(name, privacy: .public): \(fixes.count) tensors (\(inStore) in -tensordata) given back their i8x codec")
-    return .repaired(fixes.count)
+      "Repaired SH copy \(name, privacy: .public): \(qx.count) 8-bit SH tensors (\(inStore) in -tensordata) given back their i8x codec, \(ezm7) ezm7 tensors marked external")
+    return .repaired(rows.count)
   }
 
-  /// The rows with no codec (identifier 0, or only the external bit) and a QX type.
+  /// The rows with one of the rewrite's shapes: no codec (identifier 0, or only the external bit)
+  /// and a QX type, or inline ezm7 whose data is 16 bytes.
   static func brokenRows(_ database: OpaquePointer) -> Result<[Row], RepairError> {
     var select: OpaquePointer?
     // length() of a blob comes from its header; overflow pages aren't read.
     let query = """
-    SELECT name, type, datatype, dim, length(data), CASE WHEN length(data) = 16 THEN data END FROM tensors
-    WHERE (datatype & 1044480) = 262144 AND ((type >> 32) & 4294967295) IN (0, 268435456)
+    SELECT name, type, format, datatype, dim, length(data), CASE WHEN length(data) = 16 THEN data END FROM tensors
+    WHERE ((datatype & 1044480) = 262144 AND ((type >> 32) & 4294967295) IN (0, 268435456))
+      OR (((type >> 32) & 4294967295) = 1297 AND length(data) = 16)
     """
     guard sqlite3_prepare_v2(database, query, -1, &select, nil) == SQLITE_OK else {
-      return .failure(.sqlite(message(database)))
+      return .failure(isBusy(database) ? .busy : .sqlite(message(database)))
     }
     defer { sqlite3_finalize(select) }
     var rows: [Row] = []
     while true {
       let step = sqlite3_step(select)
       if step == SQLITE_DONE { break }
-      guard step == SQLITE_ROW else { return .failure(.sqlite(message(database))) }
+      guard step == SQLITE_ROW else { return .failure(isBusy(database) ? .busy : .sqlite(message(database))) }
       let name = sqlite3_column_text(select, 0).map { String(cString: $0) } ?? ""
       var dimensions: [Int] = []
-      if let blob = sqlite3_column_blob(select, 3) {
+      if let blob = sqlite3_column_blob(select, 4) {
         // `ccv_nnc_tensor_param_t.dim`: Int32s, as many as `ccv_nnc_tensor_nd` counts before a 0.
-        let count = Int(sqlite3_column_bytes(select, 3)) / MemoryLayout<Int32>.size
+        let count = Int(sqlite3_column_bytes(select, 4)) / MemoryLayout<Int32>.size
         let values = UnsafeRawBufferPointer(start: blob, count: count * MemoryLayout<Int32>.size)
         for index in 0..<count {
           let value = Int(Int32(littleEndian: values.loadUnaligned(fromByteOffset: index * 4, as: Int32.self)))
@@ -255,42 +336,55 @@ nonisolated enum EightBitSHRepair {
           dimensions.append(value)
         }
       }
-      var external: (offset: UInt64, length: UInt64)?
-      if sqlite3_column_bytes(select, 5) == 16, let blob = sqlite3_column_blob(select, 5) {
+      var external: Row.Pointer?
+      if sqlite3_column_bytes(select, 6) == 16, let blob = sqlite3_column_blob(select, 6) {
         let bytes = UnsafeRawBufferPointer(start: blob, count: 16)
-        external = (
-          UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: 0, as: UInt64.self)),
-          UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: 8, as: UInt64.self))
-        )
+        external = Row.Pointer(
+          offset: UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: 0, as: UInt64.self)),
+          length: UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: 8, as: UInt64.self)))
       }
       rows.append(Row(
-        name: name, type: sqlite3_column_int64(select, 1), datatype: sqlite3_column_int64(select, 2),
-        dimensions: dimensions, payloadBytes: Int(sqlite3_column_int64(select, 4)), external: external))
+        name: name, type: sqlite3_column_int64(select, 1), format: sqlite3_column_int64(select, 2),
+        datatype: sqlite3_column_int64(select, 3), dimensions: dimensions,
+        payloadBytes: Int(sqlite3_column_int64(select, 5)), external: external))
     }
-    // Payloads too big for one blob continue in tensor_splits (`_ccv_nnc_tensor_io_write_splits`).
-    if !rows.isEmpty, hasTable("tensor_splits", database) {
+    // A payload too big for one blob continues in tensor_splits (`_ccv_nnc_tensor_io_write_splits`),
+    // which ccv reads only for rows with the split flag: parts left from an earlier write of the
+    // same name don't count.
+    let split = rows.indices.filter { rows[$0].format & splitFormat != 0 }
+    if !split.isEmpty {
       var splits: OpaquePointer?
       guard sqlite3_prepare_v2(
-        database, "SELECT COALESCE(SUM(length(data)), 0) FROM tensor_splits WHERE name = ?1", -1, &splits, nil) == SQLITE_OK
-      else { return .failure(.sqlite(message(database))) }
+        database, "SELECT COALESCE(SUM(length(data)), 0) FROM tensor_splits WHERE name = ?1", -1, &splits, nil
+      ) == SQLITE_OK
+      else { return .failure(isBusy(database) ? .busy : .sqlite(message(database))) }
       defer { sqlite3_finalize(splits) }
-      for index in rows.indices {
+      for index in split {
         sqlite3_reset(splits)
         sqlite3_bind_text(splits, 1, rows[index].name, -1, sqliteTransient)
-        guard sqlite3_step(splits) == SQLITE_ROW else { return .failure(.sqlite(message(database))) }
+        guard sqlite3_step(splits) == SQLITE_ROW else { return .failure(isBusy(database) ? .busy : .sqlite(message(database))) }
         rows[index].payloadBytes += Int(sqlite3_column_int64(splits, 0))
       }
     }
     return .success(rows)
   }
 
-  private static func hasTable(_ table: String, _ database: OpaquePointer) -> Bool {
+  private static func hasTable(_ table: String, _ database: OpaquePointer) -> Result<Bool, RepairError> {
     var select: OpaquePointer?
     guard sqlite3_prepare_v2(database, "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1", -1, &select, nil) == SQLITE_OK
-    else { return false }
+    else { return isBusy(database) ? .failure(.busy) : .success(false) }
     defer { sqlite3_finalize(select) }
     sqlite3_bind_text(select, 1, table, -1, sqliteTransient)
-    return sqlite3_step(select) == SQLITE_ROW
+    switch sqlite3_step(select) {
+    case SQLITE_ROW: return .success(true)
+    case SQLITE_DONE: return .success(false)
+    default: return isBusy(database) ? .failure(.busy) : .success(false)
+    }
+  }
+
+  private static func isBusy(_ database: OpaquePointer) -> Bool {
+    let code = sqlite3_errcode(database) & 0xFF
+    return code == SQLITE_BUSY || code == SQLITE_LOCKED
   }
 
   private static let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)

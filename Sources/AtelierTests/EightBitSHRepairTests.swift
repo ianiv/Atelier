@@ -5,35 +5,44 @@ import Foundation
 import SQLite3
 import Testing
 
-/// Mending 8-bit SH files the engine's external-store rewrite broke before s4nnc passed rotated
-/// tensors through (`EightBitSHRepair`). The broken files are made the way the unfixed rewrite left
-/// them (checked against it, byte for byte): the rows' type and datatype columns as ccv wrote the
-/// raw QX tensors, in the file (the first rewrite) or in `-tensordata` (the next one); the bytes
-/// are the i8x payload itself either way.
+/// Mending SH copies the engine's external-store rewrite broke before Atelier's s4nnc fixed its
+/// encoders (`EightBitSHRepair`). The broken files are made from a sound rewrite the way the
+/// unfixed one left them (checked against it, and against the user's own broken file): 8-bit SH
+/// matrices stored as raw QX tensors (in the file after the first rewrite, in `-tensordata` after
+/// the next), and ezm7 matrices in `-tensordata` without the external bit. The store has the shapes
+/// of a real H3 Image copy that matter: rotated matrices, and a matrix whose rows don't divide into
+/// 256 (`proj_in`), which the ezm7 fallback writes.
 struct EightBitSHRepairTests {
-  /// What a mended file must give back: each matrix's payload and flag read kept quantized, and
-  /// its values read dense.
+  /// What a mended file must give back, each way the engine reads it (JIT off: CPU decode; JIT
+  /// on: fread, mmap and on-demand reads from `-tensordata`): a rotated matrix's payload and flag,
+  /// kept quantized, and every matrix's values.
   private struct Snapshot: Equatable {
     var columns: [String: [Int64]]
     var packed: [String: Data]
     var reserved: [String: Int32]
     var dense: [String: [Float]]
+
+    func sameReads(as other: Snapshot) -> Bool {
+      packed == other.packed && reserved == other.reserved && dense == other.dense
+    }
   }
 
-  private static let matrices = ["t-x_q-0-0", "t-x_k-0-0"]
+  private static let rotated = ["t-x_q-0-0", "t-x_k-0-0"]
+  private static let odd = "t-proj_in-0-0"
 
-  /// A small 8-bit SH store: two rotated matrices, a vector, an FP16 matrix and a palettized one,
-  /// as the H3 Image install writes them.
-  private static func makeStore(in folder: URL, name: String = "model_i8xh.ckpt") -> String {
+  /// A small 8-bit SH store as the H3 Image install writes one: two rotated matrices, an odd-width
+  /// matrix (ezm7), a vector, an FP16 matrix and a palettized one.
+  private static func makeStore(in folder: URL, name: String = "model_i8xh.ckpt", oddMatrix: Bool = true) -> String {
     let path = folder.appendingPathComponent(name).path
     func tensor(_ rows: Int, _ columns: Int, _ seed: Int) -> Tensor<Float16> {
       Tensor<Float16>((0..<(rows * columns)).map { Float16(sin(Float($0 * 13 + seed) * 0.07) + Float($0 % columns == seed ? 3 : 0)) }, .CPU, .NC(rows, columns))
     }
     DynamicGraph().openStore(path) { store in
-      // Big enough that the matrices outweigh everything else, as in a real file: the rewrite then
-      // runs again on the next load and moves the raw rows out.
-      store.write(matrices[0], tensor: tensor(64, 2048, 1), codec: [.i8x(.hadamard256), .ezm7])
-      store.write(matrices[1], tensor: tensor(8, 512, 2), codec: [.i8x(.hadamard256), .ezm7])
+      // Big enough that the matrices outweigh everything else, as in a real file: after the first
+      // unfixed rewrite the file is still bigger than its -tensordata, so the next load rewrites again.
+      store.write(rotated[0], tensor: tensor(64, 2048, 1), codec: [.i8x(.hadamard256), .ezm7])
+      store.write(rotated[1], tensor: tensor(8, 512, 2), codec: [.i8x(.hadamard256), .ezm7])
+      if oddMatrix { store.write(odd, tensor: tensor(16, 96, 5), codec: [.i8x(.hadamard256), .ezm7]) }
       store.write("t-x_norm1-0-0", tensor: Tensor<Float16>((0..<512).map { Float16(Float($0) / 512) }, .CPU, .C(512)), codec: .ezm7)
       store.write("t-proj_out-0-0", tensor: tensor(4, 64, 3))
       store.write("t-x_ada_ln_0-0-0", tensor: tensor(16, 64, 4), codec: [.q8p, .ezm7])
@@ -64,6 +73,10 @@ struct EightBitSHRepairTests {
     }
   }
 
+  private static func identifier(_ path: String, _ name: String) throws -> Int64? {
+    try columns(path)[name].map { ($0[0] >> 32) & 0xFFFF_FFFF }
+  }
+
   private static func execute(_ path: String, _ sql: String) throws {
     try withDatabase(path) { database in
       guard sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else { throw CocoaError(.fileWriteUnknown) }
@@ -71,26 +84,27 @@ struct EightBitSHRepairTests {
   }
 
   private static func snapshot(_ path: String) throws -> Snapshot {
-    var result = Snapshot(columns: try columns(path), packed: [:], reserved: [:], dense: [:])
+    var result = try Snapshot(columns: columns(path), packed: [:], reserved: [:], dense: [:])
     let graph = DynamicGraph()
     graph.openStore(path, flags: .readOnly, externalStore: TensorData.externalStore(filePath: path)) { store in
-      for key in matrices {
+      for key in rotated + [odd] {
         guard let codec = store.codec(for: key)?.subtracting(.externalData) else { continue }
         for (label, read) in [
-          ("fread", codec.union([.jit, .externalData])), ("mmap", codec.union([.jit, .externalData(.mmap)])),
-          ("on demand", codec.union([.jit, .externalOnDemand])),
+          ("CPU", codec.union(.externalData)), ("fread", codec.union([.jit, .externalData])),
+          ("mmap", codec.union([.jit, .externalData(.mmap)])), ("on demand", codec.union([.jit, .externalOnDemand])),
         ] {
           guard let tensor = store.read(key, codec: read) else { continue }
-          result.reserved[key + " " + label] = tensor.cTensor.pointee.info.reserved
-          if label == "fread" {
-            let count = tensor.shape.reduce(1, *)
-            let bytes = ((count + 127) & -128) + (count / tensor.shape[tensor.shape.count - 1]) * 2
-            result.packed[key] = Data(bytes: tensor.cTensor.pointee.data.u8, count: bytes)
+          if tensor.cTensor.pointee.info.datatype & 0xFF000 == 0x40000 {
+            result.reserved[key + " " + label] = tensor.cTensor.pointee.info.reserved
+            if label == "fread" {
+              let count = tensor.shape.reduce(1, *)
+              let bytes = ((count + 127) & -128) + (count / tensor.shape[tensor.shape.count - 1]) * 2
+              result.packed[key] = Data(bytes: tensor.cTensor.pointee.data.u8, count: bytes)
+            }
+          } else if label != "on demand" {
+            let values = Tensor<Float>(from: Tensor<Float16>(tensor))
+            result.dense[key + " " + label] = values.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
           }
-        }
-        if let dense = store.read(key, codec: codec.union(.externalData)) {
-          let values = Tensor<Float>(from: Tensor<Float16>(dense))
-          result.dense[key] = values.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
         }
       }
     }
@@ -103,46 +117,102 @@ struct EightBitSHRepairTests {
     return folder
   }
 
-  /// What the unfixed rewrite left of a rotated row: no codec (identifier 0, or only the external
-  /// bit), datatype `CCV_QX | CCV_NNC_QX_8I_ROWWISE` over 16F, reserved Hadamard-256.
-  private static func breakRows(_ path: String, external: Bool) throws {
-    let identifier: Int64 = external ? 0x1000_0000 : 0
+  /// The pointer a row in -tensordata holds.
+  private static func pointer(_ path: String, _ name: String) throws -> (offset: UInt64, length: Int) {
+    try withDatabase(path) { database in
+      var select: OpaquePointer?
+      sqlite3_prepare_v2(database, "SELECT data FROM tensors WHERE name = ?1", -1, &select, nil)
+      defer { sqlite3_finalize(select) }
+      sqlite3_bind_text(select, 1, name, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+      guard sqlite3_step(select) == SQLITE_ROW, sqlite3_column_bytes(select, 0) == 16 else { throw CocoaError(.fileReadCorruptFile) }
+      let bytes = UnsafeRawBufferPointer(start: sqlite3_column_blob(select, 0), count: 16)
+      return (bytes.loadUnaligned(fromByteOffset: 0, as: UInt64.self), Int(bytes.loadUnaligned(fromByteOffset: 8, as: UInt64.self)))
+    }
+  }
+
+  private static let rawQXDatatype = "(256 << 32) | 264480" // reserved Hadamard-256; CCV_QX | ROWWISE | 16F
+
+  /// What the unfixed first rewrite left: the rotated matrices raw in the file itself, and the
+  /// ezm7 matrix in -tensordata without the external bit.
+  private static func firstRewrite(_ path: String) throws {
+    TensorData.makeExternalData(for: path, graph: DynamicGraph())
+    let store = try FileHandle(forReadingFrom: URL(fileURLWithPath: path + "-tensordata"))
+    defer { try? store.close() }
+    for name in rotated {
+      let (offset, length) = try pointer(path, name)
+      try store.seek(toOffset: offset)
+      let payload = try #require(try store.read(upToCount: length))
+      try withDatabase(path) { database in
+        var update: OpaquePointer?
+        sqlite3_prepare_v2(database, "UPDATE tensors SET type = type & 4294967295, datatype = \(rawQXDatatype), data = ?1 WHERE name = ?2", -1, &update, nil)
+        defer { sqlite3_finalize(update) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        _ = payload.withUnsafeBytes { sqlite3_bind_blob(update, 1, $0.baseAddress, Int32(length), transient) }
+        sqlite3_bind_text(update, 2, name, -1, transient)
+        guard sqlite3_step(update) == SQLITE_DONE else { throw CocoaError(.fileWriteUnknown) }
+      }
+    }
+    try execute(path, "UPDATE tensors SET type = (1297 << 32) | (type & 4294967295) WHERE ((type >> 32) & 4294967295) = \(0x1000_0511)")
+  }
+
+  /// What the next unfixed rewrite leaves: the raw rotated matrices moved out (identifier
+  /// 0x1000_0000), and the ezm7 matrix still without the external bit (its weights, in a real file,
+  /// now garbage).
+  private static func secondRewrite(_ path: String) throws {
+    TensorData.makeExternalData(for: path, graph: DynamicGraph())
     try execute(path, """
-    UPDATE tensors SET type = (\(identifier) << 32) | (type & 4294967295), datatype = (256 << 32) | 264480
-    WHERE ((type >> 32) & 4294967295) IN (\(0x018a_1e9b), \(0x118a_1e9b))
+    UPDATE tensors SET type = (268435456 << 32) | (type & 4294967295), datatype = \(rawQXDatatype)
+    WHERE ((type >> 32) & 4294967295) = \(0x118A_1E9B)
     """)
+    try execute(path, "UPDATE tensors SET type = (1297 << 32) | (type & 4294967295) WHERE ((type >> 32) & 4294967295) = \(0x1000_0511)")
   }
 
   private static func contents(_ path: String) -> [Data?] {
     [path, path + "-tensordata", path + "-journal"].map { FileManager.default.contents(atPath: $0) }
   }
 
-  /// The first rewrite left the raw rows in the file itself.
-  @Test func mendsRowsLeftInTheFile() throws {
+  /// After the first rewrite: the rotated matrices get their codec back, the ezm7 matrix its
+  /// external bit, and every read gives what the file gave before it was rewritten. The next JIT
+  /// load's rewrite (now sound) keeps it so.
+  @Test func mendsTheFirstRewrite() throws {
     let folder = try Self.folder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let path = Self.makeStore(in: folder)
     let before = try Self.snapshot(path)
     #expect(before.reserved.count == 6 && before.reserved.values.allSatisfy { $0 == 0x100 })
-    try Self.breakRows(path, external: false)
-    #expect(EightBitSHRepair.repairIfNeeded(at: path) == .repaired(2))
-    #expect(try Self.snapshot(path) == before)
+    #expect(before.dense.keys.contains(Self.odd + " fread"))
+    try Self.firstRewrite(path)
+    #expect(try Self.identifier(path, Self.odd) == 0x511)
+    #expect(try Self.identifier(path, Self.rotated[0]) == 0)
+    // A part left in tensor_splits from an earlier write of a row without the split flag doesn't
+    // count toward its size (ccv doesn't read it).
+    try Self.execute(path, """
+    CREATE TABLE IF NOT EXISTS tensor_splits (name TEXT, part INTEGER, data BLOB, PRIMARY KEY (name, part));
+    INSERT INTO tensor_splits VALUES ('\(Self.rotated[1])', 1, x'00112233');
+    """)
+    #expect(EightBitSHRepair.repairIfNeeded(at: path) == .repaired(3))
+    #expect(try Self.identifier(path, Self.odd) == 0x1000_0511)
+    #expect(try Self.snapshot(path).sameReads(as: before))
     #expect(EightBitSHRepair.repairIfNeeded(at: path) == .clean)
     #expect(!FileManager.default.fileExists(atPath: path + "-journal"))
+    if TensorData.externalStoreExists(filePath: path) { TensorData.makeCompactStore(for: path, graph: DynamicGraph()) }
+    TensorData.makeExternalData(for: path, graph: DynamicGraph())
+    #expect(try Self.identifier(path, Self.rotated[0]) == 0x118A_1E9B)
+    #expect(try Self.snapshot(path).sameReads(as: before))
+    #expect(EightBitSHRepair.repairIfNeeded(at: path) == .clean)
   }
 
-  /// The next rewrite moved them to `-tensordata` raw; mended, they read as a correct rewrite
-  /// does, every way the engine reads them.
-  @Test func mendsRowsMovedToTensorData() throws {
+  /// After the second rewrite of a copy with no ezm7 matrices: the rotated matrices, now in
+  /// -tensordata, get their codec back; -tensordata isn't touched.
+  @Test func mendsTheSecondRewriteWithoutEzm7Matrices() throws {
     let folder = try Self.folder()
     defer { try? FileManager.default.removeItem(at: folder) }
-    let path = Self.makeStore(in: folder)
+    let path = Self.makeStore(in: folder, oddMatrix: false)
     let inline = try Self.snapshot(path)
     TensorData.makeExternalData(for: path, graph: DynamicGraph())
     let before = try Self.snapshot(path)
-    #expect(before.columns[Self.matrices[0]].map { ($0[0] >> 32) & 0xffff_ffff } == 0x118a_1e9b)
-    #expect(before.packed == inline.packed && before.dense == inline.dense && before.reserved == inline.reserved)
-    try Self.breakRows(path, external: true)
+    #expect(before.sameReads(as: inline))
+    try Self.secondRewrite(path)
     let tensorData = FileManager.default.contents(atPath: path + "-tensordata")
     #expect(EightBitSHRepair.repairIfNeeded(at: path) == .repaired(2))
     #expect(try Self.snapshot(path) == before)
@@ -150,26 +220,25 @@ struct EightBitSHRepairTests {
     #expect(EightBitSHRepair.repairIfNeeded(at: path) == .clean)
   }
 
-  /// A file mended after the first rewrite can still be rewritten (the next JIT load does).
-  @Test func mendedFileRewritesCleanly() throws {
+  /// After the second rewrite of a copy with an ezm7 matrix (every H3 Image copy: its proj_in),
+  /// that matrix was decoded from its offset and length and written back as garbage, and the first
+  /// rewrite's -tensordata is gone: the user's own broken file. Reported, not touched.
+  @Test func refusesTheSecondRewriteWithEzm7Matrices() throws {
     let folder = try Self.folder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let path = Self.makeStore(in: folder)
-    let inline = try Self.snapshot(path)
-    try Self.breakRows(path, external: false)
-    #expect(EightBitSHRepair.repairIfNeeded(at: path) == .repaired(2))
-    TensorData.makeExternalData(for: path, graph: DynamicGraph())
-    let after = try Self.snapshot(path)
-    #expect(after.packed == inline.packed && after.dense == inline.dense && after.reserved == inline.reserved)
-    #expect(EightBitSHRepair.repairIfNeeded(at: path) == .clean)
+    try Self.secondRewrite(path)
+    let contents = Self.contents(path)
+    #expect(EightBitSHRepair.repairIfNeeded(at: path) == .unrepairable(EightBitSHRepair.RepairError.weightsLost(Self.odd).description))
+    #expect(Self.contents(path) == contents)
   }
 
-  /// Only files named as 8-bit SH copies are touched, and a sound one isn't written to at all.
+  /// Only Atelier's SH copies are touched, and a sound one isn't written to at all.
   @Test func leavesOtherFilesAlone() throws {
     let folder = try Self.folder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let other = Self.makeStore(in: folder, name: "model_i8x.ckpt")
-    try Self.breakRows(other, external: false)
+    try Self.firstRewrite(other)
     let otherContents = Self.contents(other)
     #expect(EightBitSHRepair.repairIfNeeded(at: other) == .notApplicable)
     #expect(Self.contents(other) == otherContents)
@@ -195,18 +264,25 @@ struct EightBitSHRepairTests {
       ("other reserved", false, "UPDATE tensors SET datatype = (512 << 32) | 264480 WHERE name = 't-x_k-0-0'"),
       // A payload that isn't the size its shape needs.
       ("short payload", false, "UPDATE tensors SET data = substr(data, 1, 100) WHERE name = 't-x_k-0-0'"),
+      // An ezm7 pointer whose length doesn't match the payload's header.
+      ("ezm7 length", false, "UPDATE tensors SET data = unhex(hex(substr(data, 1, 8)) || '0100000000000000') WHERE name = '\(Self.odd)'"),
+      // An ezm7 pointer that isn't at a chunk boundary.
+      ("ezm7 offset", false, "UPDATE tensors SET data = unhex('0100000000000000' || hex(substr(data, 9, 8))) WHERE name = '\(Self.odd)'"),
       // An offset past the end of -tensordata.
-      ("bad offset", true, "UPDATE tensors SET data = x'0000000001000000' || substr(data, 9, 8) WHERE name = 't-x_k-0-0'"),
+      ("bad offset", true, "UPDATE tensors SET data = unhex('0000000001000000' || hex(substr(data, 9, 8))) WHERE name = 't-x_k-0-0'"),
     ]
-    for (label, external, damage) in cases {
+    for (label, second, damage) in cases {
       let folder = try Self.folder()
       defer { try? FileManager.default.removeItem(at: folder) }
-      let path = Self.makeStore(in: folder)
-      if external { TensorData.makeExternalData(for: path, graph: DynamicGraph()) }
-      try Self.breakRows(path, external: external)
+      let path = Self.makeStore(in: folder, oddMatrix: !second)
+      if second { try Self.secondRewrite(path) } else { try Self.firstRewrite(path) }
       try Self.execute(path, damage)
       let contents = Self.contents(path)
-      guard case .unrepairable = EightBitSHRepair.repairIfNeeded(at: path) else {
+      let outcome = EightBitSHRepair.repairIfNeeded(at: path)
+      if label.hasPrefix("ezm7") {
+        #expect(outcome == .unrepairable(EightBitSHRepair.RepairError.wrongSize(Self.odd).description), "\(label)")
+      }
+      guard case .unrepairable = outcome else {
         Issue.record("\(label) was mended")
         continue
       }
@@ -216,9 +292,8 @@ struct EightBitSHRepairTests {
     // Rows in -tensordata with no -tensordata to point into.
     let folder = try Self.folder()
     defer { try? FileManager.default.removeItem(at: folder) }
-    let path = Self.makeStore(in: folder)
-    TensorData.makeExternalData(for: path, graph: DynamicGraph())
-    try Self.breakRows(path, external: true)
+    let path = Self.makeStore(in: folder, oddMatrix: false)
+    try Self.secondRewrite(path)
     try FileManager.default.removeItem(atPath: path + "-tensordata")
     let contents = Self.contents(path)
     #expect(EightBitSHRepair.repairIfNeeded(at: path) == .unrepairable(EightBitSHRepair.RepairError.missingExternalStore.description))
@@ -226,50 +301,72 @@ struct EightBitSHRepairTests {
   }
 
   /// While another connection is writing the file (another app's engine rewriting it), nothing
-  /// changes.
+  /// changes, whether it holds the write lock or has the file locked for reading too.
   @Test func waitsForOtherWriters() throws {
     let folder = try Self.folder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let path = Self.makeStore(in: folder)
-    try Self.breakRows(path, external: false)
+    try Self.firstRewrite(path)
     let broken = try Self.columns(path)
-    try Self.withDatabase(path) { other in
-      #expect(sqlite3_exec(other, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
-      #expect(EightBitSHRepair.repairIfNeeded(at: path) == .busy)
-      sqlite3_exec(other, "ROLLBACK", nil, nil, nil)
+    for lock in ["BEGIN IMMEDIATE", "BEGIN EXCLUSIVE"] {
+      try Self.withDatabase(path) { other in
+        #expect(sqlite3_exec(other, lock, nil, nil, nil) == SQLITE_OK)
+        #expect(EightBitSHRepair.repairIfNeeded(at: path) == .busy, "\(lock)")
+        sqlite3_exec(other, "ROLLBACK", nil, nil, nil)
+      }
     }
     #expect(try Self.columns(path) == broken)
-    #expect(EightBitSHRepair.repairIfNeeded(at: path) == .repaired(2))
+    #expect(EightBitSHRepair.repairIfNeeded(at: path) == .repaired(3))
   }
 
-  @Test func fixFollowsTheEncoder() {
+  @Test func fixFollowsTheEncoders() {
+    let noHeader: (UInt64) -> Int32? = { _ in nil }
     let shape = [8, 512]
     let bytes = ((8 * 512 + 127) & -128) + 8 * 2
     let inline = EightBitSHRepair.Row(
       name: "w", type: 1, datatype: (0x100 << 32) | 0x40920, dimensions: shape, payloadBytes: bytes, external: nil)
-    #expect(EightBitSHRepair.fix(for: inline, externalBytes: nil) == .success(.init(type: (0x018a_1e9b << 32) | 1, datatype: 0x20000)))
+    #expect(EightBitSHRepair.fix(for: inline, externalBytes: nil, ezm7Header: noHeader) == .success(.init(type: (0x018A_1E9B << 32) | 1, datatype: 0x20000)))
     var external = inline
     external.type = (0x1000_0000 << 32) | 1
     external.payloadBytes = 16
-    external.external = (offset: 4096, length: UInt64(bytes))
-    #expect(EightBitSHRepair.fix(for: external, externalBytes: Int64(4096 + bytes)) == .success(.init(type: (0x118a_1e9b << 32) | 1, datatype: 0x20000)))
-    #expect(EightBitSHRepair.fix(for: external, externalBytes: Int64(4096 + bytes - 1)) == .failure(.wrongSize("w")))
-    external.external = (offset: UInt64.max - 1, length: UInt64(bytes))
-    #expect(EightBitSHRepair.fix(for: external, externalBytes: Int64.max) == .failure(.wrongSize("w")))
+    external.external = .init(offset: 4096, length: UInt64(bytes))
+    #expect(EightBitSHRepair.fix(for: external, externalBytes: Int64(4096 + bytes), ezm7Header: noHeader) == .success(.init(type: (0x118A_1E9B << 32) | 1, datatype: 0x20000)))
+    #expect(EightBitSHRepair.fix(for: external, externalBytes: Int64(4096 + bytes - 1), ezm7Header: noHeader) == .failure(.wrongSize("w")))
+    external.external = .init(offset: UInt64.max - 1, length: UInt64(bytes))
+    #expect(EightBitSHRepair.fix(for: external, externalBytes: Int64.max, ezm7Header: noHeader) == .failure(.wrongSize("w")))
     // Rows of 100 can't have been rotated; 32F scales aren't what the install writes.
-    var odd = inline
-    odd.dimensions = [8, 100]
-    #expect(EightBitSHRepair.fix(for: odd, externalBytes: nil) == .failure(.unexpectedRow("w")))
+    var oddRows = inline
+    oddRows.dimensions = [8, 100]
+    #expect(EightBitSHRepair.fix(for: oddRows, externalBytes: nil, ezm7Header: noHeader) == .failure(.unexpectedRow("w")))
     var float32 = inline
     float32.datatype = (0x100 << 32) | 0x40904
-    #expect(EightBitSHRepair.fix(for: float32, externalBytes: nil) == .failure(.unexpectedRow("w")))
-    var coded = inline
-    coded.type = (0x0511 << 32) | 1
-    #expect(EightBitSHRepair.fix(for: coded, externalBytes: nil) == .failure(.unexpectedRow("w")))
+    #expect(EightBitSHRepair.fix(for: float32, externalBytes: nil, ezm7Header: noHeader) == .failure(.unexpectedRow("w")))
+
+    // An ezm7 matrix's pointer: the payload's header must give the length, at a chunk boundary.
+    let count = 16 * 96
+    let ezm7 = EightBitSHRepair.Row(
+      name: "p", type: (0x511 << 32) | 1, datatype: 0x20000, dimensions: [16, 96], payloadBytes: 16,
+      external: .init(offset: 32768, length: UInt64(4 + 100 + count)))
+    let header: (UInt64) -> Int32? = { $0 == 32768 ? 100 : nil }
+    #expect(EightBitSHRepair.fix(for: ezm7, externalBytes: 1 << 20, ezm7Header: header) == .success(.init(type: (0x1000_0511 << 32) | 1, datatype: 0x20000)))
+    #expect(EightBitSHRepair.fix(for: ezm7, externalBytes: 1 << 20, ezm7Header: { _ in 99 }) == .failure(.wrongSize("p")))
+    #expect(EightBitSHRepair.fix(for: ezm7, externalBytes: nil, ezm7Header: header) == .failure(.missingExternalStore))
+    var vector = ezm7
+    vector.dimensions = [1536]
+    #expect(EightBitSHRepair.fix(for: vector, externalBytes: 1 << 20, ezm7Header: header) == .failure(.unexpectedRow("p")))
+    var tiny = ezm7
+    tiny.dimensions = [3, 4]
+    #expect(EightBitSHRepair.fix(for: tiny, externalBytes: 1 << 20, ezm7Header: header) == .failure(.unexpectedRow("p")))
+    // Both kinds together, with raw QX rows in -tensordata: the rewrite ran twice.
+    #expect(EightBitSHRepair.fixes(for: [external, ezm7], externalBytes: 1 << 40, ezm7Header: header) == .failure(.weightsLost("p")))
+    #expect(EightBitSHRepair.fixes(for: [inline, ezm7], externalBytes: 1 << 20, ezm7Header: header).map(\.count) == .success(2))
+
     #expect(EightBitSHRepair.payloadBytes([3]) == nil)
     #expect(EightBitSHRepair.payloadBytes([2, 3, 256]) == ((6 * 256 + 127) & -128) + 6 * 2)
-    #expect(EightBitSHRepair.isEightBitSH("/m/minimax_h3_image_pruned_bf16_i8xh.ckpt"))
-    #expect(!EightBitSHRepair.isEightBitSH("/m/minimax_h3_image_pruned_bf16_i8x.ckpt"))
-    #expect(!EightBitSHRepair.isEightBitSH("/m/minimax_h3_image_pruned_bf16_i8xh.ckpt.partial"))
+    #expect(EightBitSHRepair.appliesTo("/m/minimax_h3_image_pruned_bf16_i8xh.ckpt"))
+    #expect(EightBitSHRepair.appliesTo("/m/minimax_h3_image_pruned_bf16_i6xh.ckpt"))
+    #expect(!EightBitSHRepair.appliesTo("/m/minimax_h3_image_pruned_bf16_i8x.ckpt"))
+    #expect(!EightBitSHRepair.appliesTo("/m/minimax_h3_image_i4x.ckpt"))
+    #expect(!EightBitSHRepair.appliesTo("/m/minimax_h3_image_pruned_bf16_i8xh.ckpt.partial"))
   }
 }

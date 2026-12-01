@@ -310,6 +310,25 @@ struct MOSSImportTests {
     }
   }
 
+  /// A source that isn't there (an unmounted drive) or isn't a store opens as an empty store; that
+  /// fails the copy instead of making and registering an empty one, and keeps a partial copy to
+  /// resume.
+  @Test func eightBitCopyFailsWithoutASource() throws {
+    let fixture = try Self.quantizeFixture()
+    defer { try? FileManager.default.removeItem(at: fixture.folder) }
+    let partial = MOSSImporter.partialPath(for: fixture.output)
+    DynamicGraph().openStore(partial) { $0.write(fixture.keys[0], tensor: Tensor<Float16>([1, 2], .CPU, .C(2))) }
+    let notAStore = fixture.folder.appendingPathComponent("text_f16.ckpt").path
+    try Data("not a database".utf8).write(to: URL(fileURLWithPath: notAStore))
+    for source in [fixture.folder.appendingPathComponent("missing_f16.ckpt").path, notAStore] {
+      #expect(throws: MOSSImporter.QuantizeError.sourceMissing((source as NSString).lastPathComponent)) {
+        try MOSSImporter.quantize(source, to: fixture.output, format: .rowwise8BitHadamard, miniMaxH3: true) { _ in }
+      }
+      #expect(!FileManager.default.fileExists(atPath: fixture.output))
+      #expect(Self.keys(of: partial) == [fixture.keys[0]])
+    }
+  }
+
   @Test func otherQuantizationIsRefusedByName() throws {
     let quant = Data(#"{"format":"mxfp8"}"#.utf8)
     let url = try Self.write([
