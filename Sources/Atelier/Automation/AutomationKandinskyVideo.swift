@@ -17,12 +17,15 @@
     /// `vsr_manifest.json` and a folder per case E–H), against the float32 `math` reference.
     /// WEIGHTS is a folder laid out as the model page publishes it, only read:
     ///
-    ///   Atelier --kandinsky-video-check --reference DUMPS --weights WEIGHTS [--stage geometry|dit] [--case E,F]
+    ///   Atelier --kandinsky-video-check --reference DUMPS --weights WEIGHTS [--stage geometry|upscaler|dit] [--case E,F]
     ///           [--attention-workaround on|off] [--verbose] [--quit]
     ///
     /// `--stage geometry`: each case's padding, base, tile grid and output size against its
     /// manifest; the ×2.25 bilinear pre-upscale (exact bytes) and the padded pixels against the
     /// dumped ones; π-Flow's two calls (σ, timestep, substeps) against the dumped schedule.
+    ///
+    /// `--stage upscaler`: the latent upscaler (×2 or ×4 by the case) on each tile's dumped source
+    /// latent: every dumped stage (stem, blocks, upsamples) and the output under 1e-2 relative L2.
     ///
     /// `--stage dit`: the RoPE table and both calls' conditioning (time embedding, block and head
     /// modulation), then per tile the start latent from the dumped upscaled latent and ε, both
@@ -240,6 +243,8 @@
         for name in names { try checkGeometry(case: name, results: results) }
       case "dit":
         try checkDiT(names: names, results: results)
+      case "upscaler":
+        try checkUpscaler(names: names, results: results)
       default:
         log("FAIL unknown --stage \(stage)")
         results.failed = true
@@ -353,6 +358,8 @@
     /// Relative L2 each judged tensor must stay under; the rest are reported.
     static func threshold(_ name: String) -> Float? {
       switch name {
+      case "lu_stem", "lu_pre", "lu_adapter", "lu_finisher", "lu_up1", "lu_mid", "lu_up", "lu_up2", "lu_post", "lu_out":
+        1e-2
       case "start", "call0_v", "call1_v", "call1_v_on_dump", "call0_x_after", "call1_x_after", "x0", "time_embed", "block_mod",
         "head_mod":
         1e-2
@@ -609,6 +616,97 @@
               format: "%@ bench %d tokens: call 0 %.2fs, call 1 %.2fs warm (cold %.2f/%.2f); tile %.2fs; peak memory %.1f GB",
               broken ? "FAIL" : "PASS", transformer.tokens, mean[0], mean[1], perCall[0].first ?? 0, perCall[1].first ?? 0, mean[0] + mean[1],
               Double(Automation.peakFootprint()) / 1e9))
+        }
+      }
+    }
+
+    /// A dumped `[C, T, H, W]` tensor's values against ours `[T, H, W, C]`, both as `[C, T, H, W]`,
+    /// cut to the harness's crop (the first 5 frames, rows and columns 0–127) when it kept only that.
+    static func channelsFirst(_ ours: [Float], frames: Int, height: Int, width: Int, channels: Int, cropped: Bool) -> [Float] {
+      let T = cropped ? min(frames, 5) : frames
+      let H = cropped ? min(height, 128) : height
+      let W = cropped ? min(width, 128) : width
+      var out = [Float](repeating: 0, count: channels * T * H * W)
+      for c in 0..<channels {
+        for t in 0..<T {
+          for y in 0..<H {
+            for x in 0..<W { out[((c * T + t) * H + y) * W + x] = ours[((t * height + y) * width + x) * channels + c] }
+          }
+        }
+      }
+      return out
+    }
+
+    /// A dumped `[T, C, H, W]` latent as `[T, H, W, C]`.
+    static func framesChannelsLast(_ values: [Float], frames: Int, channels: Int, height: Int, width: Int) -> [Float] {
+      var out = [Float](repeating: 0, count: values.count)
+      for t in 0..<frames {
+        for c in 0..<channels {
+          for p in 0..<(height * width) { out[(t * height * width + p) * channels + c] = values[(t * channels + c) * height * width + p] }
+        }
+      }
+      return out
+    }
+
+    /// The latent upscaler stage: every case's tiles, one model per (scale, shape).
+    func checkUpscaler(names: [String], results: Results) throws {
+      var groups: [[Int]: [(String, Int)]] = [:]
+      for name in names {
+        let m = try manifest(name)
+        guard let scale = m.scaleChoice?.tiling, let lr = m.tensors.first(where: { $0.name == "lr_tile" })?.shape,
+              lr.count == 4
+        else { throw ReCaVSRDenoiser.Failure.badCheckpoint("\(name) has no lr_tile") }
+        groups[[scale, lr[0], lr[2], lr[3]], default: []] += (0..<(m.tops.count * m.lefts.count)).map { (name, $0) }
+      }
+      let graph = DynamicGraph()
+      try graph.withNoGrad {
+        for (key, tiles) in groups.sorted(by: { $0.key.lexicographicallyPrecedes($1.key) }) {
+          let (scale, T, h, w) = (key[0], key[1], key[2], key[3])
+          let loadStarted = Date()
+          let upscaler = try KandinskyVSRLatentUpscaler(
+            graph: graph, source: ReCaVSRCheckpoint(files.latentUpscaler, label: "Kandinsky VSR latent upscaler"), scale: scale,
+            frames: T, height: h, width: w, inspect: true)
+          log(
+            String(
+              format: "latent upscaler ×%d %d×%d×%d loaded in %.1fs, memory %.1f GB", scale, T, h, w,
+              Date().timeIntervalSince(loadStarted), Double(Automation.footprint().now) / 1e9))
+          for (name, tile) in tiles {
+            let m = try manifest(name)
+            let label = "\(name).t\(tile)"
+            let dump = try ReCaVSRCheckpoint(directory.appending(path: "\(name)/math/tile_\(tile).safetensors"), label: "reference")
+            let C = KandinskyVSRConfig.latentChannels
+            let lr = Self.floats(try dump.tensor("lr_tile"))
+            guard lr.count == T * C * h * w else {
+              log("FAIL \(label): lr_tile holds \(lr.count) values, not \(T)×64×\(h)×\(w)")
+              results.failed = true
+              continue
+            }
+            let input = graph.variable(
+              KandinskyVSRTransformer.tensor(Self.framesChannelsLast(lr, frames: T, channels: C, height: h, width: w), [T, h, w, C]).toGPU(0))
+            let started = Date()
+            var nonFinite = false
+            let out = upscaler(input) { tap, tensor in
+              guard let entry = m.tensors.first(where: { $0.name == tap && $0.reference == "math_fp32" && $0.file.hasSuffix("tile_\(tile).safetensors") }),
+                    let theirs = try? dump.tensor(tap)
+              else { return }
+              let shape = tensor.shape
+              let ours = Self.floats(tensor)
+              if ours.contains(where: { !$0.isFinite }) { nonFinite = true }
+              self.record(
+                tap, label: label,
+                ours: Self.channelsFirst(ours, frames: shape[0], height: shape[1], width: shape[2], channels: shape[3], cropped: entry.crop != nil),
+                theirs: Self.floats(theirs), into: results)
+            }
+            let ours = Self.floats(out)
+            if ours.contains(where: { !$0.isFinite }) { nonFinite = true }
+            record("lu_out", label: label, ours: ours, theirs: Self.floats(try dump.tensor("lu_out")), into: results)
+            if nonFinite {
+              results.failed = true
+              log("BAD \(label): inf or NaN in the latent upscaler")
+            }
+            log(String(format: "%@ latent upscaler %.2fs (with taps)", label, Date().timeIntervalSince(started)))
+            graph.garbageCollect()
+          }
         }
       }
     }
