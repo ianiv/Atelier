@@ -304,6 +304,75 @@ struct KandinskyImageSRTests {
     #expect(String(decoding: data, as: UTF8.self) == "[\"eightBit\"]")
   }
 
+  // MARK: - The Upscale Image job
+
+  @Test func kandinskyKeepsItsScalesAndHasNoMax() {
+    let upscale = ImageUpscale(upscaler: .kandinsky(.full), scale: 1)
+    let size = upscale.outputSize(width: 1100, height: 700)
+    #expect(size.width == 1100 && size.height == 700)
+    let four = ImageUpscale(upscaler: .kandinsky(.full), scale: 4).outputSize(width: 300, height: 200)
+    #expect(four.width == 1200 && four.height == 800)
+    #expect(upscale.scales(width: 512, height: 512) == [1, 2, 4])
+    #expect(!upscale.offersMax(width: 512, height: 512))
+    #expect(ImageUpscale.pickerScales == [1, 2, 4])
+    #expect(ImageUpscale.scales == [2, 4])
+    // A remembered Max settles on a scale it has.
+    #expect(ImageUpscale(upscaler: .kandinsky(.full), scale: ImageUpscale.maxScale).resolved(width: 512, height: 512).scale != ImageUpscale.maxScale)
+  }
+
+  @Test func onlyKandinskyEnhancesAtOneX() {
+    #expect(
+      ImageUpscale(upscaler: .model("4x_ultrasharp_f16.ckpt"), scale: 1).problem(width: 512, height: 512)
+        == "Only Kandinsky ImageSR enhances at 1×; choose 2× or 4×.")
+    #expect(ImageUpscale(upscaler: .video(.system, nil), scale: 1).problem(width: 512, height: 512) != nil)
+  }
+
+  @Test func creativityPicksTheTimestep() {
+    #expect(ImageUpscale(upscaler: .kandinsky(.full), scale: 4).timestep == 0.244)
+    #expect(ImageUpscale(upscaler: .kandinsky(.eightBit), scale: 2, creativity: 8).timestep == 0.30)
+    #expect(ImageUpscale(upscaler: .kandinsky(.full), scale: 1, creativity: 0).timestep == 0.005)
+    #expect(ImageUpscale(upscaler: .kandinsky(.full), scale: 4, creativity: 9).timestep == nil)
+    #expect(ImageUpscale(upscaler: .model("4x_ultrasharp_f16.ckpt"), scale: 4, creativity: 2).timestep == nil)
+  }
+
+  @Test func theJobRoundTripsAndOldJobsDecode() throws {
+    let upscale = ImageUpscale(upscaler: .kandinsky(.eightBit), scale: 2, creativity: 6)
+    #expect(try JSONDecoder().decode(ImageUpscale.self, from: JSONEncoder().encode(upscale)) == upscale)
+    let old = try JSONDecoder().decode(ImageUpscale.self, from: Data(#"{"upscaler":{"model":{"_0":"x.ckpt"}},"scale":4}"#.utf8))
+    #expect(old == ImageUpscale(upscaler: .model("x.ckpt"), scale: 4))
+    #expect(old.creativity == nil)
+  }
+
+  /// Missing files first, then the limit, counted on the padded source.
+  @Test func problemsNameTheFilesThenTheLimit() throws {
+    try withTestFolder { folder in
+      defer { KandinskyImageSRFiles.folderForChecks = nil }
+      KandinskyImageSRFiles.folderForChecks = folder
+      let eightBit = ImageUpscale(upscaler: .kandinsky(.eightBit), scale: 4)
+      #expect(eightBit.problem(width: 512, height: 512) == KandinskyImageSRFiles.Failure.missingEightBit.localizedDescription)
+      // The configs and the VAE at their sizes (sparse), and an 8-bit copy.
+      for file in KandinskyImageSRFiles.companions {
+        let url = folder.appending(path: file.path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: url.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: UInt64(file.bytes))
+        try handle.close()
+      }
+      FileManager.default.createFile(atPath: folder.appending(path: KandinskyImageSRFiles.eightBitName).path, contents: Data([0]))
+      #expect(eightBit.problem(width: 512, height: 512) == nil)
+      let limit = ImageUpscale.kandinskyImagePixelLimit
+      let side = Int(Double(limit).squareRoot())
+      #expect(eightBit.problem(width: side / 4, height: side / 4) == nil)
+      #expect(eightBit.problem(width: side / 4 + 1, height: side / 4) != nil)
+      // A strip one pixel high still pays for a whole tile's height.
+      let strip = limit / (4 * KandinskyImageSRConfig.tileSize)
+      #expect(eightBit.problem(width: strip, height: 1) == nil)
+      #expect(eightBit.problem(width: strip + 1, height: 1) != nil)
+      #expect(ImageUpscale(upscaler: .kandinsky(.full), scale: 4).problem(width: 512, height: 512) == KandinskyImageSRFiles.Failure.missing.localizedDescription)
+    }
+  }
+
   // MARK: - 8-bit copy and the attention fallback
 
   @Test func theCopyQuantizesOnlyTheBlockMatrices() {

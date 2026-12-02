@@ -546,6 +546,37 @@ actor GenerationEngine {
     }
   }
 
+  /// Upscales (or at 1× enhances) `image` with Kandinsky ImageSR as `upscale` says, in turn with
+  /// generations on the engine's queue after dropping the engine's cached models, as FlashVSR+
+  /// does. Progress: preparing while loading, encoding the tiles, then a step a tile through the
+  /// DiT, then decoding; Stop cancels between tiles.
+  func upscaleImageWithKandinsky(
+    _ image: CGImage, upscale: ImageUpscale, progress: @escaping @Sendable (Progress) -> Void
+  ) async throws -> Output {
+    guard case .kandinsky(let weights) = upscale.upscaler else { throw ProjectError.badImage }
+    await waitForTurn()
+    defer { endTurn() }
+    try Task.checkCancellation()
+    progress(.state(.preparing))
+    let upscaler = KandinskyImageSRUpscaler(
+      files: try KandinskyImageSRFiles.forJob(weights), scale: upscale.scale,
+      creativity: upscale.creativity ?? KandinskyImageSRConfig.defaultCreativity)
+    return try await onEngineQueue { shouldContinue in
+      let result = try upscaler.run(
+        image: image,
+        progress: { phase, done, total in
+          switch phase {
+          case .loading: progress(.state(.preparing))
+          case .encoding: progress(.state(.encodingInputs))
+          case .upscaling: progress(.state(.generating(step: done, totalSteps: total)))
+          case .decoding: progress(.state(.decoding))
+          }
+        },
+        shouldContinue: shouldContinue)
+      return Output(frames: [result])
+    }
+  }
+
   /// The depth map of `image` at its own size (`DepthMap.rgb`: grey, near white), with the
   /// engine's Depth Anything v2 as Draw Things runs it for a depth control
   /// (`ImageGeneratorUtils.extractDepthMap`, called from `LocalImageGenerator`'s `.depth` hint at

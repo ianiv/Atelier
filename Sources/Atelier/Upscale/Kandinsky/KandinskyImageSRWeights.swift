@@ -77,8 +77,14 @@ nonisolated struct KandinskyImageSRFiles {
     (transformerName, 7_929_931_224),
   ]
 
-  /// The folder in the models directory.
-  static var folder: URL { URL(fileURLWithPath: AppSettings.modelsDirectory).appending(path: folderName) }
+  /// The folder in the models directory, or the one `--upscale-check --kandinsky-folder` names.
+  static var folder: URL {
+    folderForChecks ?? URL(fileURLWithPath: AppSettings.modelsDirectory).appending(path: folderName)
+  }
+
+  /// Replaces `folder` for scripted checks, which read the weights from a folder named on the
+  /// command line, never the models folder.
+  nonisolated(unsafe) static var folderForChecks: URL?
 
   /// Where a required file downloads from: at the pinned commit, never `main`.
   static func source(_ path: String) -> URL {

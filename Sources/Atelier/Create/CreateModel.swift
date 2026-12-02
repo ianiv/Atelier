@@ -3608,6 +3608,13 @@ final class CreateModel {
       let output = try await engine.generate(run, progress: progress)
       guard let frame = output.frames.first else { throw ProjectError.badImage }
       return GenerationEngine.Output(frames: [frame])
+    case .kandinsky:
+      // As for SeedVR2: a queued job may come from a saved queue or a script, and the files may
+      // have gone since.
+      if let problem = upscale.problem(width: image.width, height: image.height) {
+        throw ImageUpscaleError(message: problem)
+      }
+      return try await engine.upscaleImageWithKandinsky(image, upscale: upscale, progress: progress)
     }
   }
 

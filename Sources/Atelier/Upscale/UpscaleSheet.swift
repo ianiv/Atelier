@@ -40,8 +40,9 @@ struct UpscaleSheet: View {
 }
 
 /// Upscale… on the canvas image: any upscaler, named for its model, and a scale, then queue it.
-/// The result is a new image in History. A FlashVSR+ version that isn't here yet is still offered,
-/// and the main button downloads it first.
+/// The result is a new image in History. A FlashVSR+ version or Kandinsky ImageSR that isn't
+/// here yet is still offered, and the main button downloads it (or makes Kandinsky's 8-bit copy)
+/// first.
 struct ImageUpscaleSheet: View {
   @Environment(CreateModel.self) private var create
   @Environment(\.dismiss) private var dismiss
@@ -50,8 +51,17 @@ struct ImageUpscaleSheet: View {
   /// An option's tag.
   @AppStorage("imageUpscaler") private var chosen = ""
   @AppStorage("imageUpscaleScale") private var scale = 4
+  /// Kandinsky ImageSR's creativity, kept per scale: each starts at the official default.
+  @AppStorage("imageUpscaleCreativity1") private var creativity1 = KandinskyImageSRConfig.defaultCreativity
+  @AppStorage("imageUpscaleCreativity2") private var creativity2 = KandinskyImageSRConfig.defaultCreativity
+  @AppStorage("imageUpscaleCreativity4") private var creativity4 = KandinskyImageSRConfig.defaultCreativity
   private let models = ImageUpscale.installed
   private var download = FlashVSRDownload.shared
+  private var kandinsky = KandinskyImageSRDownload.shared
+
+  /// The scale the sheet starts at, and what a 1× falls back to when an upscaler other than
+  /// Kandinsky ImageSR is chosen.
+  static let defaultScale = 4
 
   init(width: Int, height: Int) {
     self.width = width
@@ -63,6 +73,7 @@ struct ImageUpscaleSheet: View {
   private var tags: [String] {
     models.map { "model:\($0.file)" }
       + FlashVSRFiles.Variant.allCases.map { "flashVSR:\($0.rawValue)" } + ["system"]
+      + UpscaleWeights.allCases.map { "kandinsky:\($0.rawValue)" }
       + seedVR2.map { "seedVR2:\($0.file)" }
   }
 
@@ -73,6 +84,7 @@ struct ImageUpscaleSheet: View {
     if selection == "system" { return .video(.system, nil) }
     if selection.hasPrefix("flashVSR:") { return .video(.flashVSR, variant ?? .turbo) }
     if selection.hasPrefix("seedVR2:") { return .seedVR2(String(selection.dropFirst("seedVR2:".count))) }
+    if let weights = kandinskyWeights { return .kandinsky(weights) }
     return .model(String(selection.dropFirst("model:".count)))
   }
 
@@ -82,8 +94,30 @@ struct ImageUpscaleSheet: View {
     return FlashVSRFiles.Variant(rawValue: String(selection.dropFirst("flashVSR:".count)))
   }
 
+  /// Kandinsky ImageSR's weights, when it's selected.
+  private var kandinskyWeights: UpscaleWeights? {
+    guard selection.hasPrefix("kandinsky:") else { return nil }
+    return UpscaleWeights(rawValue: String(selection.dropFirst("kandinsky:".count)))
+  }
+
+  /// The scale to use: 1× is Kandinsky ImageSR's alone, so another upscaler starts at the default.
+  private var chosenScale: Int {
+    scale == 1 && kandinskyWeights == nil ? Self.defaultScale : scale
+  }
+
+  /// The creativity stored for `scale` (Kandinsky's scales; another shows 4×'s).
+  private var creativity: Binding<Int> {
+    switch chosenScale {
+    case 1: $creativity1
+    case 2: $creativity2
+    default: $creativity4
+    }
+  }
+
   private var upscale: ImageUpscale {
-    ImageUpscale(upscaler: upscaler, scale: scale).resolved(width: width, height: height)
+    ImageUpscale(
+      upscaler: upscaler, scale: chosenScale, creativity: kandinskyWeights == nil ? nil : creativity.wrappedValue
+    ).resolved(width: width, height: height)
   }
 
   private var caption: String {
@@ -93,6 +127,22 @@ struct ImageUpscaleSheet: View {
     case .video(.system, _): "Runs on the Neural Engine in seconds. macOS downloads its model the first time."
     case .video(.recaVSR, _): "ReCaVSR upscales videos, not images."
     case .seedVR2: "Restores detail with a diffusion model in one step, and can invent texture."
+    case .kandinsky:
+      "Restores and invents detail in one diffusion step; 1× enhances without enlarging. On iPad, use 8-bit."
+    }
+  }
+
+  /// What the main button does for Kandinsky ImageSR when its files for `weights` aren't all here.
+  private enum KandinskyAction {
+    case download(Int64), makeCopy
+  }
+
+  private func kandinskyAction(_ weights: UpscaleWeights) -> KandinskyAction? {
+    let root = KandinskyImageSRFiles.folder
+    switch KandinskyImageSRFiles.missing(weights, in: root) {
+    case nil: return nil
+    case .missingEightBit where KandinskyImageSRFiles.downloaded: return .makeCopy
+    default: return .download(KandinskyImageSRDownload.remainingBytes(for: weights))
     }
   }
 
@@ -102,10 +152,23 @@ struct ImageUpscaleSheet: View {
     let offered = upscale.scales(width: width, height: height)
     let missing = variant.flatMap { FlashVSRFiles.installed($0) == nil ? $0 : nil }
     let downloading = download.variant
+    // Read so the sheet redraws when Kandinsky's files change.
+    let _ = (kandinsky.isDownloaded, kandinsky.hasEightBitCopy)
+    let kandinskyAction = kandinskyWeights.flatMap(kandinskyAction)
+    let kandinskyBusy = kandinsky.downloading || kandinsky.copying != nil
     let problem = upscale.problem(width: width, height: height)
+    let sizeText = "\(width) × \(height) → " + (problem != nil ? "—" : "\(size.width) × \(size.height)")
+    let segments: [Int] =
+      ImageUpscale.pickerScales.filter { $0 != 1 || kandinskyWeights != nil }
+        + (upscale.offersMax(width: width, height: height) ? [ImageUpscale.maxScale] : [])
+    let kandinskyNote: String? =
+      kandinsky.downloading
+        ? "Downloading Kandinsky ImageSR… \(Int(kandinsky.fraction * 100))%"
+        : kandinsky.copying.map { "Making Kandinsky ImageSR's 8-bit copy… \(Int($0 * 100))%" }
     let note: String? =
       downloading.map { "Downloading FlashVSR+ \($0.title)… \(Int(download.fraction * 100))%" }
-        ?? download.failure ?? problem
+        ?? kandinskyNote ?? download.failure ?? kandinsky.failure ?? problem
+        ?? upscale.timestep.map { "Timestep \($0.formatted(.number.precision(.fractionLength(0...4))))" }
     VStack(alignment: .leading, spacing: 14) {
       Text("Upscale Image").font(.headline)
       Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 10) {
@@ -121,9 +184,10 @@ struct ImageUpscaleSheet: View {
         GridRow {
           Text("Scale")
           // SwiftUI can't grey one segment, so a scale this upscaler can't do stays choosable and
-          // the note says why. Max only comes when it makes a size of its own.
+          // the note says why. Max only comes when it makes a size of its own; 1× only while
+          // Kandinsky ImageSR is chosen, the one upscaler that enhances at the same size.
           Picker("Scale", selection: Binding(get: { upscale.scale }, set: { scale = $0 })) {
-            ForEach(ImageUpscale.scales + (upscale.offersMax(width: width, height: height) ? [ImageUpscale.maxScale] : []), id: \.self) {
+            ForEach(segments, id: \.self) {
               Text($0 == ImageUpscale.maxScale ? "Max" : "\($0)×").tag($0)
             }
           }
@@ -132,10 +196,13 @@ struct ImageUpscaleSheet: View {
           .disabled(offered.isEmpty)
         }
         GridRow {
+          Text("Creativity")
+          creativityControl
+        }
+        GridRow {
           Text("Size")
           VStack(alignment: .leading, spacing: 6) {
-            Text("\(width) × \(height) → " + (problem != nil ? "—" : "\(size.width) × \(size.height)"))
-              .monospacedDigit()
+            Text(sizeText).monospacedDigit()
             Text(note ?? " ").font(.caption).foregroundStyle(.secondary)
               .lineLimit(2, reservesSpace: true)
           }
@@ -145,23 +212,68 @@ struct ImageUpscaleSheet: View {
       HStack {
         Spacer()
         Button("Cancel", role: .cancel) {
-          if downloading != nil { download.cancel() } else { dismiss() }
+          if downloading != nil {
+            download.cancel()
+          } else if kandinsky.downloading {
+            kandinsky.cancel()
+          } else if kandinsky.copying != nil {
+            kandinsky.cancelEightBitCopy()
+          } else {
+            dismiss()
+          }
         }
         .keyboardShortcut(.cancelAction)
-        Button(missing.map { "Download \(Self.bytes(FlashVSRDownload.remainingBytes($0)))" } ?? "Upscale") {
+        Button(mainTitle(missing: missing, kandinsky: kandinskyAction)) {
           if let missing {
             download.start(missing)
+          } else if let kandinskyAction, let weights = kandinskyWeights {
+            switch kandinskyAction {
+            case .download: kandinsky.start(for: weights)
+            case .makeCopy: kandinsky.makeEightBitCopy()
+            }
           } else {
             create.upscaleCanvasImage(upscale)
             dismiss()
           }
         }
         .keyboardShortcut(.defaultAction)
-        .disabled(downloading != nil || (missing == nil && problem != nil))
+        .disabled(
+          downloading != nil || kandinskyBusy || (missing == nil && kandinskyAction == nil && problem != nil))
       }
     }
     .sheetPadding()
-    .sheetFrame(width: 460, height: 270)
+    .sheetFrame(width: 460, height: 310)
+    .onChange(of: selection) {
+      // 1× is Kandinsky ImageSR's; another upscaler starts at the sheet's default scale.
+      if scale == 1, kandinskyWeights == nil { scale = Self.defaultScale }
+    }
+    .onAppear { kandinsky.refresh() }
+  }
+
+  /// Kandinsky ImageSR's creativity for the chosen scale: always there, usable only while it's
+  /// the upscaler.
+  private var creativityControl: some View {
+    let level = creativity
+    let range = KandinskyImageSRConfig.creativityLevels
+    return HStack(spacing: 8) {
+      Slider(
+        value: Binding(get: { Double(level.wrappedValue) }, set: { level.wrappedValue = Int($0.rounded()) }),
+        in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
+      Text("\(level.wrappedValue)").monospacedDigit()
+        .frame(minWidth: 14, alignment: .trailing)
+    }
+    .disabled(kandinskyWeights == nil)
+    .help(
+      "How much new detail Kandinsky ImageSR invents: 0 stays closest to the image, 8 invents the most. 4 is Kandinsky's default at every scale.")
+  }
+
+  private func mainTitle(missing: FlashVSRFiles.Variant?, kandinsky action: KandinskyAction?) -> String {
+    if let missing { return "Download \(Self.bytes(FlashVSRDownload.remainingBytes(missing)))" }
+    switch action {
+    case .download(let bytes): return "Download \(Self.bytes(bytes))"
+    case .makeCopy: return "Make 8-bit Copy (\(Self.bytes(KandinskyImageSRDownload.eightBitBytes)))"
+    case nil: return "Upscale"
+    }
   }
 
   private var picker: some View {
@@ -174,6 +286,9 @@ struct ImageUpscaleSheet: View {
         ).tag("flashVSR:\(variant.rawValue)")
       }
       Text("Apple Super Resolution").tag("system")
+      Text("Kandinsky ImageSR 2.0" + (kandinsky.isDownloaded ? "" : " (not downloaded)")).tag("kandinsky:full")
+      Text("Kandinsky ImageSR 2.0 8-bit" + (kandinsky.hasEightBitCopy ? "" : " (no 8-bit copy)"))
+        .tag("kandinsky:eightBit")
       if !seedVR2.isEmpty { Divider() }
       ForEach(seedVR2, id: \.file) { Text($0.name).tag("seedVR2:\($0.file)") }
     }
