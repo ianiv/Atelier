@@ -1,7 +1,11 @@
 #if os(macOS)
+  import AVFoundation
+  import CoreGraphics
   @preconcurrency import Diffusion
   import Foundation
+  import ImageIO
   @preconcurrency import NNC
+  import VideoToolbox
 
   extension Automation {
     /// Checks Kandinsky 6.0 VSR 2.0.
@@ -17,7 +21,7 @@
     /// `vsr_manifest.json` and a folder per case E–H), against the float32 `math` reference.
     /// WEIGHTS is a folder laid out as the model page publishes it, only read:
     ///
-    ///   Atelier --kandinsky-video-check --reference DUMPS --weights WEIGHTS [--stage geometry|upscaler|dit|kvae-encode|kvae-decode]
+    ///   Atelier --kandinsky-video-check --reference DUMPS --weights WEIGHTS [--stage geometry|upscaler|dit|kvae-encode|kvae-decode|all]
     ///           [--case E,F] [--attention-workaround on|off] [--kvae-precision encoder16|encoder32,decoder16|decoder32]
     ///           [--verbose] [--quit]
     ///
@@ -36,6 +40,10 @@
     /// every dumped level, the raw output under 1e-2, the decoded tile above 40 dB as floats and as
     /// the reference's truncated bytes.
     ///
+    /// `--stage all`: the whole upscaler (`KandinskyVSRUpscaler`) on each case's source clip, fed the
+    /// dumped noise: its frames (the reference's bytes: decoded tiles and the stitched frame both
+    /// truncated) above 38 dB against the math reference's and the official run's.
+    ///
     /// `--stage dit`: the RoPE table and both calls' conditioning (time embedding, block and head
     /// modulation), then per tile the start latent from the dumped upscaled latent and ε, both
     /// DiT calls chained with π-Flow's closed form between them: each call's velocity grids, x after
@@ -44,6 +52,19 @@
     /// velocity is judged without call 0's error too. `--attention-workaround on` turns MFA's Neural
     /// Accelerator path off (`ReCaVSRConfig.withAttentionWorkaround`; off, the fast path, by default
     /// as `KandinskyVSRTransformer.attentionWorkaroundByDefault`).
+    ///
+    /// Upscales a real clip (FRAMES frames from START, optionally shrunk to WxH first), printing
+    /// seconds per stage and per window, peak memory and the frame-to-frame change around each
+    /// window crossfade next to the source's (a seam would show as a jump there), and with `--out
+    /// DIR` (a temporary folder) writes the result as an H.264 file and PNGs of the crossfade's
+    /// first and last frames:
+    ///
+    ///   Atelier --kandinsky-video-check --input FILE --weights WEIGHTS [--frames 145] [--start 0] [--scale 2|4|2.25]
+    ///           [--source-size WxH] [--out DIR] [--quit]
+    ///
+    /// Times the decoder alone on a tile of FRAMES frames (random latents):
+    ///
+    ///   Atelier --kandinsky-video-check --bench --network decoder --weights WEIGHTS [--frames 121] [--latent 32x48]
     ///
     /// Times both DiT calls on one tile of FRAMES frames (default 121: 31 latents) of H × W
     /// latents (default 32×48, a 512×768 base), on random input, REPEATS times (the first, cold,
@@ -86,6 +107,19 @@
         }
         let frames = value("--frames").flatMap(Int.init) ?? KandinskyVSRConfig.windowFrames
         let repeats = max(1, value("--repeats").flatMap(Int.init) ?? 3)
+        if value("--network") == "decoder" {
+          DispatchQueue.global(qos: .userInitiated).async {
+            do {
+              try KandinskyVSRReferenceCheck.benchDecoder(
+                files: KandinskyVSRFiles(root: root, weights: .full), frames: frames, height: latent[0], width: latent[1],
+                repeats: repeats, half: !(value("--kvae-precision") ?? "").contains("decoder32"), flush: value("--flush") ?? "", log: log)
+            } catch {
+              log("FAIL \(error.localizedDescription)")
+            }
+            finish()
+          }
+          return
+        }
         DispatchQueue.global(qos: .userInitiated).async {
           do {
             try KandinskyVSRReferenceCheck.bench(
@@ -97,6 +131,29 @@
           finish()
         }
         return
+      }
+      if let input = value("--input") {
+        guard let weights = value("--weights") else {
+          log("FAIL --kandinsky-video-check --input: pass --weights DIR (the published files, only read)")
+          return finish()
+        }
+        let root = URL(fileURLWithPath: weights, isDirectory: true)
+        guard KandinskyVSRFiles.missing(.full, in: root) == nil else {
+          log("FAIL \(weights) doesn't hold the published Kandinsky VSR files")
+          return finish()
+        }
+        let out = value("--out")
+        if let out { requireScratch([out], for: "--kandinsky-video-check --input --out") }
+        let scale: KandinskyVSRSchedule.Scale =
+          switch value("--scale") {
+          case "4": .four
+          case "2.25": .twoAndAQuarter
+          default: .two
+          }
+        return kandinskyVideoRun(
+          files: KandinskyVSRFiles(root: root, weights: .full), input: input, frames: value("--frames").flatMap(Int.init) ?? 145,
+          start: value("--start").flatMap(Int.init) ?? 0, scale: scale,
+          sourceSize: value("--source-size")?.split(separator: "x").compactMap { Int($0) }, out: out, log: log, finish: finish)
       }
       if let reference = value("--reference") {
         guard let weights = value("--weights") else {
@@ -140,6 +197,153 @@
         }
       }
       downloadVideoCompanions(into: URL(fileURLWithPath: into, isDirectory: true), log: log, finish: finish)
+    }
+
+    /// `--input`: a real clip through `KandinskyVSRUpscaler`, timed, with the crossfades' seam check.
+    nonisolated static func kandinskyVideoRun(
+      files: KandinskyVSRFiles, input: String, frames limit: Int, start: Int, scale: KandinskyVSRSchedule.Scale,
+      sourceSize: [Int]?, out: String?, log: @escaping @Sendable (String) -> Void, finish: @escaping @Sendable () -> Void
+    ) {
+      DispatchQueue.global(qos: .userInitiated).async {
+        defer { if out == nil { finish() } }
+        do {
+          let asset = AVURLAsset(url: URL(fileURLWithPath: input))
+          let reader = try AVAssetReader(asset: asset)
+          let semaphore = DispatchSemaphore(value: 0)
+          nonisolated(unsafe) var track: AVAssetTrack?
+          nonisolated(unsafe) var fps: Double = 24
+          Task {
+            track = try? await asset.loadTracks(withMediaType: .video).first
+            if let track, let rate = try? await track.load(.nominalFrameRate) { fps = Double(rate) }
+            semaphore.signal()
+          }
+          semaphore.wait()
+          guard let track else { throw ClipVideoError.noFrames }
+          let output = AVAssetReaderTrackOutput(
+            track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)])
+          reader.add(output)
+          reader.startReading()
+          var sources: [(pixels: [UInt8], width: Int, height: Int)] = []
+          var skipped = 0
+          while sources.count < limit, let sample = output.copyNextSampleBuffer(), let buffer = sample.imageBuffer {
+            if skipped < start {
+              skipped += 1
+              continue
+            }
+            var image: CGImage?
+            VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image)
+            guard var image else { continue }
+            if let sourceSize, sourceSize.count == 2,
+              let context = CGContext(
+                data: nil, width: sourceSize[0], height: sourceSize[1], bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+            {
+              context.interpolationQuality = .high
+              context.draw(image, in: CGRect(x: 0, y: 0, width: sourceSize[0], height: sourceSize[1]))
+              if let small = context.makeImage() { image = small }
+            }
+            guard let rgb = FlashVSRImages.rgb(image) else { continue }
+            sources.append(rgb)
+          }
+          guard let first = sources.first else { throw ClipVideoError.noFrames }
+          let size = KandinskyVSRUpscaler.outputSize(width: first.width, height: first.height, scale: scale)
+          let windows = KandinskyVSRSchedule.windows(frames: sources.count)
+          let geometry = KandinskyVSRSchedule.geometry(width: first.width, height: first.height, scale: scale)
+          log(
+            "\(sources.count) frames from \(start) at \(first.width)x\(first.height) (\(String(format: "%.2f", fps)) fps) -> \(size.width)x\(size.height), "
+              + "\(windows.count) windows (starts \(windows.map(\.start))), \(geometry.tileCount) tiles of \(geometry.tile.width)x\(geometry.tile.height)")
+          let upscaler = KandinskyVSRUpscaler(files: files, width: first.width, height: first.height, scale: scale)
+          var timings: [String: Double] = [:]
+          var images: [CGImage] = []
+          var outputDiffs: [Double] = []
+          var previous: [Float]?
+          let started = Date()
+          var upscaleStarted = Date()
+          var tileStarted = Date()
+          try upscaler.run(
+            count: sources.count, frame: { sources[$0] },
+            progress: { phase, done, total in
+              let memory = footprint()
+              if phase == .upscaling, done == 0 {
+                upscaleStarted = Date()
+                log(
+                  String(
+                    format: "loaded in %.1fs, memory %.1f GB (peak %.1f GB)", Date().timeIntervalSince(started),
+                    Double(memory.now) / 1e9, Double(memory.peak) / 1e9))
+              } else if phase == .upscaling {
+                log(
+                  String(
+                    format: "tile %d/%d in %.1fs, memory %.1f GB (peak %.1f GB)", done, total, Date().timeIntervalSince(tileStarted),
+                    Double(memory.now) / 1e9, Double(memory.peak) / 1e9))
+              }
+              tileStarted = Date()
+            }, shouldContinue: { true }, timing: { timings[$0, default: 0] += $1 }
+          ) { tensor in
+            let values = tensor.withUnsafeBytes { Array($0.bindMemory(to: FloatType.self)).map(Float.init) }
+            if let previous {
+              var sum = 0.0
+              for i in 0..<values.count { sum += Double(abs(values[i] - previous[i])) }
+              outputDiffs.append(sum / Double(values.count) / 2)
+            } else {
+              outputDiffs.append(0)
+            }
+            previous = values
+            if out != nil, let image = ImageTensor.cgImage(from: tensor) { images.append(image) }
+          }
+          let seconds = Date().timeIntervalSince(upscaleStarted)
+          log(
+            String(
+              format: "PASS %d frames in %.1fs after loading (%.2fs a frame; %@), peak memory %.1f GB", outputDiffs.count, seconds,
+              seconds / Double(max(outputDiffs.count, 1)),
+              timings.sorted { $0.key < $1.key }.map { String(format: "%@ %.1fs", $0.key, $0.value) }.joined(separator: ", "),
+              Double(peakFootprint()) / 1e9))
+          // The seam check: frame-to-frame change (mean absolute, 0…1) of the output and the source
+          // around each crossfade's first and last frame, against the clip's median.
+          var sourceDiffs: [Double] = [0]
+          for i in 1..<sources.count {
+            var sum = 0.0
+            for j in 0..<sources[i].pixels.count { sum += Double(abs(Int(sources[i].pixels[j]) - Int(sources[i - 1].pixels[j]))) }
+            sourceDiffs.append(sum / Double(sources[i].pixels.count) / 255)
+          }
+          let median = outputDiffs.dropFirst().sorted()[max(0, (outputDiffs.count - 1) / 2 - 1)]
+          for (a, b) in zip(windows, windows.dropFirst()) {
+            for edge in [b.start, a.end] {
+              let frames = max(1, edge - 2)...min(sources.count - 1, edge + 1)
+              log(
+                "crossfade [\(b.start), \(a.end)) edge \(edge): output change "
+                  + frames.map { String(format: "%d:%.4f", $0, outputDiffs[$0]) }.joined(separator: " ")
+                  + " | source " + frames.map { String(format: "%.4f", sourceDiffs[$0]) }.joined(separator: " ")
+                  + String(format: " | clip median output change %.4f", median))
+            }
+          }
+          guard let out else { return }
+          let directory = URL(fileURLWithPath: out, isDirectory: true)
+          try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+          for edge in zip(windows, windows.dropFirst()).flatMap({ [$1.start - 1, $1.start, $0.end - 1, $0.end] }) where edge >= 0 && edge < images.count {
+            let url = directory.appending(path: String(format: "frame-%04d.png", edge))
+            if let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) {
+              CGImageDestinationAddImage(destination, images[edge], nil)
+              CGImageDestinationFinalize(destination)
+            }
+          }
+          let url = directory.appending(path: "kandinsky-vsr-\(size.width)x\(size.height)-\(images.count)f.mp4")
+          let written = images
+          Task {
+            do {
+              try await ClipVideo.write(
+                to: url, count: written.count, frame: { written[$0] }, framesPerSecond: fps, audio: nil, audioSampleRate: 0,
+                codec: .h264, metadata: nil)
+              log("exported \(url.path)")
+            } catch {
+              log("FAIL export \(error)")
+            }
+            finish()
+          }
+        } catch {
+          log("FAIL \(error.localizedDescription)")
+          if out != nil { finish() }
+        }
+      }
     }
 
     /// `--download-companions`: the configs into `root`, a temporary folder.
@@ -266,6 +470,8 @@
         try checkEncoder(names: names, results: results)
       case "kvae-decode":
         try checkDecoder(names: names, results: results)
+      case "all":
+        try checkAll(names: names, results: results)
       default:
         log("FAIL unknown --stage \(stage)")
         results.failed = true
@@ -897,6 +1103,108 @@
       let bad = !(psnr > minimum)
       if bad { results.failed = true }
       log(String(format: "%@ %@ %@ PSNR %.2f dB (needs > %.0f)", bad ? "BAD" : "ok ", label, kind, psnr, minimum))
+    }
+
+    /// `--bench --network decoder`: the streaming decoder on one tile of random latents.
+    static func benchDecoder(
+      files: KandinskyVSRFiles, frames: Int, height: Int, width: Int, repeats: Int, half: Bool, flush: String,
+      log: @escaping @Sendable (String) -> Void
+    ) throws {
+      let graph = DynamicGraph()
+      let latentFrames = KandinskyVSRSchedule.latentFrames(KandinskyVSRSchedule.paddedFrameCount(frames))
+      try graph.withNoGrad {
+        let loadStarted = Date()
+        let decoder = try KandinskyVSRKVAE.decoder(
+          graph: graph, source: ReCaVSRCheckpoint(files.vae, label: "Kandinsky VSR KVAE"), height: height, width: width, half: half)
+        var memory = Automation.footprint()
+        log(
+          String(
+            format: "decoder %dx%d latents (%@) loaded in %.1fs, memory %.1f GB (peak %.1f GB)", width, height,
+            half ? "half" : "float32", Date().timeIntervalSince(loadStarted), Double(memory.now) / 1e9, Double(memory.peak) / 1e9))
+        var generator = SystemRandomNumberGenerator()
+        let C = KandinskyVSRConfig.latentChannels
+        let latent = graph.variable(
+          KandinskyVSRTransformer.tensor((0..<(height * width * C)).map { _ in Float.random(in: -1...1, using: &generator) }, [1, height, width, C]).toGPU(0))
+        var seconds: [Double] = []
+        for run in 0..<repeats {
+          decoder.reset()
+          let started = Date()
+          var finite = true
+          for _ in 0..<latentFrames {
+            let (frames, _) = decoder(latent)
+            finite = finite && KandinskyImageSRUpscaler.isFinite(frames.rawValue.toCPU())
+            // `--flush segment`: the graph's freed buffers back after every segment.
+            if flush.contains("segment") { graph.garbageCollect() }
+          }
+          if flush.contains("tile") { graph.garbageCollect() }
+          // `--flush vacuum`: MPSGraph's compiled executables (and their buffers) dropped too.
+          if flush.contains("vacuum") { DynamicGraph.vacuum() }
+          seconds.append(Date().timeIntervalSince(started))
+          log(String(format: "later-segment scratch memory %.2f GB", Double(decoder.memorySize) / 1e9))
+          memory = Automation.footprint()
+          log(
+            String(
+              format: "run %d: %d latents (%d frames, %dx%d) in %.2fs, memory %.1f GB (peak %.1f GB)%@", run, latentFrames,
+              1 + 4 * (latentFrames - 1), width * 16, height * 16, seconds.last!, Double(memory.now) / 1e9, Double(memory.peak) / 1e9,
+              finite ? "" : " NONFINITE"))
+          graph.garbageCollect()
+        }
+        let warm = seconds.dropFirst()
+        log(
+          String(
+            format: "PASS decoder bench: %.2fs a tile warm (cold %.2fs), peak memory %.1f GB",
+            warm.isEmpty ? seconds[0] : warm.reduce(0, +) / Double(warm.count), seconds[0], Double(Automation.peakFootprint()) / 1e9))
+      }
+    }
+
+    /// `--stage all`: the whole upscaler on each case's source clip with the dumped noise.
+    func checkAll(names: [String], results: Results) throws {
+      for name in names {
+        let m = try manifest(name)
+        guard let scale = m.scaleChoice, let shape = m.tensors.first(where: { $0.name == "source_u8" })?.shape, shape.count == 4 else {
+          log("FAIL \(name): no source_u8")
+          results.failed = true
+          continue
+        }
+        let (T, H, W) = (shape[0], shape[1], shape[2])
+        let clip = directory.appending(path: "\(name)/math/clip.safetensors")
+        let source = try ReCaVSRReferenceCheck.bytes(clip, name: "source_u8")
+        guard source.count == T * H * W * 3 else {
+          log("FAIL \(name): source_u8 holds \(source.count) bytes")
+          results.failed = true
+          continue
+        }
+        var eps: [Int: [Float]] = [:]
+        for tile in 0..<(m.tops.count * m.lefts.count) {
+          eps[tile] = Self.floats(
+            try ReCaVSRCheckpoint(directory.appending(path: "\(name)/math/tile_\(tile).safetensors"), label: "reference").tensor("eps"))
+        }
+        var upscaler = KandinskyVSRUpscaler(files: files, width: W, height: H, scale: scale)
+        upscaler.attentionWorkaround = attentionWorkaround
+        var ours: [UInt8] = []
+        var timings: [String: Double] = [:]
+        let started = Date()
+        let frame = H * W * 3
+        try upscaler.run(
+          count: T, frame: { i in (Array(source[(i * frame)..<((i + 1) * frame)]), W, H) }, progress: { _, _, _ in },
+          shouldContinue: { true }, noise: { _, tile in eps[tile] }, inspect: { _, bytes, _ in ours += bytes },
+          timing: { timings[$0, default: 0] += $1 }, output: { _ in })
+        log(
+          String(
+            format: "%@: %d frames %dx%d at %.2fx in %.1fs (%@)", name, T, W, H, scale.factor, Date().timeIntervalSince(started),
+            timings.sorted { $0.key < $1.key }.map { String(format: "%@ %.1fs", $0.key, $0.value) }.joined(separator: ", ")))
+        for reference in ["math", "official"] {
+          let theirs = try ReCaVSRReferenceCheck.bytes(directory.appending(path: "\(name)/\(reference)/video.safetensors"), name: "video_u8")
+          guard theirs.count == ours.count else {
+            log("FAIL \(name): \(ours.count) bytes, \(reference) video_u8 \(theirs.count)")
+            results.failed = true
+            continue
+          }
+          record(
+            psnr: KandinskyImageSRReferenceCheck.psnr(ours.map(Float.init), theirs.map(Float.init), peak: 255),
+            kind: "video vs \(reference)", label: name, minimum: 38, into: results)
+        }
+      }
     }
   }
 #endif
