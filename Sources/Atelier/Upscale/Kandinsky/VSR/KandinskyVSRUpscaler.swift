@@ -1,6 +1,7 @@
 import CoreGraphics
 @preconcurrency import Diffusion
 import Foundation
+import Metal
 @preconcurrency import NNC
 
 /// Upscales a clip with Kandinsky 6.0 VSR 2.0 as one stream (the reference's
@@ -77,6 +78,95 @@ nonisolated struct KandinskyVSRUpscaler {
   static func work(frames: Int, width: Int, height: Int, scale: KandinskyVSRSchedule.Scale) -> Int {
     let tiles = KandinskyVSRSchedule.geometry(width: width, height: height, scale: scale).tileCount
     return KandinskyVSRSchedule.windows(frames: frames).count * (1 + tiles * (ditUnits + decodeUnits))
+  }
+
+  // MARK: - Memory and time
+
+  /// The job's estimated peak memory in bytes: the largest pass plus what lives across passes.
+  /// Fitted to measurements on an M5 Max (2026-12-02, Release, 768×512 → 1536×1024 unless noted):
+  ///
+  /// - Decode pass, without its accumulator: 18.7 GB (33 frames: peak 19.3 GB with a 0.6 GB
+  ///   accumulator). Weights, process and MPS baseline about 4.5 GB; the rest scales with the
+  ///   tile's base pixels (512×768).
+  /// - DiT pass: 6.6 GB at 9 latents and 12.9 GB at 31 (×1536 tokens), so 4.0 GB plus 0.186 MB a
+  ///   token.
+  /// - Encode pass: 4.5–4.8 GB for a 768×512 source (4-frame segments), about 1.5 GB plus 8.4 kB a
+  ///   padded source pixel.
+  /// - Across passes: the window's accumulator (float RGB of the padded output for every frame of
+  ///   the window, and its weights) during the decode pass, the overlap's bytes (RGB of the cropped
+  ///   output for each frame a later window still covers) and the source frames the next window
+  ///   reads (padded RGB).
+  struct MemoryEstimate: Equatable {
+    var encodePass: Double
+    var ditPass: Double
+    var decodePass: Double
+    var accumulator: Double
+    var overlap: Double
+    /// The largest of the passes, each with what lives alongside it.
+    var peak: Double { max(encodePass + overlap, ditPass + overlap, decodePass + accumulator + overlap) }
+  }
+
+  static func estimatedMemory(width: Int, height: Int, scale: KandinskyVSRSchedule.Scale, frames: Int) -> MemoryEstimate {
+    let g = KandinskyVSRSchedule.geometry(width: width, height: height, scale: scale)
+    let windows = KandinskyVSRSchedule.windows(frames: frames)
+    let P = windows.first?.paddedCount ?? 1
+    let latents = windows.first?.latentFrames ?? 1
+    let gb = 1e9
+    let basePixels = Double(g.base.width * g.base.height)
+    let decodePass = 4.5 * gb + 14.2 * gb * basePixels / (512 * 768)
+    let tokens = Double(latents * g.latentBase.width * g.latentBase.height)
+    let ditPass = 4.0 * gb + 186e3 * tokens
+    let sourcePixels = Double(g.padded.width * g.padded.height)
+    let encodePass = 1.5 * gb + 8.4e3 * sourcePixels
+    let outPixels = Double(g.padded.width * g.scale.tiling * g.padded.height * g.scale.tiling)
+    let accumulator = outPixels * (Double(P) * 3 * 4 + 4)
+    // The most frames two neighbouring windows share.
+    let shared = zip(windows, windows.dropFirst()).map { $0.end - $1.start }.max() ?? 0
+    let overlap = Double(shared) * (Double(g.output.width * g.output.height * 3) + sourcePixels * 3)
+    return MemoryEstimate(
+      encodePass: encodePass, ditPass: ditPass, decodePass: decodePass, accumulator: accumulator, overlap: overlap)
+  }
+
+  /// The memory a job may use: Metal's recommended working set for this device (what the GPU can
+  /// keep resident without paging), or 70% of the physical memory without one.
+  static var memoryBudget: Double {
+    if let device = MTLCreateSystemDefaultDevice() { return Double(device.recommendedMaxWorkingSetSize) }
+    return 0.7 * Double(ProcessInfo.processInfo.physicalMemory)
+  }
+
+  /// Whether a job fits `budget` (`memoryBudget`).
+  static func fits(
+    width: Int, height: Int, scale: KandinskyVSRSchedule.Scale, frames: Int, budget: Double = memoryBudget
+  ) -> Bool {
+    estimatedMemory(width: width, height: height, scale: scale, frames: frames).peak <= budget
+  }
+
+  /// The most output pixels a frame may have within `budget`, for a clip of full 121-frame windows
+  /// sharing up to 120 frames (the worst case), at the largest base tile: the sheet's limit, like
+  /// ReCaVSR's `pixelLimit`.
+  static func outputPixelLimit(budget: Double = memoryBudget) -> Int {
+    let gb = 1e9
+    let fixed = 4.5 * gb + 14.2 * gb
+    // Per output pixel: the accumulator (121 frames of float RGB, the weight) and 120 overlap frames
+    // of RGB bytes (the source frames are a quarter of that at ×2 and less above; counted at ×2).
+    let perPixel = Double(KandinskyVSRConfig.windowFrames * 12 + 4) + 120 * 3 * 1.25
+    return max(0, Int((budget - fixed) / perPixel))
+  }
+
+  /// Estimated seconds for a job, from the measured times (M5 Max, Release, 512×768 base tiles,
+  /// 121-frame windows: DiT 40–51 s a tile, decode about 36 s a tile, encode about 5 s and the
+  /// networks' loading about 7 s a window): the DiT grows with its tokens (about linearly plus
+  /// quadratically from attention: 6.8 s a tile at 16,896 tokens, 45 s at 47,616), the decoder and
+  /// encoder with their frames and pixels.
+  static func estimatedSeconds(width: Int, height: Int, scale: KandinskyVSRSchedule.Scale, frames: Int) -> Double {
+    let g = KandinskyVSRSchedule.geometry(width: width, height: height, scale: scale)
+    let windows = KandinskyVSRSchedule.windows(frames: frames)
+    guard let first = windows.first else { return 0 }
+    let tokens = Double(first.latentFrames * g.latentBase.width * g.latentBase.height)
+    let dit = 1.04e-4 * tokens + 1.766e-8 * tokens * tokens
+    let decode = 36 * Double(first.paddedCount) / 121 * Double(g.base.width * g.base.height) / (512 * 768)
+    let encode = 5 * Double(first.paddedCount) / 121 * Double(g.padded.width * g.padded.height) / (768 * 512)
+    return Double(windows.count) * (7 + encode + Double(g.tileCount) * (dit + decode + 1))
   }
 
   /// The DiT pass's networks.

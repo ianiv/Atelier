@@ -355,6 +355,40 @@ struct KandinskyVSRTests {
     #expect(KandinskyVSRUpscaler.pad(pixels, width: 3, height: 2, to: Schedule.Size(width: 3, height: 2), mode: nil) == pixels)
   }
 
+  /// The memory model against what was measured (M5 Max, 2026-12-02).
+  @Test func memoryEstimates() {
+    typealias U = KandinskyVSRUpscaler
+    let gb = 1e9
+    // 33 frames 768×512 ×2: measured peak 19.3 GB.
+    let short = U.estimatedMemory(width: 768, height: 512, scale: .two, frames: 33)
+    #expect(abs(short.peak - 19.3 * gb) < 1.0 * gb)
+    #expect(abs(short.ditPass - 6.6 * gb) < 0.5 * gb)
+    // 145 frames (2 windows sharing 97 frames): the decode pass with a 121-frame accumulator.
+    let clip = U.estimatedMemory(width: 768, height: 512, scale: .two, frames: 145)
+    #expect(clip.peak > 20 * gb && clip.peak < 23 * gb)
+    #expect(abs(clip.ditPass - 12.9 * gb) < 0.5 * gb)
+    // 1280×720 ×2: the same tiles, a 3.7 MP output: about 24.5 GB.
+    let hd = U.estimatedMemory(width: 1280, height: 720, scale: .two, frames: 121)
+    #expect(hd.peak > 23 * gb && hd.peak < 27 * gb)
+    // A 48 GB Mac's budget fits 1280×720 ×2; a 24 GB budget doesn't, but 768×512 ×2 fits it.
+    #expect(U.fits(width: 1280, height: 720, scale: .two, frames: 300, budget: 36 * gb))
+    #expect(!U.fits(width: 1280, height: 720, scale: .two, frames: 300, budget: 24 * gb))
+    #expect(U.fits(width: 768, height: 512, scale: .two, frames: 145, budget: 24 * gb))
+    // The pixel limit: 1536×1024 within 24 GB, not 2560×1440.
+    #expect(U.outputPixelLimit(budget: 24 * gb) >= 1536 * 1024)
+    #expect(U.outputPixelLimit(budget: 24 * gb) < 2560 * 1440)
+  }
+
+  @Test func timeEstimates() {
+    typealias U = KandinskyVSRUpscaler
+    // One 121-frame window of 9 tiles at 768×512 ×2: measured about 700–720 s.
+    let window = U.estimatedSeconds(width: 768, height: 512, scale: .two, frames: 120)
+    #expect(window > 600 && window < 850)
+    // Two windows take about twice as long; a short clip much less.
+    #expect(U.estimatedSeconds(width: 768, height: 512, scale: .two, frames: 145) > 1.8 * window)
+    #expect(U.estimatedSeconds(width: 768, height: 512, scale: .two, frames: 33) < window / 3)
+  }
+
   @Test func progressCountsEveryPass() {
     // 2 windows of 9 tiles: an encode each, then the DiT and the decoder for every tile.
     let units = KandinskyVSRUpscaler.work(frames: 145, width: 768, height: 512, scale: .two)
