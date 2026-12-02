@@ -584,6 +584,98 @@ extension KandinskyImageSRTests {
     }
   }
 
+  private static func sparse(_ url: URL, _ bytes: Int64) throws {
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    FileManager.default.createFile(atPath: url.path, contents: nil)
+    let handle = try FileHandle(forWritingTo: url)
+    try handle.truncate(atOffset: UInt64(bytes))
+    try handle.close()
+  }
+
+  /// A ConvRot file left beside a finished copy is found, and deleted only in Kandinsky's own
+  /// folder and only once the copy is there; a broken one (not the release) goes too.
+  @Test func aLeftoverConvRotFileIsDeleted() async throws {
+    typealias Files = KandinskyImageSRFiles
+    let root = FileManager.default.temporaryDirectory.appending(path: "atelier-tests-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let convRot = root.appending(path: Files.convRotName)
+    let copy = root.appending(path: Files.eightBitName)
+    try Self.sparse(convRot, Files.convRotFile.bytes)
+    #expect(Files.leftoverConvRot(in: root) == nil)
+    // Without the copy it stays (it's the copy's source), and removing it is refused.
+    await #expect(throws: (any Error).self) { try await KandinskyImageSRDownload.removeConvRot(convRot, after: copy, in: root) }
+    #expect(FileManager.default.fileExists(atPath: convRot.path))
+    try Self.sparse(copy, 1)
+    #expect(Files.leftoverConvRot(in: root) == convRot)
+    // A file of that name anywhere else is never touched.
+    let elsewhere = root.appending(path: "other").appending(path: Files.convRotName)
+    try Self.sparse(elsewhere, Files.convRotFile.bytes)
+    try await KandinskyImageSRDownload.removeConvRot(elsewhere, after: copy, in: root)
+    #expect(FileManager.default.fileExists(atPath: elsewhere.path))
+    try await KandinskyImageSRDownload.removeConvRot(convRot, after: copy, in: root)
+    #expect(!FileManager.default.fileExists(atPath: convRot.path))
+    #expect(Files.leftoverConvRot(in: root) == nil)
+  }
+
+  /// A damaged ConvRot file of the right size gives way to the published transformer; without
+  /// that, it's deleted so Download fetches it again, and the error says so.
+  @Test func aDamagedConvRotFileGivesWay() async throws {
+    typealias Files = KandinskyImageSRFiles
+    let root = FileManager.default.temporaryDirectory.appending(path: "atelier-tests-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let convRot = root.appending(path: Files.convRotName)
+    try Self.sparse(convRot, Files.convRotFile.bytes)
+    try Self.sparse(root.appending(path: Files.transformerName), 7_929_931_224)
+    let source = try #require(Files.copySource(in: root))
+    #expect(source == .convRot(convRot))
+    #expect(try await KandinskyImageSRDownload.resolve(source, in: root) == .published(root.appending(path: Files.transformerName)))
+    #expect(FileManager.default.fileExists(atPath: convRot.path))
+    try FileManager.default.removeItem(at: root.appending(path: Files.transformerName))
+    do {
+      _ = try await KandinskyImageSRDownload.resolve(source, in: root)
+      Issue.record("a damaged ConvRot file was taken")
+    } catch {
+      #expect(error.localizedDescription.contains("Click Download"))
+    }
+    #expect(!FileManager.default.fileExists(atPath: convRot.path))
+    #expect(Files.downloads(for: .eightBit, in: root).map(\.path).contains(Files.convRotName))
+  }
+
+  /// A .part an older build started (8-bit S, its marker the source's size alone) starts over;
+  /// one with this format's marker resumes.
+  @Test func anOldPartStartsOver() throws {
+    let name = "visual_transformer_blocks.0.self_attention.to_query.weight"
+    var state: UInt64 = 11
+    let values: [Float] = (0..<(8 * 512)).map { _ in
+      state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+      return Float(Int(state >> 40) % 2001 - 1000) * 1e-5
+    }
+    let bf16 = values.map { UInt16($0.bitPattern >> 16) }
+    try withTestFolder { folder in
+      let source = folder.appending(path: "transformer.safetensors")
+      try Self.safetensors([(name, "BF16", [8, 512], Self.bytes(bf16))], metadata: nil).write(to: source)
+      let bytes = Int64(try Data(contentsOf: source).count)
+      let destination = folder.appending(path: "copy.ckpt")
+      let graph = DynamicGraph()
+      func rotated(after marker: Tensor<Int32>) throws -> Bool? {
+        try? FileManager.default.removeItem(at: destination)
+        try graph.openStore(destination.path + ".part") { store in
+          try store.write(KandinskyImageSRQuantizer.sourceKey, tensor: marker, strict: true)
+          try store.write(name, tensor: Tensor<Float16>(values.map(Float16.init), .CPU, .NC(8, 512)), strict: true, codec: [.i8x, .ezm7])
+        }.get()
+        let done = try KandinskyImageSRQuantizer.quantize(
+          from: .published(source), into: destination, progress: { _ in }, shouldContinue: { true })
+        #expect(done)
+        var result: Bool?
+        graph.openStore(destination.path, flags: .readOnly) { result = KandinskyImageSRQuantizer.storedInt8(name, in: $0)?.rotated }
+        return result
+      }
+      let old = Tensor<Int32>([Int32(bytes >> 31), Int32(bytes & 0x7fff_ffff)], .CPU, .C(2))
+      #expect(try rotated(after: old) == true)
+      #expect(try rotated(after: KandinskyImageSRQuantizer.marker(sourceBytes: bytes)) == false)
+    }
+  }
+
   /// Copies of both kinds load: 8-bit S (plain row-wise int8, what copies made before 8-bit SH
   /// were) and 8-bit SH, through the DiT's own reader, multiplied 8-bit on the GPU.
   @Test func oldAndNewCopiesBothLoad() throws {

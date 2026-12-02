@@ -182,8 +182,18 @@ nonisolated enum KandinskyImageSRQuantizer {
     }
   }
 
-  /// Where the .part records the size of the source it's copying.
+  /// Where the .part records the size of the source it's copying, and the copy's format.
   static let sourceKey = "__kandinsky_imagesr_source_bytes__"
+
+  /// The copy's format, recorded in the .part with the source's size: 2 is 8-bit SH. A .part an
+  /// older build started (8-bit S, its marker the size alone) starts over rather than resuming
+  /// into a copy with both kinds of matrices.
+  static let format: Int32 = 2
+
+  /// What the .part records for a source of `sourceBytes`.
+  static func marker(sourceBytes: Int64) -> Tensor<Int32> {
+    Tensor<Int32>([Int32(sourceBytes >> 31), Int32(sourceBytes & 0x7fff_ffff), format], .CPU, .C(3))
+  }
 
   /// The copy's size, as written from the pinned revision: 50 blocks of 78.6 M 8-bit weights with
   /// their row scales, plus the float32 tables.
@@ -270,17 +280,18 @@ nonisolated enum KandinskyImageSRQuantizer {
     let (names, read) = try open(source)
     let part = destination.path + ".part"
     let graph = DynamicGraph()
-    // The source's size is recorded in the .part, so a copy started from other weights (the other
-    // source, a replaced or partly downloaded file) starts over instead of resuming.
+    // The source's size and the format are recorded in the .part, so a copy started from other
+    // weights (the other source, a replaced or partly downloaded file) or by an older build starts
+    // over instead of resuming.
     let sourceBytes = ((try? FileManager.default.attributesOfItem(
       atPath: source.url.resolvingSymlinksInPath().path)[.size] as? Int64) ?? nil) ?? 0
-    let marker = Tensor<Int32>([Int32(sourceBytes >> 31), Int32(sourceBytes & 0x7fff_ffff)], .CPU, .C(2))
+    let marker = Self.marker(sourceBytes: sourceBytes)
     if FileManager.default.fileExists(atPath: part) {
       var matches = false
       graph.openStore(part, flags: .readOnly) { store in
         if let recorded = store.read(sourceKey, kind: .CPU) {
           let values = Tensor<Int32>(recorded)
-          matches = values.shape == [2] && values[0] == marker[0] && values[1] == marker[1]
+          matches = values.shape == [3] && (0..<3).allSatisfy { values[$0] == marker[$0] }
         }
       }
       if !matches {

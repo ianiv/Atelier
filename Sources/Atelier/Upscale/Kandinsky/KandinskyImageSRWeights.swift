@@ -106,6 +106,13 @@ nonisolated struct KandinskyImageSRFiles {
     return nil
   }
 
+  /// A ConvRot file left in `root` beside a finished 8-bit copy (the app quit, or deleting it
+  /// failed, between the copy going into place and the file being deleted): it's only there to
+  /// make the copy, so it's deleted when found (`KandinskyImageSRDownload.refresh`).
+  static func leftoverConvRot(in root: URL) -> URL? {
+    hasEightBitCopy(in: root) && present(convRotFile, in: root) ? root.appending(path: convRotName) : nil
+  }
+
   /// The published files, relative to the folder, with their sizes in bytes at `revision`.
   static let required: [(path: String, bytes: Int64)] = [
     (pipelineConfigName, 477),

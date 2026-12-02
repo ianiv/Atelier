@@ -57,6 +57,29 @@ final class KandinskyImageSRDownload {
     self.missing = missing
     self.remaining = remaining
     partialCopy = Self.partialCopyBytes
+    removeLeftoverConvRot()
+  }
+
+  /// Whether a leftover ConvRot file is being deleted.
+  private var removingLeftover = false
+
+  /// Deletes a ConvRot file left beside a finished copy (`KandinskyImageSRFiles.leftoverConvRot`),
+  /// off the main actor, then looks again. Not while a download or a copy runs (they may be
+  /// writing it); after a failure it's tried again on the next look. Scripted runs only delete in
+  /// the folder a check names (`folderForChecks`), never the models folder.
+  private func removeLeftoverConvRot() {
+    let root = KandinskyImageSRFiles.folder
+    guard !removingLeftover, task == nil, copying == nil,
+          !Automation.isRequested || KandinskyImageSRFiles.folderForChecks != nil,
+          let url = KandinskyImageSRFiles.leftoverConvRot(in: root)
+    else { return }
+    removingLeftover = true
+    let copy = root.appending(path: KandinskyImageSRFiles.eightBitName)
+    Task {
+      let removed = (try? await Self.removeConvRot(url, after: copy, in: root)) != nil
+      removingLeftover = false
+      if removed { refresh() }
+    }
   }
 
   /// Bytes left to download for `weights` (`KandinskyImageSRFiles.downloads`).
@@ -140,13 +163,24 @@ final class KandinskyImageSRDownload {
       }
     }
     Task {
+      var made: KandinskyImageSRFiles.CopySource?
       do {
-        let done = try await Self.quantize(source, into: destination, progress: progress) { [stopCopy] in
+        let resolved = try await Self.resolve(source, in: root)
+        if try await Self.quantize(resolved, into: destination, progress: progress, shouldContinue: { [stopCopy] in
           !stopCopy.value.withLock { $0 }
+        }) {
+          made = resolved
         }
-        if done, case .convRot(let url) = source { try await Self.removeConvRot(url, after: destination, in: root) }
       } catch {
         failure = "Couldn't make Kandinsky ImageSR's 8-bit copy: \(error.localizedDescription)"
+      }
+      if case .convRot(let url) = made {
+        do {
+          try await Self.removeConvRot(url, after: destination, in: root)
+        } catch {
+          // The copy is made; only the downloaded file stays, and the next look deletes it.
+          failure = "The 8-bit copy is made, but \(KandinskyImageSRFiles.convRotName) couldn't be deleted (\(error.localizedDescription)). Atelier tries again later; you can delete it yourself."
+        }
       }
       copying = nil
       // Finished, failed or stopped: the copy, or how much of it is written, changed.
@@ -167,27 +201,57 @@ final class KandinskyImageSRDownload {
       from: source, into: destination, progress: progress, shouldContinue: shouldContinue)
   }
 
-  /// Deletes the ConvRot file at `url` once the copy at `copy` holds every tensor it has: only in
-  /// `root`, the folder this downloads into (where only Download puts it), never a file elsewhere.
+  /// Whether `url` is the ConvRot file in `root`, the folder this downloads into (where only
+  /// Download puts it): the only ConvRot file Atelier ever deletes.
+  nonisolated static func isOwnConvRot(_ url: URL, in root: URL) -> Bool {
+    url.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL
+      && url.lastPathComponent == KandinskyImageSRFiles.convRotName
+  }
+
+  /// Deletes the ConvRot file at `url` (only `isOwnConvRot`) once the copy at `copy` holds every
+  /// tensor it has. A file that isn't the release (`KandinskyImageSRConvRotSource`) is deleted
+  /// once the copy is there at all: it's a broken download, of no use to anything.
   @concurrent nonisolated static func removeConvRot(_ url: URL, after copy: URL, in root: URL) async throws {
-    guard url.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL,
-          url.lastPathComponent == KandinskyImageSRFiles.convRotName
-    else { return }
-    let names = try KandinskyImageSRConvRotSource(url).names
+    guard isOwnConvRot(url, in: root) else { return }
     guard FileManager.default.fileExists(atPath: copy.path) else { throw KandinskyImageSRQuantizer.Failure.incomplete("its file") }
-    if let missing = try KandinskyImageSRQuantizer.firstMissing(names, in: copy.path) {
+    if let names = try? KandinskyImageSRConvRotSource(url).names,
+       let missing = try KandinskyImageSRQuantizer.firstMissing(names, in: copy.path)
+    {
       throw KandinskyImageSRQuantizer.Failure.incomplete(missing)
     }
     try FileManager.default.removeItem(at: url)
   }
 
+  /// The source the copy is really made from: a ConvRot file that isn't the release (a damaged
+  /// download of the right size) gives way to the published transformer when that's there;
+  /// otherwise, as it's this folder's own download, it's deleted so Download fetches it again.
+  @concurrent nonisolated static func resolve(
+    _ source: KandinskyImageSRFiles.CopySource, in root: URL
+  ) async throws -> KandinskyImageSRFiles.CopySource {
+    guard case .convRot(let url) = source else { return source }
+    do {
+      _ = try KandinskyImageSRConvRotSource(url)
+      return source
+    } catch {
+      if KandinskyImageSRFiles.fullDownloaded(in: root) {
+        return .published(root.appending(path: KandinskyImageSRFiles.transformerName))
+      }
+      guard isOwnConvRot(url, in: root) else { throw error }
+      try? FileManager.default.removeItem(at: url)
+      throw Failure.damagedConvRot(error.localizedDescription)
+    }
+  }
+
   enum Failure: LocalizedError {
     case wrongSize(String, Int64?, Int64)
+    case damagedConvRot(String)
 
     var errorDescription: String? {
       switch self {
       case .wrongSize(let path, let got, let expected):
         "\(path) arrived as \(got.map { "\($0)" } ?? "nothing"), not \(expected) bytes."
+      case .damagedConvRot(let why):
+        "the downloaded \(KandinskyImageSRFiles.convRotName) was damaged (\(why)), so it was deleted. Click Download to fetch it again."
       }
     }
   }
