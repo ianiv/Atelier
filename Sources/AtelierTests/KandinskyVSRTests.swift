@@ -359,17 +359,25 @@ struct KandinskyVSRTests {
   @Test func memoryEstimates() {
     typealias U = KandinskyVSRUpscaler
     let gb = 1e9
-    // 33 frames 768×512 ×2: measured peak 19.3 GB.
+    // Measured peaks (768×512 ×2): 19.3 GB at 33 frames, 22.3 GB at 121 (one full window); the
+    // estimates are at least that and within the safety margin and a little.
     let short = U.estimatedMemory(width: 768, height: 512, scale: .two, frames: 33)
-    #expect(abs(short.peak - 19.3 * gb) < 1.0 * gb)
+    #expect(short.peak >= 19.3 * gb && short.peak < 20.3 * gb)
     #expect(abs(short.ditPass - 6.6 * gb) < 0.5 * gb)
-    // 145 frames (2 windows sharing 97 frames): the decode pass with a 121-frame accumulator.
+    let window = U.estimatedMemory(width: 768, height: 512, scale: .two, frames: 121)
+    #expect(window.peak >= 22.3 * gb && window.peak < 23.3 * gb)
+    // The float32 decoder's fallback: measured 30.6 GB at 9 frames.
+    let fallback = U.estimatedMemory(width: 768, height: 512, scale: .two, frames: 9, decoderInFloat32: true)
+    #expect(fallback.peak >= 30.6 * gb && fallback.peak < 31.6 * gb)
+    #expect(fallback.peak > U.estimatedMemory(width: 768, height: 512, scale: .two, frames: 9).peak + 10 * gb)
+    // 145 frames (2 windows sharing 97 frames): the decode pass with a 121-frame accumulator and
+    // the overlap (measured 26.9 GB before the decoder was split three ways).
     let clip = U.estimatedMemory(width: 768, height: 512, scale: .two, frames: 145)
-    #expect(clip.peak > 20 * gb && clip.peak < 23 * gb)
+    #expect(clip.peak > window.peak && clip.peak < 24 * gb)
     #expect(abs(clip.ditPass - 12.9 * gb) < 0.5 * gb)
-    // 1280×720 ×2: the same tiles, a 3.7 MP output: about 24.5 GB.
+    // 1280×720 ×2: the same tiles, a larger accumulator.
     let hd = U.estimatedMemory(width: 1280, height: 720, scale: .two, frames: 121)
-    #expect(hd.peak > 23 * gb && hd.peak < 27 * gb)
+    #expect(hd.peak > 25 * gb && hd.peak < 28 * gb)
     // A 48 GB Mac's budget fits 1280×720 ×2; a 24 GB budget doesn't, but 768×512 ×2 fits it.
     #expect(U.fits(width: 1280, height: 720, scale: .two, frames: 300, budget: 36 * gb))
     #expect(!U.fits(width: 1280, height: 720, scale: .two, frames: 300, budget: 24 * gb))

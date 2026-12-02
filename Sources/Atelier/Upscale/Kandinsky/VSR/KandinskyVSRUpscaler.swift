@@ -31,12 +31,14 @@ nonisolated struct KandinskyVSRUpscaler {
   }
 
   enum Failure: LocalizedError {
-    case nonFinite, badFrame
+    case nonFinite, badFrame, fullPrecisionTooLarge
 
     var errorDescription: String? {
       switch self {
       case .nonFinite: "Kandinsky VSR's network overflowed on this clip."
       case .badFrame: "Couldn't read a frame of the clip."
+      case .fullPrecisionTooLarge:
+        "Kandinsky VSR couldn't decode this clip in half precision, and a full-precision decode needs more memory than this Mac has."
       }
     }
   }
@@ -85,9 +87,13 @@ nonisolated struct KandinskyVSRUpscaler {
   /// The job's estimated peak memory in bytes: the largest pass plus what lives across passes.
   /// Fitted to measurements on an M5 Max (2026-12-02, Release, 768×512 → 1536×1024 unless noted):
   ///
-  /// - Decode pass, without its accumulator: 18.7 GB (33 frames: peak 19.3 GB with a 0.6 GB
-  ///   accumulator). Weights, process and MPS baseline about 4.5 GB; the rest scales with the
-  ///   tile's base pixels (512×768).
+  /// - Decode pass: peak 19.3 GB at 33 frames and 22.3 GB at 121 (one full window), with their
+  ///   accumulators (0.6 and 2.3 GB). Without them it grows 15.2 MB a frame of the window, 38.7 bytes
+  ///   a base pixel: the tile's decoded frames as float RGB on the CPU (12 bytes, `tileBuffer`) and
+  ///   the decoded frames on their way there (the other 26.7). The rest, 18.2 GB at 512×768 base
+  ///   tiles, is weights, process and MPS baseline (about 4.5 GB) and what scales with the tile.
+  /// - The float32 decoder's pass (the fallback): peak 30.6 GB at 9 frames (one measurement), the
+  ///   same per-frame terms and 4.5 GB fixed, the rest scaled with the tile's base pixels.
   /// - DiT pass: 6.6 GB at 9 latents and 12.9 GB at 31 (×1536 tokens), so 4.0 GB plus 0.186 MB a
   ///   token.
   /// - Encode pass: 4.5–4.8 GB for a 768×512 source (4-frame segments), about 1.5 GB plus 8.4 kB a
@@ -102,18 +108,22 @@ nonisolated struct KandinskyVSRUpscaler {
     var decodePass: Double
     var accumulator: Double
     var overlap: Double
-    /// The largest of the passes, each with what lives alongside it.
-    var peak: Double { max(encodePass + overlap, ditPass + overlap, decodePass + accumulator + overlap) }
+    /// The largest of the passes, each with what lives alongside it, plus `safetyMargin`.
+    var peak: Double {
+      max(encodePass + overlap, ditPass + overlap, decodePass + accumulator + overlap) + KandinskyVSRUpscaler.safetyMargin
+    }
   }
 
-  static func estimatedMemory(width: Int, height: Int, scale: KandinskyVSRSchedule.Scale, frames: Int) -> MemoryEstimate {
+  static func estimatedMemory(
+    width: Int, height: Int, scale: KandinskyVSRSchedule.Scale, frames: Int, decoderInFloat32: Bool = false
+  ) -> MemoryEstimate {
     let g = KandinskyVSRSchedule.geometry(width: width, height: height, scale: scale)
     let windows = KandinskyVSRSchedule.windows(frames: frames)
     let P = windows.first?.paddedCount ?? 1
     let latents = windows.first?.latentFrames ?? 1
     let gb = 1e9
     let basePixels = Double(g.base.width * g.base.height)
-    let decodePass = 4.5 * gb + 14.2 * gb * basePixels / (512 * 768)
+    let decodePass = decodeMemory(basePixels: basePixels, frames: P, float32: decoderInFloat32)
     let tokens = Double(latents * g.latentBase.width * g.latentBase.height)
     let ditPass = 4.0 * gb + 186e3 * tokens
     let sourcePixels = Double(g.padded.width * g.padded.height)
@@ -127,8 +137,27 @@ nonisolated struct KandinskyVSRUpscaler {
       encodePass: encodePass, ditPass: ditPass, decodePass: decodePass, accumulator: accumulator, overlap: overlap)
   }
 
+  /// The decode pass's memory without the accumulator, for base tiles of `basePixels` and windows
+  /// of `frames` (see `estimatedMemory`).
+  static func decodeMemory(basePixels: Double, frames: Int, float32: Bool = false) -> Double {
+    // A tile's decoded frames as float RGB on the CPU, before they're weighted in.
+    let tileBuffer = Double(frames) * basePixels * 3 * 4
+    // The decoded frames on their way there.
+    let inFlight = Double(frames) * basePixels * 26.7
+    let measuredTile: Double = 512 * 768
+    // Measured without the per-frame terms: 13.67 GB in half precision, 25.76 GB in float32 (30.4 GB
+    // less 4.5 GB fixed and 9 frames' 0.14 GB).
+    let scaled: Double = float32 ? 25.76e9 : 13.67e9
+    return 4.5e9 + scaled * basePixels / measuredTile + tileBuffer + inFlight
+  }
+
+  /// Added to every estimate's peak, for what the measurements didn't vary.
+  static let safetyMargin = 0.5e9
+
   /// The memory a job may use: Metal's recommended working set for this device (what the GPU can
-  /// keep resident without paging), or 70% of the physical memory without one.
+  /// keep resident without paging), or 70% of the physical memory without one. CPU-side buffers
+  /// (the window's accumulator, the overlap's bytes) count against it too: Apple silicon's memory is
+  /// one pool shared with the GPU's working set.
   static var memoryBudget: Double {
     if let device = MTLCreateSystemDefaultDevice() { return Double(device.recommendedMaxWorkingSetSize) }
     return 0.7 * Double(ProcessInfo.processInfo.physicalMemory)
@@ -145,11 +174,11 @@ nonisolated struct KandinskyVSRUpscaler {
   /// sharing up to 120 frames (the worst case), at the largest base tile: the sheet's limit, like
   /// ReCaVSR's `pixelLimit`.
   static func outputPixelLimit(budget: Double = memoryBudget) -> Int {
-    let gb = 1e9
-    let fixed = 4.5 * gb + 14.2 * gb
+    let window = KandinskyVSRConfig.windowFrames
+    let fixed = decodeMemory(basePixels: 512 * 768, frames: window) + safetyMargin
     // Per output pixel: the accumulator (121 frames of float RGB, the weight) and 120 overlap frames
     // of RGB bytes (the source frames are a quarter of that at ×2 and less above; counted at ×2).
-    let perPixel = Double(KandinskyVSRConfig.windowFrames * 12 + 4) + 120 * 3 * 1.25
+    let perPixel = Double(window * 12 + 4) + Double(window - 1) * 3 * 1.25
     return max(0, Int((budget - fixed) / perPixel))
   }
 
@@ -439,20 +468,23 @@ nonisolated struct KandinskyVSRUpscaler {
         var accumulator = [Float](repeating: 0, count: P * outH * outW * 3)
         var weights = [Float](repeating: 0, count: outH * outW)
         try time("decode pass") {
-          var decoder = try time("load decoder") { try loading { try loadDecoder(graph: graph, half: decoderHalf) } }
+          var decoder: KandinskyVSRKVAE.Decoder? = try time("load decoder") {
+            try loading { try loadDecoder(graph: graph, half: decoderHalf) }
+          }
           var tile = 0
           for top in g.tops {
             for left in g.lefts {
               guard shouldContinue() else { throw CancellationError() }
               var frames: [Float] = []
               while true {
+                guard let active = decoder else { throw Failure.nonFinite }
                 frames = time("decode") {
-                  decoder.reset()
+                  active.reset()
                   var out: [Float] = []
                   out.reserveCapacity(P * baseH * baseW * 3)
                   for t in 0..<latentFrames {
                     let z = x0s[tile][(t * latentSize)..<((t + 1) * latentSize)].map { $0 / KandinskyVSRConfig.vaeScale }
-                    out += decoder(
+                    out += active(
                       graph.variable(
                         KandinskyVSRTransformer.tensor(z, [1, g.latentBase.height, g.latentBase.width, C]).toGPU(0))
                     ).pixels
@@ -471,8 +503,14 @@ nonisolated struct KandinskyVSRUpscaler {
                 // Infinities or NaN from the decoder are a half-precision overflow: this tile
                 // again with the decoder in float32, and the job keeps it.
                 guard decoderHalf else { throw Failure.nonFinite }
+                // The float32 decoder's pass needs more memory: refused rather than swapping.
+                guard Self.estimatedMemory(width: width, height: height, scale: scale, frames: count, decoderInFloat32: true).peak
+                  <= Self.memoryBudget
+                else { throw Failure.fullPrecisionTooLarge }
                 decoderHalf = false
                 passFinished?("w\(w) decoder falls back to float32")
+                // The half-precision decoder goes before the float32 one loads.
+                decoder = nil
                 release()
                 decoder = try time("load decoder") { try loading { try loadDecoder(graph: graph, half: false) } }
               }
