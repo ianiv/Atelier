@@ -198,8 +198,12 @@
       var tensors: [Entry]
 
       struct Entry: Decodable {
+        var file: String
         var name: String
         var shape: [Int]
+        /// "frames 0-4, rows 0-127, cols 0-127" when the harness kept only that much.
+        var crop: String?
+        var reference: String
       }
 
       var scaleChoice: KandinskyVSRSchedule.Scale? {
@@ -222,9 +226,10 @@
       struct Index: Decodable { var cases: [String: Ignored] }
       struct Ignored: Decodable { init(from _: Decoder) throws {} }
       let index = try JSONDecoder().decode(Index.self, from: Data(contentsOf: directory.appending(path: "vsr_manifest.json")))
-      let names = (cases ?? index.cases.keys.sorted()).filter { index.cases[$0] != nil }
-      guard !names.isEmpty else {
-        log("FAIL no cases in \(directory.path)")
+      let names = cases ?? index.cases.keys.sorted()
+      let unknown = names.filter { index.cases[$0] == nil }
+      guard unknown.isEmpty, !names.isEmpty else {
+        log("FAIL --kandinsky-video-check: no case \(unknown.joined(separator: ", ")) in \(directory.path)")
         return
       }
       try KandinskyVSRConfig.verify(in: files.root)
@@ -290,6 +295,11 @@
       if scale == .twoAndAQuarter {
         let theirs = try ReCaVSRReferenceCheck.bytes(clip, name: "pre_upscaled_u8")
         let plane = g.enlarged.width * g.enlarged.height
+        guard theirs.count == frames * 3 * plane, source.count == frames * sourceWidth * sourceHeight * 3 else {
+          log("FAIL \(name): pre_upscaled_u8 holds \(theirs.count) bytes, not \(frames)×3×\(g.enlarged.height)×\(g.enlarged.width)")
+          results.failed = true
+          return
+        }
         var differing = 0
         enlarged = []
         for frame in 0..<frames {
@@ -310,6 +320,11 @@
       let W = g.padded.width, H = g.padded.height
       let w = g.enlarged.width, h = g.enlarged.height
       let mode2 = g.padMode ?? .replicate
+      guard values.count == frames * 3 * H * W, enlarged.count == frames * h * w * 3 else {
+        log("FAIL \(name): padded holds \(values.count) values, not \(frames)×3×\(H)×\(W)")
+        results.failed = true
+        return
+      }
       var worst: Float = 0
       for frame in 0..<frames {
         for c in 0..<3 {
@@ -326,6 +341,7 @@
       expect(worst == 0, "\(name): padded pixels max diff \(worst)", results)
 
       // π-Flow's calls.
+      expect(m.schedule.count == KandinskyPiFlow.calls.count, "\(name): \(m.schedule.count) calls in the schedule (Atelier has \(KandinskyPiFlow.calls.count))", results)
       for (call, theirs) in zip(KandinskyPiFlow.calls, m.schedule) {
         expect(
           Double(call.sigma) == theirs.sigma_src && Double(call.timestep) == theirs.t,
@@ -417,6 +433,11 @@
       let t = Self.floats(try common.tensor("rope_t_angles"))
       let h = Self.floats(try common.tensor("rope_h_angles"))
       let w = Self.floats(try common.tensor("rope_w_angles"))
+      guard t.count >= frames * 8, h.count >= height * 12, w.count >= width * 12 else {
+        log("FAIL RoPE dumps hold \(t.count)/\(h.count)/\(w.count) angles, fewer than a 31×32×48 tile needs")
+        results.failed = true
+        return
+      }
       var worst: Float = 0
       for ft in 0..<frames {
         for y in 0..<height {
@@ -496,6 +517,11 @@
       }
       let lu = Self.floats(try dump.tensor("lu_out"))
       let eps = Self.floats(try dump.tensor("eps"))
+      guard lu.count == N * KandinskyVSRConfig.latentChannels, eps.count == lu.count else {
+        log("FAIL \(label): lu_out/eps hold \(lu.count)/\(eps.count) values, not \(N)×64")
+        results.failed = true
+        return
+      }
       let start = zip(lu, eps).map { KandinskyPiFlow.degrade($0, noise: $1) }
       record("start", label: label, ours: start, theirs: Self.floats(try dump.tensor("start")), into: results)
       let started = Date()
@@ -557,20 +583,22 @@
           let values = (0..<(transformer.tokens * KandinskyVSRConfig.latentChannels)).map { _ in Float.random(in: -1...1, using: &generator) }
           let start = graph.variable(KandinskyVSRTransformer.tensor(values, [transformer.tokens, KandinskyVSRConfig.latentChannels]).toGPU(0))
           var perCall: [[Double]] = [[], []]
+          var broken = false
           for run in 0..<repeats {
             var x = start
             for call in 0..<2 {
               let started = Date()
               let v = transformer.velocity(x, call: call)
               x = transformer.policy(x, velocity: v, call: call)
-              let broken = KandinskyVSRTransformer.looksBroken(x)  // waits for the GPU
+              let brokenCall = KandinskyVSRTransformer.looksBroken(v)  // waits for the GPU
+              broken = broken || brokenCall
               let seconds = Date().timeIntervalSince(started)
               perCall[call].append(seconds)
               let memory = Automation.footprint()
               log(
                 String(
                   format: "run %d call %d: %.2fs, memory %.1f GB (peak %.1f GB)%@", run, call, seconds, Double(memory.now) / 1e9,
-                  Double(memory.peak) / 1e9, broken ? " BROKEN (inf, NaN or zeros)" : ""))
+                  Double(memory.peak) / 1e9, brokenCall ? " BROKEN (inf, NaN or over 1% zeros)" : ""))
             }
             graph.garbageCollect()
           }
@@ -578,8 +606,8 @@
           let mean = warm.map { $0.isEmpty ? 0 : $0.reduce(0, +) / Double($0.count) }
           log(
             String(
-              format: "PASS bench %d tokens: call 0 %.2fs, call 1 %.2fs warm (cold %.2f/%.2f); tile %.2fs; peak memory %.1f GB",
-              transformer.tokens, mean[0], mean[1], perCall[0].first ?? 0, perCall[1].first ?? 0, mean[0] + mean[1],
+              format: "%@ bench %d tokens: call 0 %.2fs, call 1 %.2fs warm (cold %.2f/%.2f); tile %.2fs; peak memory %.1f GB",
+              broken ? "FAIL" : "PASS", transformer.tokens, mean[0], mean[1], perCall[0].first ?? 0, perCall[1].first ?? 0, mean[0] + mean[1],
               Double(Automation.peakFootprint()) / 1e9))
         }
       }

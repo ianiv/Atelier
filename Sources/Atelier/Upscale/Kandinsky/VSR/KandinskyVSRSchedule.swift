@@ -18,9 +18,9 @@ import Foundation
 ///   image's corners darken slightly, as the reference's do.
 /// - **Frames:** the reference floors a clip to `1+8k` frames and stops at 361; Atelier keeps every
 ///   frame. A clip of up to 121 frames is one window, padded to `1+4k` frames (the KVAE's need) by
-///   repeating its last frame; a longer one runs in 121-frame windows (the trained length) starting
-///   every 96 frames, the last one ending at the clip's end, and overlapping frames are crossfaded
-///   linearly.
+///   repeating its last frame; a longer one runs in the fewest 121-frame windows (the trained length)
+///   that, evenly spaced from its first frame to its last, share at least 25 frames with their
+///   neighbours, and overlapping frames are crossfaded linearly.
 nonisolated enum KandinskyVSRSchedule {
   /// What a job asks for: the result's size over the source's.
   enum Scale: String, CaseIterable, Codable, Sendable {
@@ -256,17 +256,22 @@ nonisolated enum KandinskyVSRSchedule {
     func frame(_ index: Int) -> Int { start + min(index, count - 1) }
   }
 
-  /// A clip's windows: one when it's at most `length` frames, else `length`-frame windows starting
-  /// every `length − overlap` frames, the last one moved back to end at the clip's end (so every
-  /// window is full length).
+  /// A clip's windows: one when it's at most `length` frames, else the fewest `length`-frame
+  /// windows whose even spacing keeps neighbours sharing at least `overlap` frames, from the first
+  /// frame to the last (`axis_positions_even`'s rule, at one-frame precision). Even spacing, unlike
+  /// `tile_positions`' fixed stride with the last one moved back, never puts two windows a frame
+  /// apart (218 frames: 0, 48, 97, not 0, 96, 97).
   static func windows(
     frames: Int, length: Int = KandinskyVSRConfig.windowFrames, overlap: Int = KandinskyVSRConfig.windowOverlap
   ) -> [Window] {
     guard frames > 0 else { return [] }
     guard frames > length else { return [Window(start: 0, count: frames)] }
-    var starts = Array(Swift.stride(from: 0, to: frames - length, by: length - overlap))
-    if let last = starts.last, last + length < frames { starts.append(frames - length) }
-    return starts.map { Window(start: $0, count: length) }
+    let span = frames - length
+    let stride = length - overlap
+    let count = (span + stride - 1) / stride + 1
+    return (0..<count).map { i in
+      Window(start: Int((Double(i * span) / Double(count - 1)).rounded(.toNearestOrEven)), count: length)
+    }
   }
 
   /// Window `index`'s weight at clip frame `frame` before normalizing: 1, falling linearly across
@@ -291,8 +296,10 @@ nonisolated enum KandinskyVSRSchedule {
     return weight
   }
 
-  /// The windows clip frame `frame` comes from and their weights, summing to 1 (normalized, for
-  /// the rare frame three windows share when the last one moved back far).
+  /// The windows clip frame `frame` comes from and their weights, summing to 1. Normalized: where
+  /// windows are closer than half a window apart (218–241 frames: three windows 48–60 frames
+  /// apart), a frame can lie in three of them, so whatever accumulates the windows must keep every
+  /// earlier window's frames that a later one still covers, not just the previous window's.
   static func blend(frame: Int, windows: [Window]) -> [(window: Int, weight: Float)] {
     let parts = windows.indices.compactMap { i -> (window: Int, weight: Float)? in
       let weight = rawWeight(frame: frame, window: i, of: windows)

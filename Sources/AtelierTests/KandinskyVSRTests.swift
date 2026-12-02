@@ -191,17 +191,27 @@ struct KandinskyVSRTests {
   }
 
   @Test func longClipsWindows() {
-    // 121-frame windows every 96 frames, the last ending at the clip's end.
+    // The fewest 121-frame windows sharing at least 25 frames, evenly spaced, the last ending at the
+    // clip's end.
     #expect(Schedule.windows(frames: 145).map(\.start) == [0, 24])
     #expect(Schedule.windows(frames: 217).map(\.start) == [0, 96])
-    #expect(Schedule.windows(frames: 300).map(\.start) == [0, 96, 179])
-    #expect(Schedule.windows(frames: 1000).allSatisfy { $0.count == 121 })
-    #expect(Schedule.windows(frames: 1000).last?.end == 1000)
+    #expect(Schedule.windows(frames: 218).map(\.start) == [0, 48, 97])
+    #expect(Schedule.windows(frames: 300).map(\.start) == [0, 90, 179])
+    let long = Schedule.windows(frames: 1000)
+    #expect(long.allSatisfy { $0.count == 121 } && long.last?.end == 1000)
+    for (a, b) in zip(long, long.dropFirst()) { #expect(a.end - b.start >= 25) }
+  }
+
+  /// 218 frames: some frames lie in all three windows, and their weights still sum to 1.
+  @Test func threeWindowFrames() {
+    let windows = Schedule.windows(frames: 218)
+    let shared = (0..<218).filter { Schedule.blend(frame: $0, windows: windows).count == 3 }
+    #expect(shared == Array(97..<121))
   }
 
   /// Every frame's weights sum to 1, each crossfade is linear, and every frame comes out once, in
   /// order, as soon as the windows that cover it have run.
-  @Test(arguments: [1, 60, 121, 122, 145, 200, 217, 218, 300, 313, 1000])
+  @Test(arguments: [1, 60, 121, 122, 145, 200, 217, 218, 241, 242, 300, 313, 1000])
   func blendingAndEmission(frames: Int) {
     let windows = Schedule.windows(frames: frames)
     for frame in 0..<frames {

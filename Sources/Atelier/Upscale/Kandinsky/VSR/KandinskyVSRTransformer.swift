@@ -208,6 +208,7 @@ final nonisolated class KandinskyVSRTransformer {
   }
 
   static func tensor(_ values: [Float], _ shape: [Int]) -> Tensor<Float> {
+    precondition(values.count == shape.reduce(1, *))
     var tensor = Tensor<Float>(.CPU, format: .NHWC, shape: TensorShape(shape))
     tensor.withUnsafeMutableBytes { raw in
       let out = raw.bindMemory(to: Float.self)
@@ -272,19 +273,11 @@ final nonisolated class KandinskyVSRTransformer {
     return x
   }
 
-  /// Whether `tensor` has an infinity or a NaN, or is all zeros: what MFA's Neural Accelerator path
+  /// Whether a velocity `v` is broken (ImageSR's predicate, `KandinskyImageSRUpscaler.isBroken`):
+  /// an infinity or a NaN, or more than 1% exact zeros, which is what MFA's Neural Accelerator path
   /// was seen to give (`ReCaVSRConfig.withAttentionWorkaround`), so the upscaler redoes the tile with
   /// the workaround on.
-  static func looksBroken(_ tensor: DynamicGraph.Tensor<Float>) -> Bool {
-    let values = tensor.rawValue.toCPU()
-    return values.withUnsafeBytes { raw in
-      let floats = raw.bindMemory(to: Float.self)
-      var nonZero = false
-      for value in floats {
-        if !value.isFinite { return true }
-        if value != 0 { nonZero = true }
-      }
-      return !nonZero
-    }
+  static func looksBroken(_ v: DynamicGraph.Tensor<Float>) -> Bool {
+    KandinskyImageSRUpscaler.isBroken(velocity: v.rawValue.toCPU())
   }
 }
