@@ -137,7 +137,7 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
     guard scale == Self.maxScale, !offersMax(width: width, height: height) else { return self }
     let scales = scales(width: width, height: height).sorted(by: >)
     let works = scales.first { ImageUpscale(upscaler: upscaler, scale: $0).problem(width: width, height: height) == nil }
-    return ImageUpscale(upscaler: upscaler, scale: works ?? scales.first ?? Self.scales.max() ?? 4)
+    return ImageUpscale(upscaler: upscaler, scale: works ?? scales.first ?? Self.scales.max() ?? 4, creativity: creativity)
   }
 
   /// The largest size of `width`×`height`'s shape within `pixels`, in multiples of `grid`.

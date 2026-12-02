@@ -100,9 +100,11 @@ struct ImageUpscaleSheet: View {
     return UpscaleWeights(rawValue: String(selection.dropFirst("kandinsky:".count)))
   }
 
-  /// The scale to use: 1× is Kandinsky ImageSR's alone, so another upscaler starts at the default.
+  /// The scale to use: 1× is Kandinsky ImageSR's alone, and Kandinsky has no Max, so either
+  /// starts at the default instead.
   private var chosenScale: Int {
-    scale == 1 && kandinskyWeights == nil ? Self.defaultScale : scale
+    if kandinskyWeights == nil { return scale == 1 ? Self.defaultScale : scale }
+    return scale == ImageUpscale.maxScale ? Self.defaultScale : scale
   }
 
   /// The creativity stored for `scale` (Kandinsky's scales; another shows 4×'s).
@@ -165,9 +167,14 @@ struct ImageUpscaleSheet: View {
       kandinsky.downloading
         ? "Downloading Kandinsky ImageSR… \(Int(kandinsky.fraction * 100))%"
         : kandinsky.copying.map { "Making Kandinsky ImageSR's 8-bit copy… \(Int($0 * 100))%" }
+    // A stopped copy keeps what it wrote; say so rather than "make the copy".
+    let resumes =
+      kandinskyAction.map { if case .makeCopy = $0 { true } else { false } } == true
+        && KandinskyImageSRDownload.partialCopyBytes != nil
     let note: String? =
       downloading.map { "Downloading FlashVSR+ \($0.title)… \(Int(download.fraction * 100))%" }
-        ?? kandinskyNote ?? download.failure ?? kandinsky.failure ?? problem
+        ?? kandinskyNote ?? download.failure ?? (kandinskyWeights != nil ? kandinsky.failure : nil)
+        ?? (resumes ? "The 8-bit copy stopped partway; Make 8-bit Copy picks up where it left off." : nil) ?? problem
         ?? upscale.timestep.map { "Timestep \($0.formatted(.number.precision(.fractionLength(0...4))))" }
     VStack(alignment: .leading, spacing: 14) {
       Text("Upscale Image").font(.headline)
@@ -244,8 +251,9 @@ struct ImageUpscaleSheet: View {
     .sheetPadding()
     .sheetFrame(width: 460, height: 310)
     .onChange(of: selection) {
-      // 1× is Kandinsky ImageSR's; another upscaler starts at the sheet's default scale.
-      if scale == 1, kandinskyWeights == nil { scale = Self.defaultScale }
+      // 1× is Kandinsky ImageSR's, Max the others': the one that lacks it starts at the sheet's
+      // default scale.
+      if scale != chosenScale { scale = chosenScale }
     }
     .onAppear { kandinsky.refresh() }
   }
@@ -271,7 +279,9 @@ struct ImageUpscaleSheet: View {
     if let missing { return "Download \(Self.bytes(FlashVSRDownload.remainingBytes(missing)))" }
     switch action {
     case .download(let bytes): return "Download \(Self.bytes(bytes))"
-    case .makeCopy: return "Make 8-bit Copy (\(Self.bytes(KandinskyImageSRDownload.eightBitBytes)))"
+    case .makeCopy:
+      let left = KandinskyImageSRDownload.eightBitBytes - (KandinskyImageSRDownload.partialCopyBytes ?? 0)
+      return "Make 8-bit Copy (\(Self.bytes(max(left, 0))))"
     case nil: return "Upscale"
     }
   }

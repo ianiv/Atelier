@@ -76,6 +76,15 @@ final class KandinskyImageSRDownload {
   /// The 8-bit copy's expected size, for the button.
   static let eightBitBytes = KandinskyImageSRQuantizer.expectedBytes
 
+  /// How much a stopped copy has written (its `.part` and journal); nil when there's none.
+  static var partialCopyBytes: Int64? {
+    let part = KandinskyImageSRFiles.folder.appending(path: KandinskyImageSRFiles.eightBitName).path + ".part"
+    guard FileManager.default.fileExists(atPath: part) else { return nil }
+    return ["", "-wal"].reduce(Int64(0)) { sum, suffix in
+      sum + (((try? FileManager.default.attributesOfItem(atPath: part + suffix)[.size] as? Int64) ?? nil) ?? 0)
+    }
+  }
+
   /// Writes the 8-bit copy of the DiT beside it (`KandinskyImageSRQuantizer`), resuming one that
   /// was stopped. Not while files are downloading, which may be the transformer it reads.
   func makeEightBitCopy() {

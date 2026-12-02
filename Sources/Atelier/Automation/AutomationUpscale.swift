@@ -34,13 +34,15 @@ extension Automation {
       @MainActor func finish() {
         if args.contains("--quit") { AppLifecycle.quit() }
       }
-      /// Finishes, first deleting the project when it's a scratch one (named `kis-…`), as the
-      /// remote checks do with theirs.
-      @MainActor func finishRemovingScratch() {
-        let name = model.history.project.name
-        if name.hasPrefix("kis-") {
+      /// Finishes, first deleting the scratch project: the one `--project` names, when that name
+      /// starts with `kis-` (so a mistyped `--project` can't take a real one), closed first, with
+      /// its sidecars and media folder (as `AutomationRemote.removeScratchFiles`).
+      @MainActor func finishRemovingScratch() async {
+        if let index = args.firstIndex(of: "--project"), index + 1 < args.count, args[index + 1].hasPrefix("kis-") {
+          let name = args[index + 1]
+          if model.history.project.name == name { await model.history.project.close() }
           let file = HistoryStore.url(for: name)
-          for suffix in ["", "-shm", "-wal"] { try? FileManager.default.removeItem(atPath: file.path + suffix) }
+          for suffix in ["", "-wal", "-shm", Media.suffix] { try? FileManager.default.removeItem(atPath: file.path + suffix) }
           log("removed the scratch project \(name)")
         }
         finish()
@@ -91,9 +93,11 @@ extension Automation {
           try? await Task.sleep(for: .seconds(1.5))
           let name = tag.prefix { $0 != "." }.replacingOccurrences(of: ":", with: "-") + (scale == 1 ? "-1x" : "")
           let url = URL(fileURLWithPath: directory).appending(path: "sheet-\(image.width)-\(name).png")
-          // Off screen when no sheet is on screen (no window to present it from).
-          let shot = AutomationWindows.snapshotSheet(to: url)
-            || AutomationWindows.snapshot(
+          // Off screen only when there's no window to present the sheet from; with one, a sheet
+          // that doesn't show fails.
+          let shot = AutomationWindows.windowFrame != nil
+            ? AutomationWindows.snapshotSheet(to: url)
+            : AutomationWindows.snapshot(
               ImageUpscaleSheet(width: image.width, height: image.height).environment(model),
               size: CGSize(width: 460, height: 310), to: url)
           log("\(shot ? "PASS" : "FAIL") \(url.path)")
@@ -101,7 +105,7 @@ extension Automation {
         model.upscalingCanvasImage = false
         if let saved { defaults.set(saved, forKey: "imageUpscaler") } else { defaults.removeObject(forKey: "imageUpscaler") }
         if let savedScale { defaults.set(savedScale, forKey: "imageUpscaleScale") } else { defaults.removeObject(forKey: "imageUpscaleScale") }
-        return finishRemovingScratch()
+        return await finishRemovingScratch()
       }
       // `--upscale-sheet-shots DIR [--clip ID]`: Upscale Video and Export Video with each method
       // chosen, for the clip (or the project's shortest), as PNGs. What was chosen is put back.
@@ -162,7 +166,7 @@ extension Automation {
               ?? (value("--upscaler") ?? ImageUpscale.installed.first?.file).map(ImageUpscale.Upscaler.model)
         else {
           log("FAIL no image in \(model.history.project.name), or no upscaler")
-          return finishRemovingScratch()
+          return await finishRemovingScratch()
         }
         let scale = value("--scale").flatMap(Int.init) ?? 4
         log("source \(source?.tensorId ?? 0): \(image.width)x\(image.height), \(upscaler) \(scale)x")
@@ -171,7 +175,7 @@ extension Automation {
         let upscale = ImageUpscale(upscaler: upscaler, scale: scale, creativity: value("--creativity").flatMap(Int.init))
         if let problem = upscale.problem(width: image.width, height: image.height) {
           log("FAIL \(problem)")
-          return finishRemovingScratch()
+          return await finishRemovingScratch()
         }
         model.upscale(image: image, item: source, as: upscale)
         while model.queue.recent.count == before || !model.queue.isEmpty {
@@ -182,7 +186,7 @@ extension Automation {
               let made = await model.history.image(tensorId: tensorId, in: model.history.project.name)
         else {
           log("FAIL \(model.queue.recent.first.map { "\($0.status)" } ?? "no job") \(model.errorMessage ?? "")")
-          return finishRemovingScratch()
+          return await finishRemovingScratch()
         }
         let size = upscale.outputSize(width: image.width, height: image.height)
         let right = made.width == size.width && made.height == size.height
@@ -195,7 +199,7 @@ extension Automation {
           let sourceURL = URL(fileURLWithPath: directory).appendingPathComponent("source.png")
           if let source { try? await model.history.exportPNG(source, to: sourceURL) }
         }
-        return finishRemovingScratch()
+        return await finishRemovingScratch()
       }
       let clips = model.history.items.filter(\.isVideo)
       // `--export-clip ID`: only export that clip (to `--export DIR`), to retry a failed export.

@@ -53,6 +53,16 @@ nonisolated struct KandinskyImageSRQuantizedSource: KandinskyWeightSource {
 /// (ezm7). It writes to a `.part` file and keeps what an interrupted copy wrote, so it resumes;
 /// the finished file is renamed into place.
 nonisolated enum KandinskyImageSRQuantizer {
+  enum Failure: LocalizedError {
+    case incomplete(String)
+
+    var errorDescription: String? {
+      switch self {
+      case .incomplete(let name): "The 8-bit copy came out without \(name). Make it again."
+      }
+    }
+  }
+
   /// Where the .part records the size of the transformer it's copying.
   static let sourceKey = "__kandinsky_imagesr_source_bytes__"
 
@@ -87,7 +97,8 @@ nonisolated enum KandinskyImageSRQuantizer {
     let graph = DynamicGraph()
     // The source's size is recorded in the .part, so a copy started from other weights (a
     // replaced or partly downloaded transformer) starts over instead of resuming.
-    let sourceBytes = ((try? FileManager.default.attributesOfItem(atPath: files.transformer.path)[.size] as? Int64) ?? nil) ?? 0
+    let sourceBytes = ((try? FileManager.default.attributesOfItem(
+      atPath: files.transformer.resolvingSymlinksInPath().path)[.size] as? Int64) ?? nil) ?? 0
     let marker = Tensor<Int32>([Int32(sourceBytes >> 31), Int32(sourceBytes & 0x7fff_ffff)], .CPU, .C(2))
     if FileManager.default.fileExists(atPath: part) {
       var matches = false
@@ -103,8 +114,16 @@ nonisolated enum KandinskyImageSRQuantizer {
     }
     var failure: Error?
     var finished = true
-    graph.openStore(part) { out in
-      if out.read(sourceKey, kind: .CPU) == nil { out.write(sourceKey, tensor: marker) }
+    // Strict writes: a write that fails (a full disk) stops the copy instead of leaving a hole.
+    try graph.openStore(part) { out in
+      if out.read(sourceKey, kind: .CPU) == nil {
+        do {
+          try out.write(sourceKey, tensor: marker, strict: true)
+        } catch {
+          failure = error
+          return
+        }
+      }
       let written = Set(out.keys)
       for (index, name) in names.enumerated() {
         guard shouldContinue() else {
@@ -117,16 +136,16 @@ nonisolated enum KandinskyImageSRQuantizer {
           try autoreleasepool {
             let tensor = try source.tensor(name)
             if isFloat32(name) {
-              out.write(name, tensor: tensor)
+              try out.write(name, tensor: tensor, strict: true)
               return
             }
             let half = Tensor<Float16>(from: tensor)
             if isEightBit(name) {
-              out.write(name, tensor: half, codec: [.i8x, .ezm7])
+              try out.write(name, tensor: half, strict: true, codec: [.i8x, .ezm7])
             } else if half.shape.filter({ $0 > 1 }).count > 1 {
-              out.write(name, tensor: half)
+              try out.write(name, tensor: half, strict: true)
             } else {
-              out.write(name, tensor: half, codec: .ezm7)
+              try out.write(name, tensor: half, strict: true, codec: .ezm7)
             }
           }
         } catch {
@@ -134,9 +153,16 @@ nonisolated enum KandinskyImageSRQuantizer {
           return
         }
       }
-    }
+    }.get()
     if let failure { throw failure }
     guard finished else { return false }
+    // Only a copy with every tensor goes into place: anything less would count as installed.
+    var missing: String?
+    try graph.openStore(part, flags: .readOnly) { store in
+      let keys = Set(store.keys)
+      missing = names.first { !keys.contains($0) }
+    }.get()
+    if let missing { throw Failure.incomplete(missing) }
     try? FileManager.default.removeItem(at: destination)
     try FileManager.default.moveItem(atPath: part, toPath: destination.path)
     return true

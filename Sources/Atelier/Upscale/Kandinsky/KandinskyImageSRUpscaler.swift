@@ -147,6 +147,7 @@ nonisolated struct KandinskyImageSRUpscaler {
 
       // DiT pass: each latent replaced by its x0.
       do {
+        if models.transformer == nil { progress(.loading, 0, tiles.count) }
         let transformer = try models.transformer ?? Self.loadTransformer(files, graph: graph)
         for i in tiles.indices {
           guard shouldContinue() else { throw CancellationError() }

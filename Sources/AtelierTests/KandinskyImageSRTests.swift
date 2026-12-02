@@ -316,8 +316,11 @@ struct KandinskyImageSRTests {
     #expect(!upscale.offersMax(width: 512, height: 512))
     #expect(ImageUpscale.pickerScales == [1, 2, 4])
     #expect(ImageUpscale.scales == [2, 4])
-    // A remembered Max settles on a scale it has.
-    #expect(ImageUpscale(upscaler: .kandinsky(.full), scale: ImageUpscale.maxScale).resolved(width: 512, height: 512).scale != ImageUpscale.maxScale)
+    // A remembered Max settles on a scale it has, keeping the creativity.
+    let resolved = ImageUpscale(upscaler: .kandinsky(.full), scale: ImageUpscale.maxScale, creativity: 7)
+      .resolved(width: 512, height: 512)
+    #expect(resolved.scale != ImageUpscale.maxScale)
+    #expect(resolved.creativity == 7)
   }
 
   @Test func onlyKandinskyEnhancesAtOneX() {

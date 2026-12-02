@@ -14,8 +14,9 @@ nonisolated enum TemporaryFiles {
     case quickLook = "QuickLook"
     /// What agents generate when they don't say where to save it.
     case agent = "Agent"
-    /// Weights converted for one load (Kandinsky ImageSR's VAE), read back and removed at once;
-    /// what a crash leaves goes at the next launch.
+    /// Weights converted for one job (Kandinsky ImageSR's VAE): kept while the job runs, read
+    /// again for each pass that builds a network from them, removed when it ends. What a crash
+    /// leaves goes at a later launch once it's an hour old (`sweepAreasAtLaunch`).
     case weights = "Weights"
   }
 
