@@ -51,13 +51,25 @@
     ///   Atelier --kandinsky-image-check --input FILE --weights WEIGHTS [--eight-bit DIR] [--scale 1|2|4]
     ///           [--creativity 0…8] [--out DIR] [--attention-workaround on|off] [--inject-nonfinite N,…] [--quit]
     ///
-    /// Makes the 8-bit copy of WEIGHTS' transformer in DIR, a temporary folder (anything else is
-    /// refused, nothing changed), with links to WEIGHTS' configs and VAE so DIR is an installed
-    /// 8-bit folder; WEIGHTS is only read. `--stop-after N` stops after N tensors, leaving the
+    /// Makes the 8-bit copy (8-bit SH) of WEIGHTS' transformer, or with `--convrot FILE` of
+    /// Kandinsky's INT8 ConvRot file, in DIR, a temporary folder (anything else is refused, nothing
+    /// changed), with links to WEIGHTS' configs and VAE (when given) so DIR is an installed 8-bit
+    /// folder; WEIGHTS and FILE are only read. `--stop-after N` stops after N tensors, leaving the
     /// `.part`; run again without it to see it resume (it reports how many tensors were already
-    /// written). Checks the copy's size, its tensors and that DIR then counts as installed 8-bit:
+    /// written). Checks the copy's size, its tensors, that its matrices are 8-bit SH, from FILE
+    /// that their int8 values are FILE's, and that DIR then counts as installed 8-bit:
     ///
-    ///   Atelier --kandinsky-image-check --make-8bit --weights WEIGHTS --into DIR [--stop-after N] [--quit]
+    ///   Atelier --kandinsky-image-check --make-8bit (--weights WEIGHTS | --convrot FILE [--weights WEIGHTS]) --into DIR
+    ///           [--stop-after N] [--quit]
+    ///
+    /// `--reference DUMPS --stage dit --eight-bit DIR` runs the DiT stage with the 8-bit copy in
+    /// DIR instead of WEIGHTS' transformer, and `--math NAME` compares against `<case>/NAME/`
+    /// instead of `<case>/math/` (the harness's `math-convrot`: the float32 reference with the
+    /// ConvRot file's matrices, what an 8-bit SH copy of it should match closely). Only x0 is
+    /// judged then (under 1e-2). On an M5 Max (2026-12-01) the ConvRot-derived 8-bit SH copy gave
+    /// x0 1.3e-3 against math-convrot with `--attention-workaround on` (the Neural Accelerators
+    /// off, for the int8 matrix multiplies too) and 1.2e-2 on the app's default path; the plain
+    /// 8-bit copies made before gave 2.7e-2 there.
     ///
     /// Never touches the models folder.
     static func kandinskyImageCheck() {
@@ -79,15 +91,19 @@
       let inject = Set((value("--inject-nonfinite") ?? "").split(separator: ",").compactMap { Int($0) })
       let eightBit = value("--eight-bit").map { URL(fileURLWithPath: $0, isDirectory: true) }
       if args.contains("--make-8bit") {
-        guard let weights = value("--weights"), let into = value("--into") else {
-          log("FAIL --kandinsky-image-check --make-8bit: pass --weights DIR (only read) and --into DIR (a temporary folder)")
+        let weights = value("--weights").map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let convRot = value("--convrot").map { URL(fileURLWithPath: $0) }
+        guard weights != nil || convRot != nil, let into = value("--into") else {
+          log(
+            "FAIL --kandinsky-image-check --make-8bit: pass --weights DIR or --convrot FILE (only read) and --into DIR (a temporary folder)")
           return finish()
         }
         requireScratch([into], for: "--kandinsky-image-check --make-8bit")
+        let source: KandinskyImageSRFiles.CopySource =
+          convRot.map { .convRot($0) } ?? .published(weights!.appending(path: KandinskyImageSRFiles.transformerName))
         return makeEightBit(
-          from: KandinskyImageSRFiles(root: URL(fileURLWithPath: weights, isDirectory: true), weights: .full),
-          into: URL(fileURLWithPath: into, isDirectory: true), stopAfter: value("--stop-after").flatMap(Int.init),
-          log: log, finish: finish)
+          from: source, companions: weights, into: URL(fileURLWithPath: into, isDirectory: true),
+          stopAfter: value("--stop-after").flatMap(Int.init), log: log, finish: finish)
       }
       if let input = value("--input") {
         guard let weights = value("--weights") else {
@@ -127,7 +143,7 @@
           decoderInFloat32: precision.contains("decoder16") ? false
             : precision.contains("decoder32") ? true : KandinskyImageSRVAE.defaultDecoderInFloat32,
           attentionWorkaround: attentionWorkaround, eightBit: eightBit, inject: inject, verbose: args.contains("--verbose"),
-          log: log)
+          math: value("--math") ?? "math", log: log)
         DispatchQueue.global(qos: .userInitiated).async {
           do {
             try check.run()
@@ -238,11 +254,12 @@
       }
     }
 
-    /// `--make-8bit`: the 8-bit copy of `files`' transformer written into `root`, a temporary
-    /// folder, with links to `files`' configs and VAE so `root` is an installed 8-bit folder.
+    /// `--make-8bit`: the 8-bit copy of `source` written into `root`, a temporary folder, with
+    /// links to `companions`' configs and VAE (a published folder) so `root` is an installed 8-bit
+    /// folder.
     nonisolated static func makeEightBit(
-      from files: KandinskyImageSRFiles, into root: URL, stopAfter: Int?, log: @escaping @Sendable (String) -> Void,
-      finish: @escaping @Sendable () -> Void
+      from source: KandinskyImageSRFiles.CopySource, companions: URL?, into root: URL, stopAfter: Int?,
+      log: @escaping @Sendable (String) -> Void, finish: @escaping @Sendable () -> Void
     ) {
       DispatchQueue.global(qos: .userInitiated).async {
         defer { finish() }
@@ -252,30 +269,39 @@
           log((ok ? "PASS " : "FAIL ") + message)
         }
         do {
-          guard KandinskyImageSRFiles.missing(.full, in: files.root) == nil else {
-            log("FAIL \(files.root.path) doesn't hold the published Kandinsky ImageSR files")
+          if let companions {
+            guard KandinskyImageSRFiles.companionsDownloaded(in: companions) else {
+              log("FAIL \(companions.path) doesn't hold Kandinsky ImageSR's configs and VAE")
+              return
+            }
+          }
+          if case .published = source, !FileManager.default.fileExists(atPath: source.url.path) {
+            log("FAIL \(source.url.path) isn't there")
             return
           }
           let manager = FileManager.default
-          for file in KandinskyImageSRFiles.companions {
+          for file in companions == nil ? [] : KandinskyImageSRFiles.companions {
             let link = root.appending(path: file.path)
             try manager.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
             if (try? manager.destinationOfSymbolicLink(atPath: link.path)) == nil {
-              try manager.createSymbolicLink(at: link, withDestinationURL: files.root.appending(path: file.path))
+              try manager.createSymbolicLink(at: link, withDestinationURL: companions!.appending(path: file.path))
             }
           }
+          let sourceBytes = (try? manager.attributesOfItem(atPath: source.url.path)[.size] as? Int64) ?? nil
           let destination = root.appending(path: KandinskyImageSRFiles.eightBitName)
           let part = destination.path + ".part"
           var already = 0
           if manager.fileExists(atPath: part) {
             DynamicGraph().openStore(part, flags: .readOnly) { already = $0.keys.count }
           }
-          log("making the 8-bit copy in \(root.path)" + (already > 0 ? ", resuming a .part with \(already) entries" : ""))
+          log(
+            "making the 8-bit copy of \(source.url.lastPathComponent) in \(root.path)"
+              + (already > 0 ? ", resuming a .part with \(already) entries" : ""))
           let started = Date()
           var asked = 0
           var reported = -1
           let done = try KandinskyImageSRQuantizer.quantize(
-            from: .published(files.transformer), into: destination,
+            from: source, into: destination,
             progress: { fraction in
               let percent = Int(fraction * 100)
               if percent / 10 > reported / 10 {
@@ -297,12 +323,17 @@
           log(String(format: "copy written in %.1fs: %lld bytes", seconds, bytes))
           check(abs(bytes - KandinskyImageSRQuantizer.expectedBytes) < 150_000_000, "the copy is about 4.0 GB (\(bytes) bytes)")
           check(!manager.fileExists(atPath: part), "the .part was renamed into place")
-          let source = try ReCaVSRCheckpoint(files.transformer, label: "Kandinsky ImageSR")
+          let names = try KandinskyImageSRQuantizer.open(source).names
+          let convRot: KandinskyImageSRConvRotSource? = if case .convRot(let url) = source { try KandinskyImageSRConvRotSource(url) } else { nil }
           var missing: [String] = []
           var wrongKind: [String] = []
+          var notRotated: [String] = []
+          var differs: [String] = []
+          var compared = 0
+          let comparing = Date()
           DynamicGraph().openStore(destination.path, flags: .readOnly) { store in
             let keys = Set(store.keys)
-            for name in source.names {
+            for name in names {
               guard keys.contains(name) else {
                 missing.append(name)
                 continue
@@ -310,11 +341,40 @@
               guard let codec = store.codec(for: name) else { continue }
               let eightBit = codec.contains(.i8x)
               if eightBit != KandinskyImageSRQuantizer.isEightBit(name) { wrongKind.append(name) }
+              guard eightBit else { continue }
+              autoreleasepool {
+                guard let stored = KandinskyImageSRQuantizer.storedInt8(name, in: store), stored.rotated else {
+                  notRotated.append(name)
+                  return
+                }
+                // From the ConvRot file the int8 values are the file's, value for value.
+                guard let convRot, let entry = convRot.reader.entries[name] else { return }
+                compared += 1
+                let same = convRot.reader.data.withUnsafeBytes { raw in
+                  stored.values.withUnsafeBytes { ours in
+                    ours.count == entry.range.count && memcmp(ours.baseAddress!, raw.baseAddress! + entry.range.lowerBound, ours.count) == 0
+                  }
+                }
+                if !same { differs.append(name) }
+              }
             }
           }
-          check(missing.isEmpty, "every published tensor is in the copy (\(source.names.count)); missing \(missing.prefix(3))")
+          check(missing.isEmpty, "every source tensor is in the copy (\(names.count)); missing \(missing.prefix(3))")
           check(wrongKind.isEmpty, "exactly the 300 block matrices are 8-bit; wrong: \(wrongKind.prefix(3))")
-          check(KandinskyImageSRFiles.missing(.eightBit, in: root) == nil, "\(root.path) counts as installed 8-bit")
+          check(notRotated.isEmpty, "the 8-bit matrices are 8-bit SH (rotated by H256); not: \(notRotated.prefix(3))")
+          if convRot != nil {
+            check(
+              compared == 300 && differs.isEmpty,
+              String(
+                format: "the int8 values of all %d matrices are the ConvRot file's (%.1fs); differ: %@", compared,
+                Date().timeIntervalSince(comparing), "\(differs.prefix(3))"))
+          }
+          check(
+            ((try? manager.attributesOfItem(atPath: source.url.path)[.size] as? Int64) ?? nil) == sourceBytes,
+            "the source is untouched (\(sourceBytes ?? 0) bytes)")
+          if companions != nil {
+            check(KandinskyImageSRFiles.missing(.eightBit, in: root) == nil, "\(root.path) counts as installed 8-bit")
+          }
           log(failed ? "FAIL --kandinsky-image-check --make-8bit" : "PASS --kandinsky-image-check --make-8bit")
         } catch {
           log("FAIL \(error.localizedDescription)")
@@ -383,6 +443,8 @@
     /// Tiles whose velocity `--stage all` takes as broken on the first try.
     var inject: Set<Int>
     var verbose: Bool
+    /// The float32 reference's folder in each case: `math`, or the harness's `math-convrot`.
+    var math = "math"
     var log: @Sendable (String) -> Void
 
     struct Manifest: Decodable {
@@ -413,6 +475,9 @@
     func threshold(_ name: String) -> Float {
       switch name {
       case "x0": 1e-2
+      // The DiT stage with an 8-bit copy: only x0 is judged (8-bit weights put every block's
+      // stream further off than float32's tolerances); the rest is reported.
+      case _ where stage == "dit" && eightBit != nil: 1
       // Reported, not judged: x0 (from v) and the decoded tile's PSNR are.
       case "decoded_raw", "v": 1
       case "vae_mean", "lq": 5e-3
@@ -560,12 +625,25 @@
         case "dit":
           try ReCaVSRConfig.withAttentionWorkaround(attentionWorkaround) {
             let loadStarted = Date()
-            let transformer = try KandinskyImageSRTransformer(
-              graph: graph, source: ReCaVSRCheckpoint(files.transformer, label: "Kandinsky ImageSR"), inspect: true)
+            let transformer: KandinskyImageSRTransformer
+            if let eightBit {
+              // The 8-bit copy, loaded as the app loads it (matrices kept 8-bit), with taps.
+              var result: Result<KandinskyImageSRTransformer, Error> = .failure(KandinskyImageSRFiles.Failure.missingEightBit)
+              graph.openStore(eightBit.appending(path: KandinskyImageSRFiles.eightBitName).path, flags: .readOnly) { store in
+                result = Result {
+                  try KandinskyImageSRTransformer(graph: graph, source: KandinskyImageSRQuantizedSource(store: store), inspect: true)
+                }
+              }
+              transformer = try result.get()
+            } else {
+              transformer = try KandinskyImageSRTransformer(
+                graph: graph, source: ReCaVSRCheckpoint(files.transformer, label: "Kandinsky ImageSR"), inspect: true)
+            }
             log(
               String(
-                format: "DiT loaded in %.1fs, memory %.1f GB, attention workaround %@", Date().timeIntervalSince(loadStarted),
-                Double(Automation.footprint().now) / 1e9, attentionWorkaround ? "on" : "off"))
+                format: "DiT loaded in %.1fs from %@, memory %.1f GB, attention workaround %@, against %@",
+                Date().timeIntervalSince(loadStarted), eightBit.map { "the 8-bit copy in \($0.path)" } ?? "the published file",
+                Double(Automation.footprint().now) / 1e9, attentionWorkaround ? "on" : "off", math))
             try checkRoPE(graph: graph, results: results)
             for name in names {
               try checkDiT(case: name, transformer: transformer, graph: graph, results: results)
@@ -618,7 +696,7 @@
       for tile in manifest.tiles {
         let label = "\(name).t\(tile.tile)"
         let dump = try ReCaVSRCheckpoint(
-          directory.appending(path: "\(name)/math/tile_\(tile.tile).safetensors"), label: "reference")
+          directory.appending(path: "\(name)/\(math)/tile_\(tile.tile).safetensors"), label: "reference")
         // PyTorch's bicubic on the dumped crop, clamped, against the dumped tile pixels.
         let crop = try dump.tensor("lq_crop")
         let side = manifest.lq_tile
@@ -682,7 +760,7 @@
         results.failed = true
         return
       }
-      let condDump = try ReCaVSRCheckpoint(directory.appending(path: "\(name)/math/cond.safetensors"), label: "reference")
+      let condDump = try ReCaVSRCheckpoint(directory.appending(path: "\(name)/\(math)/cond.safetensors"), label: "reference")
       let (cond, head) = transformer.conditioning(index)
       let headValues = Self.floats(head.rawValue.toCPU())
       let D = KandinskyImageSRConfig.hidden
@@ -692,7 +770,7 @@
       for tile in manifest.tiles {
         let label = "\(name).t\(tile.tile)"
         let dump = try ReCaVSRCheckpoint(
-          directory.appending(path: "\(name)/math/tile_\(tile.tile).safetensors"), label: "reference")
+          directory.appending(path: "\(name)/\(math)/tile_\(tile.tile).safetensors"), label: "reference")
         let lq = Self.channelsLast(try dump.tensor("lq"), graph: graph)
         let started = Date()
         var nonFinite = false
@@ -738,10 +816,10 @@
         return nil
       }
       // The pixels as the upscaler reads them, against the reference's.
-      let math = try ReCaVSRCheckpoint(directory.appending(path: "\(name)/math/image.safetensors"), label: "reference")
+      let mathDump = try ReCaVSRCheckpoint(directory.appending(path: "\(name)/\(math)/image.safetensors"), label: "reference")
       if let rgb = FlashVSRImages.rgb(image) {
         let ours = (0..<3).flatMap { c in (0..<(rgb.width * rgb.height)).map { Float(rgb.pixels[$0 * 3 + c]) / 255 } }
-        record(maxAbs: 1e-6, "\(name) source pixels", ours: ours, theirs: Self.floats(try math.tensor("source")), into: results)
+        record(maxAbs: 1e-6, "\(name) source pixels", ours: ours, theirs: Self.floats(try mathDump.tensor("source")), into: results)
       }
       guard KandinskyImageSRConfig.timestep(scale: manifest.scale, creativity: manifest.creativity) == manifest.timestep else {
         log("FAIL \(name): creativity \(manifest.creativity) at \(manifest.scale)x isn't timestep \(manifest.timestep)")
@@ -779,7 +857,7 @@
       let official = try ReCaVSRCheckpoint(
         directory.appending(path: "\(name)/official/image.safetensors"), label: "reference")
       var references = [("official", official, Self.minimumOfficialPSNR)]
-      if fullPrecision == nil { references.insert(("math", math, Self.minimumImagePSNR), at: 0) }
+      if fullPrecision == nil { references.insert((math, mathDump, Self.minimumImagePSNR), at: 0) }
       for (reference, dump, minimum) in references {
         record(
           psnr: Self.psnr(ours, Self.floats(try dump.tensor("image"))), kind: "image vs \(reference)", label: label,
@@ -796,7 +874,7 @@
           psnr: Self.psnr(ours, fullPrecision), kind: "8-bit vs full", label: label, minimum: Self.minimumEightBitPSNR,
           into: results)
         // Reported, not judged: how far 8-bit is from the float32 reference.
-        log(String(format: "    %@ image vs math PSNR %.2f dB", label, Self.psnr(ours, Self.floats(try math.tensor("image")))))
+        log(String(format: "    %@ image vs %@ PSNR %.2f dB", label, math, Self.psnr(ours, Self.floats(try mathDump.tensor("image")))))
       }
       return ours
     }
