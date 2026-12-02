@@ -32,11 +32,15 @@ nonisolated enum KandinskyDiT {
   /// stream (the reference harness's `block_0_*` names).
   static let tapNames = ["attn_in", "q", "k", "v_proj", "sdpa", "attn_out", "after_attn", "after_bias", "ff_in", "ff_out"]
 
+  /// The taps of a block without the cross-attention bias (VSR's): no `after_bias`, which would
+  /// be `after_attn` again (a model can't output one tensor twice).
+  static func tapNames(crossBias: Bool) -> [String] { crossBias ? tapNames : tapNames.filter { $0 != "after_bias" } }
+
   /// One block for `tokens` tokens. Inputs: the residual stream `[tokens, dim]` float32, the RoPE
   /// table `[1, tokens, 1, headDimension]` float32 (`ropeTable`), and the block's conditioning
   /// row `[1, 6·dim]` (`[1, 7·dim]` with `crossBias`) float32: self-attention shift, scale, gate,
   /// feed-forward shift, scale, gate, then the baked cross-attention bias. Outputs the stream after
-  /// the block, then with `taps` the intermediates named by `tapNames`, all float32.
+  /// the block, then with `taps` the intermediates named by `tapNames(crossBias:)`, all float32.
   ///
   /// `x + gate·Attn(LN(x)·(1+scale)+shift)`, `+ bias`, `x + gate·FF(LN(x)·(1+scale)+shift)`:
   /// LayerNorm without affine weights, eps 1e-5; q, k, v and the output projection with bias;
@@ -88,10 +92,9 @@ nonisolated enum KandinskyDiT {
     let out = afterBias + row(5) .* feedForwardOut
     var outputs: [Model.IO] = [out]
     if taps {
-      outputs += [
-        attentionIn, rotatedQ, rotatedK, v.to(.Float32), attention.to(.Float32), attentionOut, afterAttention, afterBias,
-        feedForwardIn, feedForwardOut,
-      ]
+      outputs += [attentionIn, rotatedQ, rotatedK, v.to(.Float32), attention.to(.Float32), attentionOut, afterAttention]
+      if crossBias { outputs.append(afterBias) }
+      outputs += [feedForwardIn, feedForwardOut]
     }
     return Model([x, rot, cond], outputs)
   }

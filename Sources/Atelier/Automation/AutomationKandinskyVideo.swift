@@ -17,12 +17,28 @@
     /// `vsr_manifest.json` and a folder per case E–H), against the float32 `math` reference.
     /// WEIGHTS is a folder laid out as the model page publishes it, only read:
     ///
-    ///   Atelier --kandinsky-video-check --reference DUMPS --weights WEIGHTS [--stage geometry] [--case E,F]
-    ///           [--verbose] [--quit]
+    ///   Atelier --kandinsky-video-check --reference DUMPS --weights WEIGHTS [--stage geometry|dit] [--case E,F]
+    ///           [--attention-workaround on|off] [--verbose] [--quit]
     ///
     /// `--stage geometry`: each case's padding, base, tile grid and output size against its
     /// manifest; the ×2.25 bilinear pre-upscale (exact bytes) and the padded pixels against the
     /// dumped ones; π-Flow's two calls (σ, timestep, substeps) against the dumped schedule.
+    ///
+    /// `--stage dit`: the RoPE table and both calls' conditioning (time embedding, block and head
+    /// modulation), then per tile the start latent from the dumped upscaled latent and ε, both
+    /// DiT calls chained with π-Flow's closed form between them: each call's velocity grids, x after
+    /// it and x0 under 1e-2 relative L2, no inf, NaN or all-zero output; the dumped blocks (0, 1,
+    /// 15, 31) and block 0's insides are reported. Call 1 runs again on the dumped input, so its
+    /// velocity is judged without call 0's error too. `--attention-workaround on` turns MFA's Neural
+    /// Accelerator path off (`ReCaVSRConfig.withAttentionWorkaround`; off, the fast path, by default
+    /// as `KandinskyVSRTransformer.attentionWorkaroundByDefault`).
+    ///
+    /// Times both DiT calls on one tile of FRAMES frames (default 121: 31 latents) of H × W
+    /// latents (default 32×48, a 512×768 base), on random input, REPEATS times (the first, cold,
+    /// apart), printing seconds per call and peak memory. Take timings on a Release build:
+    ///
+    ///   Atelier --kandinsky-video-check --bench --weights WEIGHTS [--frames 121] [--latent 32x48] [--repeats 3]
+    ///           [--attention-workaround on|off] [--quit]
     ///
     /// Never touches the models folder.
     static func kandinskyVideoCheck() {
@@ -39,6 +55,37 @@
       let finish: @Sendable () -> Void = {
         if args.contains("--quit") { Task { @MainActor in AppLifecycle.quit() } }
       }
+      let attentionWorkaround = value("--attention-workaround").map { $0 != "off" }
+        ?? KandinskyVSRTransformer.attentionWorkaroundByDefault
+      if args.contains("--bench") {
+        guard let weights = value("--weights") else {
+          log("FAIL --kandinsky-video-check --bench: pass --weights DIR (the published files, only read)")
+          return finish()
+        }
+        let root = URL(fileURLWithPath: weights, isDirectory: true)
+        guard KandinskyVSRFiles.missing(.full, in: root) == nil else {
+          log("FAIL \(weights) doesn't hold the published Kandinsky VSR files")
+          return finish()
+        }
+        let latent = (value("--latent") ?? "32x48").split(separator: "x").compactMap { Int($0) }
+        guard latent.count == 2 else {
+          log("FAIL --latent takes HxW in latents, e.g. 32x48")
+          return finish()
+        }
+        let frames = value("--frames").flatMap(Int.init) ?? KandinskyVSRConfig.windowFrames
+        let repeats = max(1, value("--repeats").flatMap(Int.init) ?? 3)
+        DispatchQueue.global(qos: .userInitiated).async {
+          do {
+            try KandinskyVSRReferenceCheck.bench(
+              files: KandinskyVSRFiles(root: root, weights: .full), frames: frames, height: latent[0], width: latent[1],
+              repeats: repeats, attentionWorkaround: attentionWorkaround, log: log)
+          } catch {
+            log("FAIL \(error.localizedDescription)")
+          }
+          finish()
+        }
+        return
+      }
       if let reference = value("--reference") {
         guard let weights = value("--weights") else {
           log("FAIL --kandinsky-video-check --reference: pass --weights DIR (the published files, only read)")
@@ -52,7 +99,7 @@
         let check = KandinskyVSRReferenceCheck(
           files: KandinskyVSRFiles(root: root, weights: .full), directory: URL(fileURLWithPath: reference, isDirectory: true),
           stage: value("--stage") ?? "geometry", cases: value("--case")?.split(separator: ",").map(String.init),
-          verbose: args.contains("--verbose"), log: log)
+          attentionWorkaround: attentionWorkaround, verbose: args.contains("--verbose"), log: log)
         DispatchQueue.global(qos: .userInitiated).async {
           do {
             try check.run()
@@ -124,6 +171,8 @@
     var directory: URL
     var stage: String
     var cases: [String]?
+    /// MFA attention's Neural Accelerator path off (`ReCaVSRConfig.withAttentionWorkaround`).
+    var attentionWorkaround: Bool
     var verbose: Bool
     var log: @Sendable (String) -> Void
 
@@ -163,7 +212,9 @@
       }
     }
 
+    /// Worst relative L2 per tensor name, and whether anything failed.
     final class Results {
+      var worst: [String: (Float, String)] = [:]
       var failed = false
     }
 
@@ -182,9 +233,14 @@
       switch stage {
       case "geometry":
         for name in names { try checkGeometry(case: name, results: results) }
+      case "dit":
+        try checkDiT(names: names, results: results)
       default:
         log("FAIL unknown --stage \(stage)")
         results.failed = true
+      }
+      for (name, value) in results.worst.sorted(by: { $0.key < $1.key }) {
+        log(String(format: "worst %@ relL2 %.3e (%@)", name, value.0, value.1))
       }
       log(String(format: "peak memory %.2f GB", Double(Automation.peakFootprint()) / 1e9))
       log(results.failed ? "FAIL --kandinsky-video-check --stage \(stage)" : "PASS --kandinsky-video-check --stage \(stage)")
@@ -276,6 +332,257 @@
           "\(name): call σ \(call.sigma) t \(call.timestep) (reference σ \(theirs.sigma_src) t \(theirs.t))", results)
       }
       log("\(results.failed ? "..." : "ok ") \(label): geometry, \(g.tileCount) tiles, \(frames) frames")
+    }
+
+    /// Relative L2 each judged tensor must stay under; the rest are reported.
+    static func threshold(_ name: String) -> Float? {
+      switch name {
+      case "start", "call0_v", "call1_v", "call1_v_on_dump", "call0_x_after", "call1_x_after", "x0", "time_embed", "block_mod",
+        "head_mod":
+        1e-2
+      default: nil
+      }
+    }
+
+    struct Comparison {
+      var maxAbs: Float
+      var relative: Float
+      var nonFinite: Int
+    }
+
+    static func compare(_ ours: [Float], _ theirs: [Float]) -> Comparison {
+      var maxAbs: Float = 0, diff = 0.0, norm = 0.0
+      var nonFinite = 0
+      for i in 0..<min(ours.count, theirs.count) {
+        let a = ours[i], b = theirs[i]
+        if !a.isFinite { nonFinite += 1 }
+        let d = abs(a - b)
+        maxAbs = max(maxAbs, d)
+        diff += Double(d) * Double(d)
+        norm += Double(b) * Double(b)
+      }
+      return Comparison(maxAbs: maxAbs, relative: Float((diff / max(norm, 1e-30)).squareRoot()), nonFinite: nonFinite)
+    }
+
+    /// Logs and records one comparison; judged ones fail above their threshold, any one with inf or NaN fails.
+    func record(_ name: String, label: String, ours: [Float], theirs: [Float], into results: Results) {
+      guard ours.count == theirs.count else {
+        log("FAIL \(label).\(name): \(ours.count) values, reference \(theirs.count)")
+        results.failed = true
+        return
+      }
+      let c = Self.compare(ours, theirs)
+      let key = name.hasPrefix("call0_block") || name.hasPrefix("call1_block") ? String(name.dropFirst(6)) : name
+      if c.relative > (results.worst[key]?.0 ?? -1) { results.worst[key] = (c.relative, "\(label).\(name)") }
+      let judged = Self.threshold(name)
+      let bad = c.nonFinite > 0 || (judged.map { !(c.relative < $0) } ?? false)
+      if bad { results.failed = true }
+      if verbose || bad || judged != nil {
+        log(
+          String(
+            format: "%@ %@.%@ maxabs %.4g relL2 %.3e%@%@", bad ? "BAD" : "ok ", label, name, c.maxAbs, c.relative,
+            judged == nil ? " (reported)" : "", c.nonFinite > 0 ? " NONFINITE \(c.nonFinite)" : ""))
+      }
+    }
+
+    static func floats(_ tensor: Tensor<Float>) -> [Float] {
+      tensor.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+    }
+
+    /// The tensor on the CPU as floats.
+    static func floats(_ tensor: DynamicGraph.Tensor<Float>) -> [Float] { floats(tensor.rawValue.toCPU()) }
+
+    /// Our velocity `[tokens, 640]` (token (t, y, x), channel grid·64 + c) in the dump's
+    /// `[T, 10, H, W, 64]`.
+    static func gridMajor(_ v: [Float], frames: Int, height: Int, width: Int) -> [Float] {
+      let C = KandinskyVSRConfig.latentChannels, G = KandinskyVSRConfig.grids
+      var out = [Float](repeating: 0, count: v.count)
+      let plane = height * width
+      for t in 0..<frames {
+        for p in 0..<plane {
+          let token = t * plane + p
+          for g in 0..<G {
+            for c in 0..<C { out[((t * G + g) * plane + p) * C + c] = v[token * (G * C) + g * C + c] }
+          }
+        }
+      }
+      return out
+    }
+
+    /// The RoPE table against the harness's angles (`vsr_common.safetensors` `rope_{t,h,w}_angles`).
+    func checkRoPE(results: Results) throws {
+      let common = try ReCaVSRCheckpoint(directory.appending(path: "vsr_common.safetensors"), label: "reference")
+      let frames = 31, height = 32, width = 48
+      let table = Self.floats(KandinskyVSRTransformer.ropeTable(frames: frames, height: height, width: width))
+      let t = Self.floats(try common.tensor("rope_t_angles"))
+      let h = Self.floats(try common.tensor("rope_h_angles"))
+      let w = Self.floats(try common.tensor("rope_w_angles"))
+      var worst: Float = 0
+      for ft in 0..<frames {
+        for y in 0..<height {
+          for x in 0..<width {
+            let token = (ft * height + y) * width + x
+            let angles = (0..<8).map { t[ft * 8 + $0] } + (0..<12).map { h[y * 12 + $0] } + (0..<12).map { w[x * 12 + $0] }
+            for (pair, angle) in angles.enumerated() {
+              worst = max(worst, abs(table[token * 64 + pair * 2] - Foundation.cos(angle)))
+              worst = max(worst, abs(table[token * 64 + pair * 2 + 1] - Foundation.sin(angle)))
+            }
+          }
+        }
+      }
+      expect(worst <= 1e-5, String(format: "RoPE table (31×32×48) max abs %.3g (needs <= 1e-5)", worst), results)
+      log(String(format: "ok  RoPE table max abs %.3g", worst))
+    }
+
+    /// The conditioning against the harness's (`call{0,1}_{time_embed,block_mod,head_mod}`).
+    func checkConditioning(_ transformer: KandinskyVSRTransformer, results: Results) throws {
+      let common = try ReCaVSRCheckpoint(directory.appending(path: "vsr_common.safetensors"), label: "reference")
+      for call in 0..<2 {
+        record("time_embed", label: "call\(call)", ours: transformer.timeEmbeddings[call], theirs: Self.floats(try common.tensor("call\(call)_time_embed")), into: results)
+        record("block_mod", label: "call\(call)", ours: transformer.blockModulations[call], theirs: Self.floats(try common.tensor("call\(call)_block_mod")), into: results)
+        record("head_mod", label: "call\(call)", ours: transformer.headModulations[call], theirs: Self.floats(try common.tensor("call\(call)_head_mod")), into: results)
+      }
+    }
+
+    /// The DiT stage: every case's tiles, grouped by token shape (one model per shape).
+    func checkDiT(names: [String], results: Results) throws {
+      try checkRoPE(results: results)
+      var shapes: [[Int]: [(String, Int)]] = [:]
+      for name in names {
+        let m = try manifest(name)
+        let lu = m.tensors.first { $0.name == "lu_out" }?.shape ?? []
+        guard lu.count == 4 else { throw ReCaVSRDenoiser.Failure.badCheckpoint("\(name) has no lu_out") }
+        let count = m.tops.count * m.lefts.count
+        shapes[Array(lu[0..<3]), default: []] += (0..<count).map { (name, $0) }
+      }
+      let graph = DynamicGraph()
+      var checkedConditioning = false
+      try graph.withNoGrad {
+        for (shape, tiles) in shapes.sorted(by: { $0.key.reduce(1, *) < $1.key.reduce(1, *) }) {
+          try ReCaVSRConfig.withAttentionWorkaround(attentionWorkaround) {
+            let loadStarted = Date()
+            let transformer = try KandinskyVSRTransformer(
+              graph: graph, source: ReCaVSRCheckpoint(files.transformer, label: "Kandinsky VSR"), frames: shape[0],
+              height: shape[1], width: shape[2], inspect: true)
+            log(
+              String(
+                format: "DiT %d×%d×%d (%d tokens) loaded in %.1fs, memory %.1f GB, attention workaround %@", shape[0], shape[1],
+                shape[2], transformer.tokens, Date().timeIntervalSince(loadStarted), Double(Automation.footprint().now) / 1e9,
+                attentionWorkaround ? "on" : "off"))
+            if !checkedConditioning {
+              try checkConditioning(transformer, results: results)
+              checkedConditioning = true
+            }
+            for (name, tile) in tiles {
+              try checkTile(case: name, tile: tile, transformer: transformer, graph: graph, results: results)
+            }
+          }
+          graph.garbageCollect()
+        }
+      }
+    }
+
+    /// One tile: the start latent from the dumped upscaled latent and ε, both calls chained (every
+    /// dumped block, block 0's insides, v, x after each call, x0), and call 1 again on the dumped
+    /// input, so its velocity is judged without call 0's error.
+    func checkTile(
+      case name: String, tile: Int, transformer: KandinskyVSRTransformer, graph: DynamicGraph, results: Results
+    ) throws {
+      let label = "\(name).t\(tile)"
+      let dump = try ReCaVSRCheckpoint(directory.appending(path: "\(name)/math/tile_\(tile).safetensors"), label: "reference")
+      let N = transformer.tokens
+      func latent(_ values: [Float]) -> DynamicGraph.Tensor<Float> {
+        graph.variable(KandinskyVSRTransformer.tensor(values, [N, KandinskyVSRConfig.latentChannels]).toGPU(0))
+      }
+      let lu = Self.floats(try dump.tensor("lu_out"))
+      let eps = Self.floats(try dump.tensor("eps"))
+      let start = zip(lu, eps).map { KandinskyPiFlow.degrade($0, noise: $1) }
+      record("start", label: label, ours: start, theirs: Self.floats(try dump.tensor("start")), into: results)
+      let started = Date()
+      var x = latent(start)
+      var nonFinite = false
+      for call in 0..<2 {
+        let v = transformer.velocity(x, call: call) { tap, tensor in
+          let dumpName = "call\(call)_" + (tap == "block0_v_proj" ? "block0_v" : tap)
+          guard dump.contains(dumpName), let theirs = try? dump.tensor(dumpName) else { return }
+          let ours = Self.floats(tensor)
+          if ours.contains(where: { !$0.isFinite }) { nonFinite = true }
+          record(dumpName, label: label, ours: ours, theirs: Self.floats(theirs), into: results)
+        }
+        let values = Self.floats(v)
+        if KandinskyVSRTransformer.looksBroken(v) { nonFinite = true }
+        record(
+          "call\(call)_v", label: label,
+          ours: Self.gridMajor(values, frames: transformer.frames, height: transformer.height, width: transformer.width),
+          theirs: Self.floats(try dump.tensor("call\(call)_v")), into: results)
+        x = transformer.policy(x, velocity: v, call: call)
+        record("call\(call)_x_after", label: label, ours: Self.floats(x), theirs: Self.floats(try dump.tensor("call\(call)_x_after")), into: results)
+      }
+      record("x0", label: label, ours: Self.floats(x), theirs: Self.floats(try dump.tensor("x0")), into: results)
+      let chained = Date().timeIntervalSince(started)
+      // Call 1 on the dumped input.
+      let v1 = transformer.velocity(latent(Self.floats(try dump.tensor("call1_x_in"))), call: 1)
+      record(
+        "call1_v_on_dump", label: label,
+        ours: Self.gridMajor(Self.floats(v1), frames: transformer.frames, height: transformer.height, width: transformer.width),
+        theirs: Self.floats(try dump.tensor("call1_v")), into: results)
+      if nonFinite {
+        results.failed = true
+        log("BAD \(label): inf, NaN or all zeros in the DiT")
+      }
+      log(String(format: "%@ both calls %.2fs (with taps)", label, chained))
+      graph.garbageCollect()
+    }
+
+    /// `--bench`: both calls on one real-size tile, timed (the first, cold, apart), with peak memory.
+    static func bench(
+      files: KandinskyVSRFiles, frames: Int, height: Int, width: Int, repeats: Int, attentionWorkaround: Bool,
+      log: @escaping @Sendable (String) -> Void
+    ) throws {
+      let graph = DynamicGraph()
+      let latentFrames = KandinskyVSRSchedule.latentFrames(KandinskyVSRSchedule.paddedFrameCount(frames))
+      try graph.withNoGrad {
+        try ReCaVSRConfig.withAttentionWorkaround(attentionWorkaround) {
+          let loadStarted = Date()
+          let transformer = try KandinskyVSRTransformer(
+            graph: graph, source: ReCaVSRCheckpoint(files.transformer, label: "Kandinsky VSR"), frames: latentFrames,
+            height: height, width: width)
+          let memory = Automation.footprint()
+          log(
+            String(
+              format: "%d frames → %d latents × %d × %d = %d tokens; loaded in %.1fs, memory %.1f GB (peak %.1f GB), attention workaround %@",
+              frames, latentFrames, height, width, transformer.tokens, Date().timeIntervalSince(loadStarted),
+              Double(memory.now) / 1e9, Double(memory.peak) / 1e9, attentionWorkaround ? "on" : "off"))
+          var generator = SystemRandomNumberGenerator()
+          let values = (0..<(transformer.tokens * KandinskyVSRConfig.latentChannels)).map { _ in Float.random(in: -1...1, using: &generator) }
+          let start = graph.variable(KandinskyVSRTransformer.tensor(values, [transformer.tokens, KandinskyVSRConfig.latentChannels]).toGPU(0))
+          var perCall: [[Double]] = [[], []]
+          for run in 0..<repeats {
+            var x = start
+            for call in 0..<2 {
+              let started = Date()
+              let v = transformer.velocity(x, call: call)
+              x = transformer.policy(x, velocity: v, call: call)
+              let broken = KandinskyVSRTransformer.looksBroken(x)  // waits for the GPU
+              let seconds = Date().timeIntervalSince(started)
+              perCall[call].append(seconds)
+              let memory = Automation.footprint()
+              log(
+                String(
+                  format: "run %d call %d: %.2fs, memory %.1f GB (peak %.1f GB)%@", run, call, seconds, Double(memory.now) / 1e9,
+                  Double(memory.peak) / 1e9, broken ? " BROKEN (inf, NaN or zeros)" : ""))
+            }
+            graph.garbageCollect()
+          }
+          let warm = perCall.map { Array($0.dropFirst()) }
+          let mean = warm.map { $0.isEmpty ? 0 : $0.reduce(0, +) / Double($0.count) }
+          log(
+            String(
+              format: "PASS bench %d tokens: call 0 %.2fs, call 1 %.2fs warm (cold %.2f/%.2f); tile %.2fs; peak memory %.1f GB",
+              transformer.tokens, mean[0], mean[1], perCall[0].first ?? 0, perCall[1].first ?? 0, mean[0] + mean[1],
+              Double(Automation.peakFootprint()) / 1e9))
+        }
+      }
     }
   }
 #endif
