@@ -1,7 +1,7 @@
 # Atelier user guide
 
 1. [Getting started](getting-started.md): what you need, building and installing the app, pointing it at your models, and making your first image.
-2. [Creating images](creating-images.md): the Create screen, the prompt, size and seed, the settings inspector, presets, image to image and the moodboard.
+2. [Creating images](creating-images.md): the Create screen, the prompt, size and seed, the settings inspector, presets, image to image, the moodboard and upscaling images.
 3. [Styles](styles.md): prompt templates your prompt is written into, with a box per tag and defaults, the Styles screen, thumbnails, and style libraries: self-contained web pages that browse styles and write prompts in any browser, and import back into Atelier.
 4. [Making videos](video.md): video models, length, starting from an image, audio, watching and reusing videos, and upscaling them.
 5. [Putting videos together](video-editor.md): the Video Editor, trimming, splitting and crossfading clips, continuing from any frame, and exporting one longer video.
