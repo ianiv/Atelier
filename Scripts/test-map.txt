@@ -66,3 +66,5 @@ Sources/Atelier/Upscale/FlashVSR/ | none | --flashvsr-check
 Sources/Atelier/Upscale/ReCaVSR/ | ReCaVSRTests | --recavsr-check
 Sources/Atelier/Upscale/Kandinsky/ | KandinskyImageSRTests | --kandinsky-image-check
 Sources/Atelier/Automation/AutomationKandinskyImage.swift | KandinskyImageSRTests | --kandinsky-image-check
+Sources/Atelier/Upscale/Kandinsky/VSR/ | KandinskyVSRTests | --kandinsky-video-check
+Sources/Atelier/Automation/AutomationKandinskyVideo.swift | KandinskyVSRTests | --kandinsky-video-check

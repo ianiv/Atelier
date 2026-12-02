@@ -369,6 +369,12 @@
 		E70B90639E71CC04026640F5 /* SkillEditorModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 902641C14A43EBB60B1E21A2 /* SkillEditorModelTests.swift */; };
 		7F905CCD579EDFAD1A614425 /* SkillToolCheckTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFC39727B6BB6E00042E84CC /* SkillToolCheckTests.swift */; };
 		3062E1175AB3A62204B9338B /* Skills in Resources */ = {isa = PBXBuildFile; fileRef = 7D94F29F93F53F4B26C21101 /* Skills */; };
+		DE2614D471801A093D3525D6 /* KandinskyVSRWeights.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4960BBF7649FA6A0A717EC6E /* KandinskyVSRWeights.swift */; };
+		284FD720482D73EDBAAD57F7 /* KandinskyVSRSchedule.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53FA18463DF23C8DC0BFD6E8 /* KandinskyVSRSchedule.swift */; };
+		04782F2351B3A5F760CCD807 /* KandinskyPiFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B37E7928E10556317CB0D55 /* KandinskyPiFlow.swift */; };
+		870A22E8060F7EF746019088 /* KandinskyVSRDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB4F9EEDC9C49C557B2801F8 /* KandinskyVSRDownload.swift */; };
+		4C266C02CD87E2256D8DA12E /* AutomationKandinskyVideo.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0044325591EB432EE4C60561 /* AutomationKandinskyVideo.swift */; };
+		2119B65ABAAB8C074FF13979 /* KandinskyVSRTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8A7125B5C973151B15749D2 /* KandinskyVSRTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -761,6 +767,12 @@
 		902641C14A43EBB60B1E21A2 /* SkillEditorModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillEditorModelTests.swift; sourceTree = "<group>"; };
 		EFC39727B6BB6E00042E84CC /* SkillToolCheckTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillToolCheckTests.swift; sourceTree = "<group>"; };
 		7D94F29F93F53F4B26C21101 /* Skills */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Skills; sourceTree = "<group>"; };
+		4960BBF7649FA6A0A717EC6E /* KandinskyVSRWeights.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KandinskyVSRWeights.swift; sourceTree = "<group>"; };
+		53FA18463DF23C8DC0BFD6E8 /* KandinskyVSRSchedule.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KandinskyVSRSchedule.swift; sourceTree = "<group>"; };
+		2B37E7928E10556317CB0D55 /* KandinskyPiFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KandinskyPiFlow.swift; sourceTree = "<group>"; };
+		FB4F9EEDC9C49C557B2801F8 /* KandinskyVSRDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KandinskyVSRDownload.swift; sourceTree = "<group>"; };
+		0044325591EB432EE4C60561 /* AutomationKandinskyVideo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationKandinskyVideo.swift; sourceTree = "<group>"; };
+		A8A7125B5C973151B15749D2 /* KandinskyVSRTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KandinskyVSRTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -917,6 +929,7 @@
 				D2FF5ECF7B3949AB28ABC1A2 /* AutomationUpscale.swift */,
 				B7BD68E493CDB95E8BB1788B /* AutomationReCaVSR.swift */,
 				BCD0E3B144D0F2E36A4FDB7F /* AutomationKandinskyImage.swift */,
+				0044325591EB432EE4C60561 /* AutomationKandinskyVideo.swift */,
 				C0104A7C11A0000000000004 /* AutomationColorMatch.swift */,
 				DE97DE970000000000000007 /* AutomationDepth.swift */,
 				5FE1744542785D6205C42FC0 /* AutomationCompaction.swift */,
@@ -1215,6 +1228,7 @@
 				3B7A10C0DE00000000000104 /* MoodboardPasteTests.swift */,
 				9716C5CC927EB4F63FBFC0A9 /* ReCaVSRTests.swift */,
 				10158CE78C6EDDC463DEC36B /* KandinskyImageSRTests.swift */,
+				A8A7125B5C973151B15749D2 /* KandinskyVSRTests.swift */,
 				B8C0CC000000000000000012 /* Hadamard8Tests.swift */,
 				5B8F0A1E00000000000A0004 /* EightBitSHRepairTests.swift */,
 				5B8F0A1E00000000000A0024 /* ModelFileChecksTests.swift */,
@@ -1286,6 +1300,17 @@
 			path = AutoMask;
 			sourceTree = "<group>";
 		};
+		3181B542A8BF594B7739D8AC /* VSR */ = {
+			isa = PBXGroup;
+			children = (
+				FB4F9EEDC9C49C557B2801F8 /* KandinskyVSRDownload.swift */,
+				2B37E7928E10556317CB0D55 /* KandinskyPiFlow.swift */,
+				53FA18463DF23C8DC0BFD6E8 /* KandinskyVSRSchedule.swift */,
+				4960BBF7649FA6A0A717EC6E /* KandinskyVSRWeights.swift */,
+			);
+			path = VSR;
+			sourceTree = "<group>";
+		};
 		8421159D95E37D5FC04E463E /* Kandinsky */ = {
 			isa = PBXGroup;
 			children = (
@@ -1297,6 +1322,7 @@
 				8CA38EF3597C4F51848BE72E /* KandinskyImageSRTransformer.swift */,
 				53B759C6AB564E67BBB8F131 /* KandinskyImageSRUpscaler.swift */,
 				E8ADA0CB231DF0AE9D8900C4 /* KandinskyImageSRQuantizer.swift */,
+				3181B542A8BF594B7739D8AC /* VSR */,
 			);
 			path = Kandinsky;
 			sourceTree = "<group>";
@@ -1599,6 +1625,10 @@
 				9F7235B7EFB444178C2B17B8 /* KandinskyDiT.swift in Sources */,
 				3E56CDA0237541DCA2584CB0 /* KandinskyImageSRTransformer.swift in Sources */,
 				D7036F6E5B154DC5B09F40BF /* KandinskyImageSRUpscaler.swift in Sources */,
+				870A22E8060F7EF746019088 /* KandinskyVSRDownload.swift in Sources */,
+				04782F2351B3A5F760CCD807 /* KandinskyPiFlow.swift in Sources */,
+				284FD720482D73EDBAAD57F7 /* KandinskyVSRSchedule.swift in Sources */,
+				DE2614D471801A093D3525D6 /* KandinskyVSRWeights.swift in Sources */,
 				7D457122CDC54B369FE5B155 /* KandinskyImageSRQuantizer.swift in Sources */,
 				FDD55D34BA326FA4A99271BF /* FlashVSRDownload.swift in Sources */,
 				81757968C9588EE3EE6A6ECA /* FlashVSRSourceProjection.swift in Sources */,
@@ -1646,6 +1676,7 @@
 				58D2F5882DA905D40744609C /* AutomationUpscale.swift in Sources */,
 				2F5E204A6500D7675B33E763 /* AutomationReCaVSR.swift in Sources */,
 				BED99A5C051AA9AF61CD72F2 /* AutomationKandinskyImage.swift in Sources */,
+				4C266C02CD87E2256D8DA12E /* AutomationKandinskyVideo.swift in Sources */,
 				C0104A7C11A0000000000003 /* AutomationColorMatch.swift in Sources */,
 				DE97DE970000000000000008 /* AutomationDepth.swift in Sources */,
 				B63D012FD33DEDAA9EA00D0D /* AutomationCompaction.swift in Sources */,
@@ -1887,6 +1918,7 @@
 				3B7A10C0DE00000000000103 /* MoodboardPasteTests.swift in Sources */,
 				21E31F9C3FD8B3C49DB10302 /* ReCaVSRTests.swift in Sources */,
 				F00D50607CEEC5541A227E76 /* KandinskyImageSRTests.swift in Sources */,
+				2119B65ABAAB8C074FF13979 /* KandinskyVSRTests.swift in Sources */,
 				B8C0CC000000000000000011 /* Hadamard8Tests.swift in Sources */,
 				5B8F0A1E00000000000A0003 /* EightBitSHRepairTests.swift in Sources */,
 				5B8F0A1E00000000000A0023 /* ModelFileChecksTests.swift in Sources */,
