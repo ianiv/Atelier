@@ -21,10 +21,33 @@ final class KandinskyImageSRDownload {
   private(set) var failure: String?
   private var task: Task<Void, Never>?
 
-  /// Looks at the models folder again (it may have changed, or files been placed by hand).
+  /// What each weights still needs, the bytes Download would fetch for it, and what a stopped 8-bit
+  /// copy has written, as last looked (`refresh`): the Upscale Image sheet reads these instead of
+  /// the disk on every redraw (a slider drag redraws it many times, and the models folder may be
+  /// on a slow external drive).
+  private(set) var missing: [UpscaleWeights: KandinskyImageSRFiles.Failure] = [:]
+  private(set) var remaining: [UpscaleWeights: Int64] = [:]
+  private(set) var partialCopy: Int64?
+
+  init() {
+    refresh()
+  }
+
+  /// Looks at the models folder again (it may have changed, or files been placed by hand): when
+  /// the sheet appears, and when a download or a copy finishes, fails or is stopped.
   func refresh() {
+    let root = KandinskyImageSRFiles.folder
     isDownloaded = KandinskyImageSRFiles.downloaded
-    hasEightBitCopy = KandinskyImageSRFiles.hasEightBitCopy(in: KandinskyImageSRFiles.folder)
+    hasEightBitCopy = KandinskyImageSRFiles.hasEightBitCopy(in: root)
+    var missing: [UpscaleWeights: KandinskyImageSRFiles.Failure] = [:]
+    var remaining: [UpscaleWeights: Int64] = [:]
+    for weights in UpscaleWeights.allCases {
+      missing[weights] = KandinskyImageSRFiles.missing(weights, in: root)
+      remaining[weights] = Self.remainingBytes(for: weights)
+    }
+    self.missing = missing
+    self.remaining = remaining
+    partialCopy = Self.partialCopyBytes
   }
 
   /// Bytes left to download for `weights` (`KandinskyImageSRFiles.downloads`).
@@ -100,12 +123,13 @@ final class KandinskyImageSRDownload {
     }
     Task {
       do {
-        let done = try await Self.quantize(files, progress: progress) { [stopCopy] in !stopCopy.value.withLock { $0 } }
-        if done { refresh() }
+        _ = try await Self.quantize(files, progress: progress) { [stopCopy] in !stopCopy.value.withLock { $0 } }
       } catch {
         failure = "Couldn't make Kandinsky ImageSR's 8-bit copy: \(error.localizedDescription)"
       }
       copying = nil
+      // Finished, failed or stopped: the copy, or how much of it is written, changed.
+      refresh()
     }
   }
 

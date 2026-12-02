@@ -155,8 +155,16 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
 
   /// Why this can't upscale a `width`×`height` image; nil when it can.
   func problem(width: Int, height: Int) -> String? {
+    problem(width: width, height: height) { KandinskyImageSRFiles.missing($0, in: KandinskyImageSRFiles.folder) }
+  }
+
+  /// `problem(width:height:)` with what Kandinsky ImageSR's files still need for each weights
+  /// given, so a view can pass what it last looked at instead of reading the disk.
+  func problem(
+    width: Int, height: Int, kandinskyMissing: (UpscaleWeights) -> KandinskyImageSRFiles.Failure?
+  ) -> String? {
     if case .kandinsky(let weights) = upscaler {
-      if let missing = KandinskyImageSRFiles.missing(weights, in: KandinskyImageSRFiles.folder) {
+      if let missing = kandinskyMissing(weights) {
         return missing.localizedDescription
       }
       guard KandinskyImageSRConfig.scales.contains(scale) else { return "Kandinsky ImageSR scales by 1×, 2× or 4×." }

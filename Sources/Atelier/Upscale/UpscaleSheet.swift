@@ -139,12 +139,12 @@ struct ImageUpscaleSheet: View {
     case download(Int64), makeCopy
   }
 
+  /// From what the downloader last looked at (`KandinskyImageSRDownload.refresh`), not the disk.
   private func kandinskyAction(_ weights: UpscaleWeights) -> KandinskyAction? {
-    let root = KandinskyImageSRFiles.folder
-    switch KandinskyImageSRFiles.missing(weights, in: root) {
+    switch kandinsky.missing[weights] {
     case nil: return nil
-    case .missingEightBit where KandinskyImageSRFiles.downloaded: return .makeCopy
-    default: return .download(KandinskyImageSRDownload.remainingBytes(for: weights))
+    case .missingEightBit where kandinsky.isDownloaded: return .makeCopy
+    default: return .download(kandinsky.remaining[weights] ?? 0)
     }
   }
 
@@ -154,11 +154,9 @@ struct ImageUpscaleSheet: View {
     let offered = upscale.scales(width: width, height: height)
     let missing = variant.flatMap { FlashVSRFiles.installed($0) == nil ? $0 : nil }
     let downloading = download.variant
-    // Read so the sheet redraws when Kandinsky's files change.
-    let _ = (kandinsky.isDownloaded, kandinsky.hasEightBitCopy)
     let kandinskyAction = kandinskyWeights.flatMap(kandinskyAction)
     let kandinskyBusy = kandinsky.downloading || kandinsky.copying != nil
-    let problem = upscale.problem(width: width, height: height)
+    let problem = upscale.problem(width: width, height: height) { kandinsky.missing[$0] }
     let sizeText = "\(width) × \(height) → " + (problem != nil ? "—" : "\(size.width) × \(size.height)")
     let segments: [Int] =
       ImageUpscale.pickerScales.filter { $0 != 1 || kandinskyWeights != nil }
@@ -170,7 +168,7 @@ struct ImageUpscaleSheet: View {
     // A stopped copy keeps what it wrote; say so rather than "make the copy".
     let resumes =
       kandinskyAction.map { if case .makeCopy = $0 { true } else { false } } == true
-        && KandinskyImageSRDownload.partialCopyBytes != nil
+        && kandinsky.partialCopy != nil
     let note: String? =
       downloading.map { "Downloading FlashVSR+ \($0.title)… \(Int(download.fraction * 100))%" }
         ?? kandinskyNote ?? download.failure ?? (kandinskyWeights != nil ? kandinsky.failure : nil)
@@ -280,7 +278,7 @@ struct ImageUpscaleSheet: View {
     switch action {
     case .download(let bytes): return "Download \(Self.bytes(bytes))"
     case .makeCopy:
-      let left = KandinskyImageSRDownload.eightBitBytes - (KandinskyImageSRDownload.partialCopyBytes ?? 0)
+      let left = KandinskyImageSRDownload.eightBitBytes - (kandinsky.partialCopy ?? 0)
       return "Make 8-bit Copy (\(Self.bytes(max(left, 0))))"
     case nil: return "Upscale"
     }
