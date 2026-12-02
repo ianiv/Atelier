@@ -357,10 +357,13 @@ nonisolated enum KandinskyVSRKVAE {
     }
   }
 
-  /// The streaming encoder for padded frames `height` × `width`: one frame, then 4 per call.
+  /// The streaming encoder for padded frames `height` × `width`: one frame, then `segment` (a
+  /// multiple of 4) per call.
   static func encoder(
-    graph: DynamicGraph, source: KandinskyWeightSource, height: Int, width: Int, half: Bool, inspect: Bool = false
+    graph: DynamicGraph, source: KandinskyWeightSource, height: Int, width: Int, half: Bool, segment: Int = 4,
+    inspect: Bool = false
   ) throws -> Stream {
+    precondition(segment >= 4 && segment % 4 == 0)
     func zeros(_ frames: Int) -> DynamicGraph.Tensor<Float> {
       let t = graph.variable(.GPU(0), format: .NHWC, shape: [frames, height, width, 3], of: Float.self)
       t.full(0)
@@ -368,8 +371,8 @@ nonisolated enum KandinskyVSRKVAE {
     }
     return try Stream(
       first: { encoderSegment(first: true, frames: 1, height: height, width: width, half: half, inspect: inspect) },
-      later: encoderSegment(first: false, frames: 4, height: height, width: width, half: half, inspect: inspect),
-      firstInput: zeros(1), laterInput: zeros(4), source: source)
+      later: encoderSegment(first: false, frames: segment, height: height, width: width, half: half, inspect: inspect),
+      firstInput: zeros(1), laterInput: zeros(segment), source: source)
   }
 
   /// The streaming decoder for latents `height` × `width`: one latent per call.
@@ -384,9 +387,10 @@ nonisolated enum KandinskyVSRKVAE {
       firstInput: input, laterInput: input, source: source)
   }
 
-  /// The pixel frames each encoder call takes for a `1 + 4k`-frame clip: frame 0, then 4 at a time.
-  static func encoderSegments(frames: Int) -> [Range<Int>] {
-    precondition(frames >= 1 && (frames - 1) % KandinskyVSRConfig.temporalFactor == 0)
-    return [0..<1] + Swift.stride(from: 1, to: frames, by: 4).map { $0..<($0 + 4) }
+  /// The pixel frames each encoder call takes for a `1 + 4k`-frame clip: frame 0, then `segment`
+  /// at a time (`segment` dividing `frames − 1`).
+  static func encoderSegments(frames: Int, segment: Int = 4) -> [Range<Int>] {
+    precondition(frames >= 1 && (frames - 1) % segment == 0 && segment % KandinskyVSRConfig.temporalFactor == 0)
+    return [0..<1] + Swift.stride(from: 1, to: frames, by: segment).map { $0..<($0 + segment) }
   }
 }

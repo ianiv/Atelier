@@ -16,8 +16,10 @@ import Foundation
 /// broken (`KandinskyVSRTransformer.looksBroken`, or non-finite pixels) is redone with the
 /// workaround on, and the job keeps it on.
 ///
-/// Every network stays loaded for the job (about 8 GB of weights): the encoder, the latent upscaler
-/// for the scale, the DiT and the decoder, each built for the job's shapes.
+/// Each window runs in three passes, one set of networks loaded at a time and let go after (as
+/// ImageSR's upscaler does), so the peak is the largest pass's, not all of them together: the
+/// encoder over the window; the latent upscaler and the DiT for every tile, keeping each tile's x0
+/// (small latents); the decoder for every tile into the window's accumulator.
 ///
 /// Runs on the calling thread; call it on the engine's queue.
 nonisolated struct KandinskyVSRUpscaler {
@@ -46,6 +48,10 @@ nonisolated struct KandinskyVSRUpscaler {
   var attentionWorkaround = KandinskyVSRTransformer.attentionWorkaroundByDefault
   var encoderInHalf = KandinskyVSRKVAE.encoderInHalfByDefault
   var decoderInHalf = KandinskyVSRKVAE.decoderInHalfByDefault
+  /// The longest encoder segment (`encoderSegment`). 4: longer ones gained nothing (33 frames at
+  /// 768×512: 33.5 s with 4 or 16) and cost memory (encoder pass 5.0 GB with 4, 11.3 GB with 16,
+  /// 20.8 GB with 32, against the DiT pass's 7.6 GB).
+  var encoderSegmentLimit = 4
 
   var geometry: KandinskyVSRSchedule.Geometry { KandinskyVSRSchedule.geometry(width: width, height: height, scale: scale) }
 
@@ -60,46 +66,54 @@ nonisolated struct KandinskyVSRUpscaler {
     KandinskyVSRSchedule.windows(frames: frames).count * KandinskyVSRSchedule.geometry(width: width, height: height, scale: scale).tileCount
   }
 
-  /// The networks for a job.
-  final class Models {
-    let encoder: KandinskyVSRKVAE.Stream
+  /// The DiT pass's networks.
+  final class Denoiser {
     let upscaler: KandinskyVSRLatentUpscaler
     let transformer: KandinskyVSRTransformer
-    let decoder: KandinskyVSRKVAE.Stream
 
-    init(
-      encoder: KandinskyVSRKVAE.Stream, upscaler: KandinskyVSRLatentUpscaler, transformer: KandinskyVSRTransformer,
-      decoder: KandinskyVSRKVAE.Stream
-    ) {
-      self.encoder = encoder
+    init(upscaler: KandinskyVSRLatentUpscaler, transformer: KandinskyVSRTransformer) {
       self.upscaler = upscaler
       self.transformer = transformer
-      self.decoder = decoder
     }
   }
 
-  /// Loads every network for windows of `latentFrames` latents at this job's geometry.
-  func load(graph: DynamicGraph, latentFrames: Int) throws -> Models {
-    try KandinskyVSRConfig.verify(in: files.root)
+  /// The encoder for this job's padded frames, taking `segment` frames per call after the first.
+  func loadEncoder(graph: DynamicGraph, segment: Int) throws -> KandinskyVSRKVAE.Stream {
     let g = geometry
-    let vae = try ReCaVSRCheckpoint(files.vae, label: "Kandinsky VSR KVAE")
-    let encoder = try KandinskyVSRKVAE.encoder(
-      graph: graph, source: vae, height: g.padded.height, width: g.padded.width, half: encoderInHalf)
-    graph.garbageCollect()
+    return try KandinskyVSRKVAE.encoder(
+      graph: graph, source: ReCaVSRCheckpoint(files.vae, label: "Kandinsky VSR KVAE"), height: g.padded.height,
+      width: g.padded.width, half: encoderInHalf, segment: segment)
+  }
+
+  /// The latent upscaler for the scale and the DiT, for windows of `latentFrames` latents.
+  func loadDenoiser(graph: DynamicGraph, latentFrames: Int, workaround: Bool) throws -> Denoiser {
+    let g = geometry
     let upscaler = try KandinskyVSRLatentUpscaler(
       graph: graph, source: ReCaVSRCheckpoint(files.latentUpscaler, label: "Kandinsky VSR latent upscaler"), scale: scale.tiling,
       frames: latentFrames, height: g.latentTile.height, width: g.latentTile.width)
-    graph.garbageCollect()
-    let transformer = try ReCaVSRConfig.withAttentionWorkaround(attentionWorkaround) {
+    let transformer = try ReCaVSRConfig.withAttentionWorkaround(workaround) {
       try KandinskyVSRTransformer(
         graph: graph, source: ReCaVSRCheckpoint(files.transformer, label: "Kandinsky VSR"), frames: latentFrames,
         height: g.latentBase.height, width: g.latentBase.width)
     }
-    graph.garbageCollect()
-    let decoder = try KandinskyVSRKVAE.decoder(
-      graph: graph, source: vae, height: g.latentBase.height, width: g.latentBase.width, half: decoderInHalf)
-    graph.garbageCollect()
-    return Models(encoder: encoder, upscaler: upscaler, transformer: transformer, decoder: decoder)
+    return Denoiser(upscaler: upscaler, transformer: transformer)
+  }
+
+  /// The decoder for this job's tiles.
+  func loadDecoder(graph: DynamicGraph) throws -> KandinskyVSRKVAE.Stream {
+    let g = geometry
+    return try KandinskyVSRKVAE.decoder(
+      graph: graph, source: ReCaVSRCheckpoint(files.vae, label: "Kandinsky VSR KVAE"), height: g.latentBase.height,
+      width: g.latentBase.width, half: decoderInHalf)
+  }
+
+  /// The encoder's segment length for a window of `frames` (`1 + 4k`) frames: the longest multiple
+  /// of 4 up to `limit` that divides `frames − 1`, so one compiled model takes every segment after
+  /// the first (frame 0).
+  static func encoderSegment(frames: Int, limit: Int) -> Int {
+    let rest = frames - 1
+    guard rest > 0 else { return 4 }
+    return Swift.stride(from: min(limit, rest) / 4 * 4, through: 4, by: -4).first { rest % $0 == 0 } ?? 4
   }
 
   /// Normal noise for tile `tile` of window `window`, `[count]` floats, from the job's seed: the
@@ -138,6 +152,7 @@ nonisolated struct KandinskyVSRUpscaler {
     noise noiseOverride: ((Int, Int) -> [Float]?)? = nil,
     inspect: ((String, [UInt8], [Int]) -> Void)? = nil,
     timing: ((String, Double) -> Void)? = nil,
+    passFinished: ((String) -> Void)? = nil,
     output: (Tensor<FloatType>) throws -> Void
   ) throws {
     precondition(width > 0 && height > 0 && count > 0)
@@ -167,8 +182,8 @@ nonisolated struct KandinskyVSRUpscaler {
     }
 
     try graph.withNoGrad {
+      try KandinskyVSRConfig.verify(in: files.root)
       progress(.loading, 0, total)
-      let models = try time("load") { try load(graph: graph, latentFrames: latentFrames) }
       progress(.upscaling, 0, total)
       var done = 0
       // The source frames prepared (enlarged, padded bytes), kept while a later window needs them.
@@ -190,141 +205,178 @@ nonisolated struct KandinskyVSRUpscaler {
         guard let pixels = prepared[index] else { throw Failure.badFrame }
         return pixels
       }
+      // Lets a pass's networks go: the graph's freed buffers and MPSGraph's compiled executables
+      // (which keep buffers of their own) both.
+      func release() {
+        graph.garbageCollect()
+        DynamicGraph.vacuum()
+      }
       // Frames some window has finished but a later one still covers: the weighted sums so far.
       var pending: [Int: [Float]] = [:]
       var emitted = 0
+      let lh = Hp / 16, lw = Wp / 16
+      let th = g.latentTile.height, tw = g.latentTile.width
+      let latentSize = g.latentBase.height * g.latentBase.width * C
 
       for (w, window) in windows.enumerated() {
         timedWindow = w
         let P = window.paddedCount
-        // Encode the window, a segment at a time.
-        models.encoder.reset()
+        // Pass 1, the encoder alone: the window's latent.
         var latent = [Float]()
-        let latentPlane = (Hp / 16) * (Wp / 16) * C
-        latent.reserveCapacity(latentFrames * latentPlane)
+        latent.reserveCapacity(latentFrames * lh * lw * C)
         try time("encode") {
-          for segment in KandinskyVSRKVAE.encoderSegments(frames: P) {
+          let segment = Self.encoderSegment(frames: P, limit: encoderSegmentLimit)
+          let encoder = try time("load encoder") { try loadEncoder(graph: graph, segment: segment) }
+          var firstSegment = true
+          for frames in KandinskyVSRKVAE.encoderSegments(frames: P, segment: segment) {
             guard shouldContinue() else { throw CancellationError() }
-            var input = Tensor<Float>(.CPU, .NHWC(segment.count, Hp, Wp, 3))
+            var input = Tensor<Float>(.CPU, .NHWC(frames.count, Hp, Wp, 3))
             let plane = Hp * Wp * 3
-            for (i, f) in segment.enumerated() {
+            for (i, f) in frames.enumerated() {
               let bytes = try preparedFrame(window.frame(f))
               input.withUnsafeMutableBytes { raw in
                 let out = raw.bindMemory(to: Float.self)
                 for j in 0..<plane { out[i * plane + j] = Float(bytes[j]) / 128 - 1 }
               }
             }
-            let (mean, _) = models.encoder(graph.variable(input.toGPU(0)))
+            let segmentStarted = Date()
+            let (mean, _) = encoder(graph.variable(input.toGPU(0)))
             latent += mean.rawValue.toCPU().withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+            timing?(
+              "w\(w) encode \(firstSegment ? "first segment" : "later segments")", Date().timeIntervalSince(segmentStarted))
+            firstSegment = false
           }
+          passFinished?("w\(w) encode (segments of \(segment))")
         }
+        release()
         // Frames no later window needs any more.
         let keepFrom = w + 1 < windows.count ? windows[w + 1].start : count
         prepared = prepared.filter { $0.key >= keepFrom }
-        graph.garbageCollect()
-        DynamicGraph.vacuum()
 
-        // Each tile: upscale, denoise, decode, weight into the window.
-        var accumulator = [Float](repeating: 0, count: P * outH * outW * 3)
-        var weights = [Float](repeating: 0, count: outH * outW)
-        let lh = Hp / 16, lw = Wp / 16
-        let th = g.latentTile.height, tw = g.latentTile.width
-        var tile = 0
-        for top in g.tops {
-          for left in g.lefts {
-            guard shouldContinue() else { throw CancellationError() }
-            // The tile's source latent.
-            var cut = [Float](repeating: 0, count: latentFrames * th * tw * C)
-            let (lt, ll) = (top / 16, left / 16)
-            for t in 0..<latentFrames {
-              for y in 0..<th {
-                let source = ((t * lh + lt + y) * lw + ll) * C
-                let destination = (t * th + y) * tw * C
-                for i in 0..<(tw * C) { cut[destination + i] = latent[source + i] }
+        // Pass 2, the latent upscaler and the DiT: every tile's x0, kept on the CPU (12 MB a tile
+        // at 512×768).
+        var x0s: [[Float]] = []
+        try time("dit pass") {
+          let denoiser = try time("load denoiser") {
+            try loadDenoiser(graph: graph, latentFrames: latentFrames, workaround: workaround)
+          }
+          var tile = 0
+          for top in g.tops {
+            for left in g.lefts {
+              guard shouldContinue() else { throw CancellationError() }
+              // The tile's source latent.
+              var cut = [Float](repeating: 0, count: latentFrames * th * tw * C)
+              let (lt, ll) = (top / 16, left / 16)
+              for t in 0..<latentFrames {
+                for y in 0..<th {
+                  let source = ((t * lh + lt + y) * lw + ll) * C
+                  let destination = (t * th + y) * tw * C
+                  for i in 0..<(tw * C) { cut[destination + i] = latent[source + i] }
+                }
               }
-            }
-            var frames: [Float] = []
-            var attempt = 0
-            while true {
               let lq = time("latent upscaler") {
-                models.upscaler(graph.variable(KandinskyVSRTransformer.tensor(cut, [latentFrames, th, tw, C]).toGPU(0)))
+                denoiser.upscaler(graph.variable(KandinskyVSRTransformer.tensor(cut, [latentFrames, th, tw, C]).toGPU(0)))
               }
-              let tokens = models.transformer.tokens
+              let tokens = denoiser.transformer.tokens
               let epsilon = noiseOverride?(w, tile) ?? Self.noise(count: tokens * C, seed: seed, window: w, tile: tile)
               precondition(epsilon.count == tokens * C)
               let start =
                 KandinskyVSRConfig.signalScale * lq.reshaped(.WC(tokens, C))
                   + KandinskyVSRConfig.noiseScale
                   * graph.variable(KandinskyVSRTransformer.tensor(epsilon, [tokens, C]).toGPU(0))
-              var broken = false
-              let x0 = try time("dit") {
-                try ReCaVSRConfig.withAttentionWorkaround(workaround) {
-                  var x = start
-                  for call in KandinskyPiFlow.calls.indices {
-                    let v = models.transformer.velocity(x, call: call)
-                    if KandinskyVSRTransformer.looksBroken(v) {
-                      broken = true
-                      return x
+              var x0: DynamicGraph.Tensor<Float>?
+              while x0 == nil {
+                x0 = try time("dit") {
+                  try ReCaVSRConfig.withAttentionWorkaround(workaround) {
+                    var x = start
+                    for call in KandinskyPiFlow.calls.indices {
+                      let v = denoiser.transformer.velocity(x, call: call)
+                      if KandinskyVSRTransformer.looksBroken(v) {
+                        // MFA's fast path gave a broken velocity: this tile again with the
+                        // workaround on, and the job keeps it on.
+                        guard !workaround else { throw Failure.nonFinite }
+                        workaround = true
+                        return nil
+                      }
+                      x = denoiser.transformer.policy(x, velocity: v, call: call)
                     }
-                    x = models.transformer.policy(x, velocity: v, call: call)
+                    return x
                   }
-                  return x
                 }
               }
-              if !broken {
-                // Decode a latent at a time: frame 0 alone, then 4 per latent.
-                frames = time("decode") {
-                  models.decoder.reset()
-                  var out: [Float] = []
-                  out.reserveCapacity(P * baseH * baseW * 3)
-                  let latentSize = g.latentBase.height * g.latentBase.width * C
-                  let x0Values = x0.rawValue.toCPU().withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-                  for t in 0..<latentFrames {
-                    let z = x0Values[(t * latentSize)..<((t + 1) * latentSize)].map { $0 / KandinskyVSRConfig.vaeScale }
-                    let (decoded, _) = models.decoder(
-                      graph.variable(
-                        KandinskyVSRTransformer.tensor(z, [1, g.latentBase.height, g.latentBase.width, C]).toGPU(0)))
-                    out += decoded.rawValue.toCPU().withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-                  }
-                  return out
-                }
-                broken = frames.contains { !$0.isFinite }
-              }
+              x0s.append(x0!.rawValue.toCPU().withUnsafeBytes { Array($0.bindMemory(to: Float.self)) })
               graph.garbageCollect()
-              // MPSGraph's compiled executables keep their own buffers (about 4 GB for the
-              // decoder's segments at 512×768); dropped after each tile, recompiled cheaply.
-              DynamicGraph.vacuum()
-              if !broken { break }
-              guard !workaround, attempt == 0 else { throw Failure.nonFinite }
-              workaround = true
-              attempt += 1
+              tile += 1
             }
-            // `decode_latent_to_uint8`: trunc(clamp((y + 1)·128/255, 0, 1)·255), then the Hann weight.
-            try time("stitch") {
-              guard frames.count == P * baseH * baseW * 3 else { throw Failure.nonFinite }
-              let (oy, ox) = (top * s, left * s)
-              for y in 0..<baseH {
-                for x in 0..<baseW { weights[(oy + y) * outW + ox + x] += window2D[y * baseW + x] }
+          }
+          passFinished?("w\(w) dit")
+        }
+        release()
+
+        // Pass 3, the decoder alone: every tile a latent at a time (frame 0 alone, then 4 per
+        // latent), cut to bytes as `decode_latent_to_uint8` and weighted into the window.
+        var accumulator = [Float](repeating: 0, count: P * outH * outW * 3)
+        var weights = [Float](repeating: 0, count: outH * outW)
+        try time("decode pass") {
+          let decoder = try time("load decoder") { try loadDecoder(graph: graph) }
+          var tile = 0
+          for top in g.tops {
+            for left in g.lefts {
+              guard shouldContinue() else { throw CancellationError() }
+              var frames: [Float] = []
+              var attempt = 0
+              while true {
+                frames = time("decode") {
+                  ReCaVSRConfig.withAttentionWorkaround(workaround) {
+                    decoder.reset()
+                    var out: [Float] = []
+                    out.reserveCapacity(P * baseH * baseW * 3)
+                    for t in 0..<latentFrames {
+                      let z = x0s[tile][(t * latentSize)..<((t + 1) * latentSize)].map { $0 / KandinskyVSRConfig.vaeScale }
+                      let (decoded, _) = decoder(
+                        graph.variable(
+                          KandinskyVSRTransformer.tensor(z, [1, g.latentBase.height, g.latentBase.width, C]).toGPU(0)))
+                      out += decoded.rawValue.toCPU().withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+                    }
+                    return out
+                  }
+                }
+                // MPSGraph's compiled executables keep their own buffers (about 4 GB for the
+                // decoder's segments at 512×768); dropped after each tile, recompiled cheaply.
+                release()
+                if !frames.contains(where: { !$0.isFinite }) { break }
+                guard !workaround, attempt == 0 else { throw Failure.nonFinite }
+                workaround = true
+                attempt += 1
               }
-              for f in 0..<P {
+              try time("stitch") {
+                guard frames.count == P * baseH * baseW * 3 else { throw Failure.nonFinite }
+                let (oy, ox) = (top * s, left * s)
                 for y in 0..<baseH {
-                  let row = ((f * outH + oy + y) * outW + ox) * 3
-                  let source = (f * baseH + y) * baseW * 3
-                  for x in 0..<baseW {
-                    let weight = window2D[y * baseW + x]
-                    for c in 0..<3 {
-                      let value = min(max((frames[source + x * 3 + c] + 1) * 128 / 255, 0), 1) * 255
-                      accumulator[row + x * 3 + c] += value.rounded(.towardZero) * weight
+                  for x in 0..<baseW { weights[(oy + y) * outW + ox + x] += window2D[y * baseW + x] }
+                }
+                for f in 0..<P {
+                  for y in 0..<baseH {
+                    let row = ((f * outH + oy + y) * outW + ox) * 3
+                    let source = (f * baseH + y) * baseW * 3
+                    for x in 0..<baseW {
+                      let weight = window2D[y * baseW + x]
+                      for c in 0..<3 {
+                        let value = min(max((frames[source + x * 3 + c] + 1) * 128 / 255, 0), 1) * 255
+                        accumulator[row + x * 3 + c] += value.rounded(.towardZero) * weight
+                      }
                     }
                   }
                 }
               }
+              tile += 1
+              done += 1
+              progress(.upscaling, done, total)
             }
-            tile += 1
-            done += 1
-            progress(.upscaling, done, total)
           }
+          passFinished?("w\(w) decode")
         }
+        release()
 
         // The window's frames: normalized, cut to bytes, cropped; then crossfaded into `pending`.
         let finishStarted = Date()

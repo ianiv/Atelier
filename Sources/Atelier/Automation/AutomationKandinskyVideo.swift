@@ -60,7 +60,7 @@
     /// first and last frames:
     ///
     ///   Atelier --kandinsky-video-check --input FILE --weights WEIGHTS [--frames 145] [--start 0] [--scale 2|4|2.25]
-    ///           [--source-size WxH] [--out DIR] [--quit]
+    ///           [--source-size WxH] [--encoder-segment 4…120] [--out DIR] [--quit]
     ///
     /// Times the decoder alone on a tile of FRAMES frames (random latents):
     ///
@@ -153,7 +153,8 @@
         return kandinskyVideoRun(
           files: KandinskyVSRFiles(root: root, weights: .full), input: input, frames: value("--frames").flatMap(Int.init) ?? 145,
           start: value("--start").flatMap(Int.init) ?? 0, scale: scale,
-          sourceSize: value("--source-size")?.split(separator: "x").compactMap { Int($0) }, out: out, log: log, finish: finish)
+          sourceSize: value("--source-size")?.split(separator: "x").compactMap { Int($0) },
+          encoderSegment: value("--encoder-segment").flatMap(Int.init), out: out, log: log, finish: finish)
       }
       if let reference = value("--reference") {
         guard let weights = value("--weights") else {
@@ -202,7 +203,8 @@
     /// `--input`: a real clip through `KandinskyVSRUpscaler`, timed, with the crossfades' seam check.
     nonisolated static func kandinskyVideoRun(
       files: KandinskyVSRFiles, input: String, frames limit: Int, start: Int, scale: KandinskyVSRSchedule.Scale,
-      sourceSize: [Int]?, out: String?, log: @escaping @Sendable (String) -> Void, finish: @escaping @Sendable () -> Void
+      sourceSize: [Int]?, encoderSegment: Int? = nil, out: String?, log: @escaping @Sendable (String) -> Void,
+      finish: @escaping @Sendable () -> Void
     ) {
       DispatchQueue.global(qos: .userInitiated).async {
         defer { if out == nil { finish() } }
@@ -252,7 +254,8 @@
           log(
             "\(sources.count) frames from \(start) at \(first.width)x\(first.height) (\(String(format: "%.2f", fps)) fps) -> \(size.width)x\(size.height), "
               + "\(windows.count) windows (starts \(windows.map(\.start))), \(geometry.tileCount) tiles of \(geometry.tile.width)x\(geometry.tile.height)")
-          let upscaler = KandinskyVSRUpscaler(files: files, width: first.width, height: first.height, scale: scale)
+          var upscaler = KandinskyVSRUpscaler(files: files, width: first.width, height: first.height, scale: scale)
+          if let limit = encoderSegment { upscaler.encoderSegmentLimit = limit }
           var timings: [String: Double] = [:]
           var images: [CGImage] = []
           var outputDiffs: [Double] = []
@@ -277,7 +280,11 @@
                     Double(memory.now) / 1e9, Double(memory.peak) / 1e9))
               }
               tileStarted = Date()
-            }, shouldContinue: { true }, timing: { timings[$0, default: 0] += $1 }
+            }, shouldContinue: { true }, timing: { timings[$0, default: 0] += $1 },
+            passFinished: { pass in
+              let memory = footprint()
+              log(String(format: "%@ pass done: memory %.1f GB, peak so far %.1f GB", pass, Double(memory.now) / 1e9, Double(memory.peak) / 1e9))
+            }
           ) { tensor in
             let values = tensor.withUnsafeBytes { Array($0.bindMemory(to: FloatType.self)).map(Float.init) }
             if let previous {

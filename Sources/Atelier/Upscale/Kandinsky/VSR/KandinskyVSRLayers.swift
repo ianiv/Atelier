@@ -136,6 +136,8 @@ nonisolated enum KandinskyVSRLayers {
       }
       return slots.half && !slots.halfStream ? sum!.to(.Float32) : sum!
     }
+    // The 3D convolution, created only on this path: one created and left unused would have
+    // parameters no compiled model owns.
     let conv = Convolution(
       groups: 1, filters: outC, filterSize: [k, s, s],
       hint: Hint(stride: [temporalStride, 1, 1], border: Hint.Border(begin: [0, 0, 0], end: [0, 0, 0])), format: .OIHW,
