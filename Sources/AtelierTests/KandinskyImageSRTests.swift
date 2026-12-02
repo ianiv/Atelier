@@ -423,6 +423,214 @@ struct KandinskyImageSRTests {
   }
 }
 
+// MARK: - The INT8 ConvRot source and 8-bit SH copies
+
+extension KandinskyImageSRTests {
+  /// A safetensors file of `tensors` (name, dtype, shape, raw bytes) with `metadata`.
+  private static func safetensors(_ tensors: [(String, String, [Int], Data)], metadata: [String: String]?) -> Data {
+    var header: [String: Any] = [:]
+    var body = Data()
+    for (name, dtype, shape, bytes) in tensors {
+      header[name] = ["dtype": dtype, "shape": shape, "data_offsets": [body.count, body.count + bytes.count]]
+      body.append(bytes)
+    }
+    if let metadata { header["__metadata__"] = metadata }
+    var json = try! JSONSerialization.data(withJSONObject: header, options: [.sortedKeys])
+    while json.count % 8 != 0 { json.append(0x20) }
+    var length = UInt64(json.count).littleEndian
+    return Data(bytes: &length, count: 8) + json + body
+  }
+
+  private static func bytes<T>(_ values: [T]) -> Data { values.withUnsafeBytes { Data($0) } }
+
+  /// An [8, 512] matrix as ConvRot stores it: int8 with ±127 in every row, an F32 scale per row.
+  private static func convRotMatrix() -> (q: [Int8], scales: [Float]) {
+    var state: UInt64 = 7
+    func next() -> Int {
+      state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+      return Int(state >> 33)
+    }
+    var q = (0..<(8 * 512)).map { _ in Int8(next() % 255 - 127) }
+    for row in 0..<8 { q[row * 512 + next() % 512] = row % 2 == 0 ? 127 : -127 }
+    let scales = (0..<8).map { Float(0.0005 + 0.0003 * Double($0)) }
+    return (q, scales)
+  }
+
+  private static let convRotFormat = Data(#"{"format":"int8_tensorwise","convrot":true,"convrot_groupsize":256}"#.utf8)
+
+  /// The conversion is lossless: the ConvRot matrix, dequantized and un-rotated, written as 8-bit
+  /// SH, holds the file's int8 values exactly (only the scales round to half precision).
+  @Test func aConvRotMatrixKeepsItsInt8Values() throws {
+    let (q, scales) = Self.convRotMatrix()
+    let name = "visual_transformer_blocks.0.self_attention.to_query.weight"
+    let module = String(name.dropLast(".weight".count))
+    try withTestFolder { folder in
+      let file = folder.appending(path: "convrot.safetensors")
+      try Self.safetensors(
+        [(name, "I8", [8, 512], Self.bytes(q)), (module + ".weight_scale", "F32", [8, 1], Self.bytes(scales)),
+         (module + ".comfy_quant", "U8", [Self.convRotFormat.count], Self.convRotFormat)], metadata: nil
+      ).write(to: file)
+      let weight = try SafeTensorsReader(url: file).weight(name)
+      let path = folder.appending(path: "copy.ckpt").path
+      let graph = DynamicGraph()
+      try graph.openStore(path) { try KandinskyImageSRQuantizer.write(name, tensor: weight, into: $0) }.get()
+      var stored: (values: [Int8], rotated: Bool)?
+      graph.openStore(path, flags: .readOnly) { stored = KandinskyImageSRQuantizer.storedInt8(name, in: $0) }
+      #expect(stored?.rotated == true)
+      #expect(stored?.values == q)
+      // And it reads back as the dequantized weight, within the half-precision scales.
+      var decoded: Tensor<Float>?
+      graph.openStore(path, flags: .readOnly) { decoded = try? KandinskyImageSRQuantizedSource(store: $0).tensor(name) }
+      let reference = weight.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+      let ours = decoded.map { $0.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) } } ?? []
+      #expect(ours.count == reference.count)
+      let error = zip(ours, reference).map { ($0 - $1) * ($0 - $1) }.reduce(0, +)
+      let power = reference.map { $0 * $0 }.reduce(0, +)
+      #expect((error / power).squareRoot() < 2e-3)
+    }
+  }
+
+  /// Anything but the release Atelier knows is refused before a byte is written.
+  @Test func onlyTheKandinskyConvRotFileIsTaken() throws {
+    let (q, scales) = Self.convRotMatrix()
+    let name = "visual_transformer_blocks.0.self_attention.to_query.weight"
+    let module = String(name.dropLast(".weight".count))
+    let tensors = [
+      (name, "I8", [8, 512], Self.bytes(q)), (module + ".weight_scale", "F32", [8, 1], Self.bytes(scales)),
+      (module + ".comfy_quant", "U8", [Self.convRotFormat.count], Self.convRotFormat),
+    ]
+    let timesteps = KandinskyImageSRConfig.timesteps.map { "\($0)" }.joined(separator: ", ")
+    let config = """
+    {"attention_type": "regular", "axes_dims": [32, 48, 48], "baked_latent_size": 128, "baked_timesteps": [\(timesteps)],
+     "baked_visual_modulation": true, "ff_dim": 10240, "in_visual_dim": 16, "model_dim": 2560, "num_visual_blocks": 50,
+     "out_visual_dim": 16, "patch_size": [1, 2, 2], "time_dim": 512, "visual_cond": false}
+    """
+    try withTestFolder { folder in
+      func refusal(_ tensors: [(String, String, [Int], Data)], _ metadata: [String: String]?) throws -> String? {
+        let file = folder.appending(path: "\(UUID().uuidString).safetensors")
+        try Self.safetensors(tensors, metadata: metadata).write(to: file)
+        do {
+          _ = try KandinskyImageSRConvRotSource(file)
+          return nil
+        } catch let failure as KandinskyImageSRConvRotSource.Failure {
+          return failure.localizedDescription
+        }
+      }
+      let refused0 = try refusal(tensors, nil)
+      #expect(refused0?.contains("no transformer config") == true)
+      let other = config.replacingOccurrences(of: "\"num_visual_blocks\": 50", with: "\"num_visual_blocks\": 32")
+      let refused1 = try refusal(tensors, [KandinskyImageSRConvRotSource.configKey: other])
+      #expect(refused1?.contains("num_visual_blocks") == true)
+      // The right config, but one matrix of 300 (and not at its shape).
+      let refused2 = try refusal(tensors, [KandinskyImageSRConvRotSource.configKey: config])
+      #expect(refused2?.contains("300 block matrices") == true)
+      #expect(throws: KandinskyImageSRConvRotSource.Failure.self) {
+        try KandinskyImageSRConvRotSource(folder.appending(path: "missing.safetensors"))
+      }
+      // 300 matrices of the right names, too small: refused on shape, not after writing.
+      var all: [(String, String, [Int], Data)] = []
+      for (matrix, _) in KandinskyImageSRConvRotSource.matrices {
+        let module = String(matrix.dropLast(".weight".count))
+        all += [
+          (matrix, "I8", [8, 512], Self.bytes(q)), (module + ".weight_scale", "F32", [8, 1], Self.bytes(scales)),
+          (module + ".comfy_quant", "U8", [Self.convRotFormat.count], Self.convRotFormat),
+        ]
+      }
+      let refused3 = try refusal(all, [KandinskyImageSRConvRotSource.configKey: config])
+      #expect(refused3?.contains("wrong shape") == true)
+    }
+    #expect(KandinskyImageSRConvRotSource.matrices.count == 300)
+    #expect(KandinskyImageSRConvRotSource.matrices["visual_transformer_blocks.49.feed_forward.out_layer.weight"] == [2560, 10240])
+  }
+
+  @Test func theConvRotFileIsPinnedToo() {
+    #expect(KandinskyImageSRFiles.source(KandinskyImageSRFiles.convRotName).absoluteString
+      == "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot/resolve/3d159c9842944eb509e954cc718c5ec83f88df15/Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors")
+    #expect(KandinskyImageSRFiles.convRotFile.bytes == 4_002_479_920)
+  }
+
+  /// 8-bit's Download fetches the ConvRot file only when there's no copy and nothing to make it
+  /// from; the copy is made from the ConvRot file first, else the published transformer.
+  @Test func theCopyComesFromTheConvRotFileFirst() throws {
+    typealias Files = KandinskyImageSRFiles
+    func sparse(_ url: URL, _ bytes: Int64) throws {
+      try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      FileManager.default.createFile(atPath: url.path, contents: nil)
+      let handle = try FileHandle(forWritingTo: url)
+      try handle.truncate(atOffset: UInt64(bytes))
+      try handle.close()
+    }
+    try withTestFolder { root in
+      #expect(Files.copySource(in: root) == nil)
+      #expect(Files.downloads(for: .eightBit, in: root).map(\.path) == Files.companions.map(\.path) + [Files.convRotName])
+      #expect(Files.downloads(for: .full, in: root).map(\.path) == Files.downloadOrder.map(\.path))
+      // A partial ConvRot file isn't a source; Download fetches it again.
+      try sparse(root.appending(path: Files.convRotName), 1000)
+      #expect(Files.copySource(in: root) == nil)
+      try sparse(root.appending(path: Files.convRotName), Files.convRotFile.bytes)
+      #expect(Files.copySource(in: root) == .convRot(root.appending(path: Files.convRotName)))
+      #expect(Files.downloads(for: .eightBit, in: root).map(\.path) == Files.companions.map(\.path))
+      #expect(Files.missing(.eightBit, in: root) == .missingEightBit)
+      // With the published transformer as well, the ConvRot file still comes first.
+      try sparse(root.appending(path: Files.transformerName), 7_929_931_224)
+      #expect(Files.copySource(in: root)?.url.lastPathComponent == Files.convRotName)
+      try FileManager.default.removeItem(at: root.appending(path: Files.convRotName))
+      #expect(Files.copySource(in: root) == .published(root.appending(path: Files.transformerName)))
+      #expect(Files.downloads(for: .eightBit, in: root).map(\.path) == Files.companions.map(\.path))
+      // The copy there: only the companions, whatever else is.
+      try FileManager.default.removeItem(at: root.appending(path: Files.transformerName))
+      try sparse(root.appending(path: Files.eightBitName), 1)
+      #expect(Files.downloads(for: .eightBit, in: root).map(\.path) == Files.companions.map(\.path))
+    }
+  }
+
+  /// Copies of both kinds load: 8-bit S (plain row-wise int8, what copies made before 8-bit SH
+  /// were) and 8-bit SH, through the DiT's own reader, multiplied 8-bit on the GPU.
+  @Test func oldAndNewCopiesBothLoad() throws {
+    let n = 256, k = 1024, m = 16
+    var state: UInt64 = 3
+    func normal() -> Float {
+      state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+      let u1 = max(Double(state >> 11) / Double(1 << 53), 1e-12)
+      state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+      let u2 = Double(state >> 11) / Double(1 << 53)
+      return Float((-2 * log(u1)).squareRoot() * cos(2 * .pi * u2))
+    }
+    let w = (0..<(n * k)).map { _ in 0.02 * normal() }
+    let x = (0..<(m * k)).map { _ in normal() }
+    var reference = [Float](repeating: 0, count: m * n)
+    for i in 0..<m {
+      for j in 0..<n {
+        var sum: Float = 0
+        for l in 0..<k { sum += x[i * k + l] * w[j * k + l] }
+        reference[i * n + j] = sum
+      }
+    }
+    let name = "visual_transformer_blocks.3.feed_forward.in_layer.weight"
+    try withTestFolder { folder in
+      for (label, codec) in [("8-bit S", [.i8x, .ezm7] as DynamicGraph.Store.Codec), ("8-bit SH", KandinskyImageSRQuantizer.eightBitCodec)] {
+        let path = folder.appending(path: "\(label).ckpt").path
+        let graph = DynamicGraph()
+        graph.openStore(path) { $0.write(name, tensor: Tensor<Float16>(w.map(Float16.init), .CPU, .NC(n, k)), codec: codec) }
+        let input = graph.variable(Tensor<Float16>(x.map(Float16.init), .CPU, .NC(m, k)).toGPU(0))
+        let dense = Dense(count: n, noBias: true)
+        dense.compile(inputs: input)
+        try graph.openStore(path, flags: .readOnly) { store in
+          try KandinskyImageSRQuantizedSource(store: store).load(dense, slots: [(dense.weight, name, false)])
+        }.get()
+        let y = dense(inputs: input)[0].as(of: Float16.self).toCPU()
+        var error: Float = 0, power: Float = 0
+        for i in 0..<(m * n) {
+          let d = Float(y[i / n, i % n]) - reference[i]
+          error += d * d
+          power += reference[i] * reference[i]
+        }
+        #expect((error / power).squareRoot() < 0.03, "\(label): \((error / power).squareRoot())")
+      }
+    }
+  }
+}
+
 extension KandinskyImageSRTests {
   /// `square` (4 × 4) at 8 × 8 and 16 × 16, and the 3 × 5 ramp at 7 × 11.
   static let bicubic8: [Float] = [

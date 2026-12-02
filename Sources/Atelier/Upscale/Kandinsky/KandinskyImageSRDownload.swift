@@ -6,6 +6,9 @@ import Synchronization
 /// (`KandinskyImageSRFiles.revision`), into the models folder's "Kandinsky-ImageSR-2.0", one at a
 /// time, skipping ones already there at full size. One download at a time for the app. Uses
 /// FlashVSR+'s downloader (`FlashVSRDownload.download`), as `ReCaVSRDownload` does.
+///
+/// For 8-bit it fetches the companions and Kandinsky's 4.0 GB INT8 ConvRot file rather than the
+/// 7.9 GB transformer, then makes the 8-bit copy from it and deletes it.
 @MainActor
 @Observable
 final class KandinskyImageSRDownload {
@@ -16,6 +19,10 @@ final class KandinskyImageSRDownload {
   /// published transformer), as last looked (`refresh`).
   private(set) var isDownloaded = KandinskyImageSRFiles.downloaded
   private(set) var hasEightBitCopy = KandinskyImageSRFiles.hasEightBitCopy(in: KandinskyImageSRFiles.folder)
+  /// Whether something to make the 8-bit copy from is there (`KandinskyImageSRFiles.copySource`),
+  /// and whether, with the companions there too, making it is all 8-bit still needs.
+  private(set) var hasCopySource = false
+  private(set) var canMakeCopy = false
   private(set) var fraction: Double = 0
   /// Why the last download or 8-bit copy didn't finish, until another starts.
   private(set) var failure: String?
@@ -39,6 +46,8 @@ final class KandinskyImageSRDownload {
     let root = KandinskyImageSRFiles.folder
     isDownloaded = KandinskyImageSRFiles.downloaded
     hasEightBitCopy = KandinskyImageSRFiles.hasEightBitCopy(in: root)
+    hasCopySource = KandinskyImageSRFiles.copySource(in: root) != nil
+    canMakeCopy = !hasEightBitCopy && hasCopySource && KandinskyImageSRFiles.companionsDownloaded(in: root)
     var missing: [UpscaleWeights: KandinskyImageSRFiles.Failure] = [:]
     var remaining: [UpscaleWeights: Int64] = [:]
     for weights in UpscaleWeights.allCases {
@@ -58,8 +67,9 @@ final class KandinskyImageSRDownload {
     }
   }
 
-  /// Downloads what `weights` needs: only the configs and the VAE when it's 8-bit and the 8-bit
-  /// copy is already there, else every published file, the companions first.
+  /// Downloads what `weights` needs (`KandinskyImageSRFiles.downloads`): for Full every published
+  /// file, the companions first; for 8-bit the companions and, unless the copy or its source is
+  /// there, the ConvRot file, then makes the 8-bit copy.
   func start(for weights: UpscaleWeights = .full) {
     // The copy reads the transformer a download may be replacing.
     guard task == nil, copying == nil else { return }
@@ -69,8 +79,10 @@ final class KandinskyImageSRDownload {
     let root = KandinskyImageSRFiles.folder
     let files = KandinskyImageSRFiles.downloads(for: weights, in: root)
     task = Task {
+      var finished = false
       do {
         try await Self.download(files, into: root) { self.fraction = $0 }
+        finished = true
       } catch {
         if !(error is CancellationError), (error as? URLError)?.code != .cancelled {
           failure = "Couldn't download Kandinsky ImageSR: \(error.localizedDescription)"
@@ -79,6 +91,8 @@ final class KandinskyImageSRDownload {
       downloading = false
       task = nil
       refresh()
+      // 8-bit's download is for the copy: make it now.
+      if finished, weights == .eightBit, canMakeCopy { makeEightBitCopy() }
     }
   }
 
@@ -108,10 +122,14 @@ final class KandinskyImageSRDownload {
     }
   }
 
-  /// Writes the 8-bit copy of the DiT beside it (`KandinskyImageSRQuantizer`), resuming one that
-  /// was stopped. Not while files are downloading, which may be the transformer it reads.
+  /// Writes the 8-bit copy of the DiT beside it (`KandinskyImageSRQuantizer`) from the ConvRot
+  /// file or else the published transformer (`KandinskyImageSRFiles.copySource`), resuming one
+  /// that was stopped, then deletes the ConvRot file, which is only there for this. Not while
+  /// files are downloading, which may be the file it reads.
   func makeEightBitCopy() {
-    guard copying == nil, task == nil, let files = KandinskyImageSRFiles.installed(.full) else { return }
+    let root = KandinskyImageSRFiles.folder
+    guard copying == nil, task == nil, let source = KandinskyImageSRFiles.copySource(in: root) else { return }
+    let destination = root.appending(path: KandinskyImageSRFiles.eightBitName)
     copying = 0
     failure = nil
     stopCopy.value.withLock { $0 = false }
@@ -123,7 +141,10 @@ final class KandinskyImageSRDownload {
     }
     Task {
       do {
-        _ = try await Self.quantize(files, progress: progress) { [stopCopy] in !stopCopy.value.withLock { $0 } }
+        let done = try await Self.quantize(source, into: destination, progress: progress) { [stopCopy] in
+          !stopCopy.value.withLock { $0 }
+        }
+        if done, case .convRot(let url) = source { try await Self.removeConvRot(url, after: destination, in: root) }
       } catch {
         failure = "Couldn't make Kandinsky ImageSR's 8-bit copy: \(error.localizedDescription)"
       }
@@ -139,11 +160,25 @@ final class KandinskyImageSRDownload {
   }
 
   @concurrent private nonisolated static func quantize(
-    _ files: KandinskyImageSRFiles, progress: @escaping @Sendable (Double) -> Void,
+    _ source: KandinskyImageSRFiles.CopySource, into destination: URL, progress: @escaping @Sendable (Double) -> Void,
     shouldContinue: @escaping @Sendable () -> Bool
   ) async throws -> Bool {
     try KandinskyImageSRQuantizer.quantize(
-      from: files, into: files.eightBitTransformer, progress: progress, shouldContinue: shouldContinue)
+      from: source, into: destination, progress: progress, shouldContinue: shouldContinue)
+  }
+
+  /// Deletes the ConvRot file at `url` once the copy at `copy` holds every tensor it has: only in
+  /// `root`, the folder this downloads into (where only Download puts it), never a file elsewhere.
+  @concurrent nonisolated static func removeConvRot(_ url: URL, after copy: URL, in root: URL) async throws {
+    guard url.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL,
+          url.lastPathComponent == KandinskyImageSRFiles.convRotName
+    else { return }
+    let names = try KandinskyImageSRConvRotSource(url).names
+    guard FileManager.default.fileExists(atPath: copy.path) else { throw KandinskyImageSRQuantizer.Failure.incomplete("its file") }
+    if let missing = try KandinskyImageSRQuantizer.firstMissing(names, in: copy.path) {
+      throw KandinskyImageSRQuantizer.Failure.incomplete(missing)
+    }
+    try FileManager.default.removeItem(at: url)
   }
 
   enum Failure: LocalizedError {

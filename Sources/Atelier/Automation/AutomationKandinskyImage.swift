@@ -275,7 +275,7 @@
           var asked = 0
           var reported = -1
           let done = try KandinskyImageSRQuantizer.quantize(
-            from: files, into: destination,
+            from: .published(files.transformer), into: destination,
             progress: { fraction in
               let percent = Int(fraction * 100)
               if percent / 10 > reported / 10 {

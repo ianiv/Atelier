@@ -16,6 +16,14 @@ import Foundation
 ///
 /// The network follows the reference inference code (github.com/kandinskylab/kandinsky-image-sr,
 /// `src/kandinsky_image_sr/`).
+///
+/// The 8-bit copy is made from either of two sources: the published transformer, or Kandinsky's
+/// own INT8 release (huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot, MIT), a single
+/// 4.0 GB file of the same weights whose block matrices ComfyUI's ConvRot quantized: each row
+/// rotated by the regular H256 per 256-value block, then row-wise int8. That's exactly what the
+/// copy stores as 8-bit SH (`.i8x(.hadamard256)`), so converting it is lossless, and 8-bit's
+/// Download fetches it (with the companions) instead of the 7.9 GB transformer: it's only the
+/// copy's source, deleted once the copy is made.
 nonisolated struct KandinskyImageSRFiles {
   enum Failure: LocalizedError, Equatable {
     case missing, missingEightBit, missingCompanions
@@ -23,7 +31,7 @@ nonisolated struct KandinskyImageSRFiles {
     var errorDescription: String? {
       switch self {
       case .missing: "Download Kandinsky ImageSR 2.0 to use it."
-      case .missingEightBit: "Make Kandinsky ImageSR's 8-bit copy to use 8-bit."
+      case .missingEightBit: "Kandinsky ImageSR 8-bit needs its 8-bit copy: Download makes it, or Make 8-bit Copy when the weights are here."
       case .missingCompanions:
         "8-bit needs Kandinsky ImageSR's VAE (\(ByteCountFormatter.string(fromByteCount: KandinskyImageSRFiles.companionBytes, countStyle: .file))): click Download."
       }
@@ -67,6 +75,37 @@ nonisolated struct KandinskyImageSRFiles {
   static let transformerConfigName = "transformer/config.json"
   static let vaeConfigName = "vae/config.json"
 
+  /// Kandinsky's INT8 ConvRot release, pinned like the published files: one file, which 8-bit's
+  /// Download puts in the folder as the copy's source (no configs or VAE of its own: those are
+  /// the companions).
+  static let convRotRepository = "kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot"
+  static let convRotRevision = "3d159c9842944eb509e954cc718c5ec83f88df15"
+  static let convRotName = "Kandinsky-ImageSR-2.0-INT8-ConvRot.safetensors"
+  static let convRotFile: (path: String, bytes: Int64) = (convRotName, 4_002_479_920)
+
+  /// Where the 8-bit copy is made from.
+  enum CopySource: Equatable {
+    /// The published BF16 transformer.
+    case published(URL)
+    /// Kandinsky's INT8 ConvRot file, converted without loss.
+    case convRot(URL)
+
+    var url: URL {
+      switch self {
+      case .published(let url), .convRot(let url): url
+      }
+    }
+  }
+
+  /// What a copy in `root` would be made from: the ConvRot file when it's there at its full size
+  /// (it's only downloaded for that, and converts without loss), else the published transformer;
+  /// nil when neither is.
+  static func copySource(in root: URL) -> CopySource? {
+    if present(convRotFile, in: root) { return .convRot(root.appending(path: convRotName)) }
+    if fullDownloaded(in: root) { return .published(root.appending(path: transformerName)) }
+    return nil
+  }
+
   /// The published files, relative to the folder, with their sizes in bytes at `revision`.
   static let required: [(path: String, bytes: Int64)] = [
     (pipelineConfigName, 477),
@@ -86,9 +125,12 @@ nonisolated struct KandinskyImageSRFiles {
   /// command line, never the models folder.
   nonisolated(unsafe) static var folderForChecks: URL?
 
-  /// Where a required file downloads from: at the pinned commit, never `main`.
+  /// Where a required file (or the ConvRot file) downloads from: at the pinned commit, never `main`.
   static func source(_ path: String) -> URL {
-    URL(string: "https://huggingface.co/\(repository)/resolve/\(revision)/\(path)")!
+    if path == convRotName {
+      return URL(string: "https://huggingface.co/\(convRotRepository)/resolve/\(convRotRevision)/\(path)")!
+    }
+    return URL(string: "https://huggingface.co/\(repository)/resolve/\(revision)/\(path)")!
   }
 
   /// The published files every run reads, whichever weights: the configs and the VAE.
@@ -100,10 +142,14 @@ nonisolated struct KandinskyImageSRFiles {
     companions + required.filter { $0.path == transformerName }
   }
 
-  /// What Download fetches for `weights` in `root`: only the companions when it's for 8-bit and the
-  /// 8-bit copy is already there, else everything (the copy is made from the published transformer).
+  /// What Download fetches for `weights` in `root`. Full: every published file. 8-bit: the
+  /// companions, and the ConvRot file unless the 8-bit copy or something to make it from
+  /// (`copySource`) is already there; the copy is then made from it.
   static func downloads(for weights: UpscaleWeights, in root: URL) -> [(path: String, bytes: Int64)] {
-    weights == .eightBit && hasEightBitCopy(in: root) ? companions : downloadOrder
+    switch weights {
+    case .full: downloadOrder
+    case .eightBit: hasEightBitCopy(in: root) || copySource(in: root) != nil ? companions : companions + [convRotFile]
+    }
   }
 
   /// The companions' size together, for messages.
