@@ -23,9 +23,11 @@ import Foundation
 /// 256-channel full-resolution level small). Each is two compiled models, first and later, sharing
 /// one copy of the weights.
 nonisolated enum KandinskyVSRKVAE {
-  /// Whether the encoder's convolutions run in half precision by default (norms and residual sums
-  /// are float32 either way): the reference check passes both ways (latent 1.4e-3 against 1.25e-3).
+  /// Whether the encoder's and the decoder's convolutions run in half precision by default (norms,
+  /// modulation and residual sums are float32 either way). The reference check passes both ways:
+  /// encoder latent 1.4e-3 relative L2 (half) against 1.25e-3; decoder above 64 dB in half.
   static let encoderInHalfByDefault = true
+  static let decoderInHalfByDefault = true
 
   /// The causal-convolution state one segment hands the next, and the taps a check reads.
   final class Segment {
@@ -185,6 +187,89 @@ nonisolated enum KandinskyVSRKVAE {
     return (Segment(model: model, caches: b.cacheOutputs.count, tapNames: inspect ? b.taps.map(\.0) : []), slots)
   }
 
+  // MARK: - Decoder
+
+  /// The decoder (`CachedDecoder3D`: ch 256, ch_mult [0.0625, 1, 2, 4, 8], 3 blocks per level, time
+  /// doubled at levels 3 and 2) for one latent `[1, h, w, 64]` (x0 over the KVAE scale) to its
+  /// frames `[1 or 4, 16h, 16w, 3]`, about −1…1 (1 frame for the first latent).
+  static func decoderSegment(first: Bool, height h: Int, width w: Int, half: Bool, inspect: Bool) -> (Segment, KandinskyVSRLayers.Slots) {
+    let slots = KandinskyVSRLayers.Slots(prefix: "decoder.", half: half)
+    let b = Builder(first: first, slots: slots)
+    let z = Input()
+    var T = 1, factor = 1
+    var conditions: [Int: Model.IO] = [1: z]
+    func zq(_ factor: Int) -> Model.IO {
+      if let made = conditions[factor] { return made }
+      let made = Upsample(.nearest, widthScale: Float(factor), heightScale: Float(factor))(z)
+      conditions[factor] = made
+      return made
+    }
+    // `CachedSpatialNorm3D`: RMS norm times `conv_y(zq')` plus `conv_b(zq')`, zq' the latent
+    // nearest-resized to the level (one latent per segment, so the same for all its frames).
+    func norm(_ f: Model.IO, channels C: Int, name: String) -> Model.IO {
+      let normalized = KandinskyVSRLayers.rmsNorm(f, gamma: "\(name).norm_layer.gamma", slots: slots)
+      let y = KandinskyVSRLayers.pointwise(zq(factor), frames: 1, height: h * factor, width: w * factor, in: 64, out: C, half: false, name: "\(name).conv_y", slots: slots)
+      let b = KandinskyVSRLayers.pointwise(zq(factor), frames: 1, height: h * factor, width: w * factor, in: 64, out: C, half: false, name: "\(name).conv_b", slots: slots)
+      return normalized .* y + b
+    }
+    func block(_ x: Model.IO, in inC: Int, out outC: Int, name: String) -> Model.IO {
+      let H = h * factor, W = w * factor
+      var hh = norm(x, channels: inC, name: "\(name).norm1").swish()
+      hh = b.causal(hh, frames: T, height: H, width: W, in: inC, out: outC, name: "\(name).conv1.conv")
+      hh = norm(hh, channels: outC, name: "\(name).norm2").swish()
+      hh = b.causal(hh, frames: T, height: H, width: W, in: outC, out: outC, name: "\(name).conv2.conv")
+      let shortcut =
+        inC == outC
+          ? x
+          : KandinskyVSRLayers.pointwise(x, frames: T, height: H, width: W, in: inC, out: outC, name: "\(name).nin_shortcut", slots: slots)
+      return shortcut + hh
+    }
+    // `CachedPXSUpsample`: on the temporal levels each frame twice (the first segment drops the
+    // first copy) plus a causal (3, 1, 1) convolution of that; then nearest ×2 plus a 1×3×3
+    // convolution of it, then a 1×1×1 mix.
+    func upsample(_ x: Model.IO, channels C: Int, temporal: Bool, name: String) -> Model.IO {
+      var x = x
+      let H = h * factor, W = w * factor
+      if temporal {
+        var tail = x
+        if !first {
+          tail = Functional.concat(axis: 1, x.reshaped([T, 1, H, W, C]), x.reshaped([T, 1, H, W, C])).reshaped([2 * T, H, W, C])
+          T *= 2
+        }
+        x = tail + b.causal(tail, frames: T, height: H, width: W, in: C, out: C, kernel: 3, spatialKernel: 1, name: "\(name).temporal_conv.conv")
+      }
+      let up = Upsample(.nearest, widthScale: 2, heightScale: 2)(x)
+      factor *= 2
+      let sum = up + KandinskyVSRLayers.spatialConv(up, in: C, out: C, name: "\(name).spatial_conv", slots: slots)
+      return KandinskyVSRLayers.pointwise(sum, frames: T, height: h * factor, width: w * factor, in: C, out: C, name: "\(name).linear", slots: slots)
+    }
+
+    var x = b.causal(z, frames: 1, height: h, width: w, in: 64, out: 2048, name: "conv_in.conv")
+    b.taps.append(("dec_conv_in", x))
+    x = block(x, in: 2048, out: 2048, name: "mid.block_1")
+    x = block(x, in: 2048, out: 2048, name: "mid.block_2")
+    b.taps.append(("dec_mid", x))
+    let outs = [16, 256, 512, 1024, 2048]
+    var channels = 2048
+    for level in stride(from: 4, through: 0, by: -1) {
+      for i in 0..<3 {
+        x = block(x, in: channels, out: outs[level], name: "up.\(level).block.\(i)")
+        channels = outs[level]
+      }
+      if level > 0 {
+        x = upsample(x, channels: channels, temporal: level == 3 || level == 2, name: "up.\(level).upsample")
+        b.taps.append(("dec_up\(level)", x))
+      } else {
+        b.taps.append(("dec_level0", x))
+      }
+    }
+    x = norm(x, channels: 16, name: "norm_out").swish()
+    x = b.causal(x, frames: T, height: h * factor, width: w * factor, in: 16, out: 3, name: "conv_out.conv")
+    // The output is the harness's `dec_conv_out` too (a model can't output one tensor twice).
+    let model = Model([z] + b.cacheInputs, [x] + b.cacheOutputs + (inspect ? b.taps.map(\.1) : []))
+    return (Segment(model: model, caches: b.cacheOutputs.count, tapNames: inspect ? b.taps.map(\.0) : []), slots)
+  }
+
   // MARK: - Streaming
 
   /// A streaming encoder or decoder: the first-segment and later-segment models, sharing weights,
@@ -244,6 +329,18 @@ nonisolated enum KandinskyVSRKVAE {
       first: encoderSegment(first: true, frames: 1, height: height, width: width, half: half, inspect: inspect),
       later: encoderSegment(first: false, frames: 4, height: height, width: width, half: half, inspect: inspect),
       firstInput: zeros(1), laterInput: zeros(4), source: source)
+  }
+
+  /// The streaming decoder for latents `height` × `width`: one latent per call.
+  static func decoder(
+    graph: DynamicGraph, source: KandinskyWeightSource, height: Int, width: Int, half: Bool, inspect: Bool = false
+  ) throws -> Stream {
+    let input = graph.variable(.GPU(0), format: .NHWC, shape: [1, height, width, KandinskyVSRConfig.latentChannels], of: Float.self)
+    input.full(0)
+    return try Stream(
+      first: decoderSegment(first: true, height: height, width: width, half: half, inspect: inspect),
+      later: decoderSegment(first: false, height: height, width: width, half: half, inspect: inspect),
+      firstInput: input, laterInput: input, source: source)
   }
 
   /// The pixel frames each encoder call takes for a `1 + 4k`-frame clip: frame 0, then 4 at a time.
