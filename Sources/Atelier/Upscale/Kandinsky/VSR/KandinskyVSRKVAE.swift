@@ -1,0 +1,254 @@
+@preconcurrency import Diffusion
+import Foundation
+@preconcurrency import NNC
+
+/// Kandinsky VSR's video autoencoder, KVAE-3D-2.0 (kandinsky-video-sr `core/components/video_kvae`
+/// `cached_enc_dec.py`, `cached_layers.py`): 16× in space, 4× in time, 64 latent channels, causal
+/// in time, run streaming in segments with each causal convolution's last frames carried from one
+/// segment to the next (the reference's cache), so memory is one segment's activations whatever the
+/// window's length. The reference measured any split `1 + 4a, 4b, …` exact (`CachedCausalVAE`).
+///
+/// - Every causal convolution (`CachedCausalConv3d`) pads space with zeros and puts `kt − 1` frames
+///   in front: copies of its first input frame on a clip's first segment, the previous segment's
+///   last frames after. The stride-2 one (the encoder's temporal downsample, `fix_pxs`) pairs frame
+///   0 with itself on the first segment and carries nothing.
+/// - Norms are channel RMS norms (`WanRMS_norm`); the decoder's are modulated by 1×1×1
+///   convolutions of the latent, nearest-resized to each level (`CachedSpatialNorm3D`).
+/// - Down- and upsampling are PXS v2 (`CachedPXSDownsample`, `CachedPXSUpsample`): a strided or
+///   nearest-resized spatial 1×3×3 convolution plus a pixel (un)shuffle-style mean or copy, temporal
+///   averaging or repetition on the levels that change time, then a 1×1×1 mix.
+///
+/// The encoder runs a first segment of one frame, then segments of 4 (one latent each); the decoder
+/// one latent per segment (1 frame first, 4 after: the reference's 4-frame segments, which keep the
+/// 256-channel full-resolution level small). Each is two compiled models, first and later, sharing
+/// one copy of the weights.
+nonisolated enum KandinskyVSRKVAE {
+  /// Whether the encoder's convolutions run in half precision by default (norms and residual sums
+  /// are float32 either way): the reference check passes both ways (latent 1.4e-3 against 1.25e-3).
+  static let encoderInHalfByDefault = true
+
+  /// The causal-convolution state one segment hands the next, and the taps a check reads.
+  final class Segment {
+    let model: Model
+    let caches: Int
+    let tapNames: [String]
+
+    init(model: Model, caches: Int, tapNames: [String]) {
+      self.model = model
+      self.caches = caches
+      self.tapNames = tapNames
+    }
+  }
+
+  /// Builds one segment's graph pieces: causal convolutions take their front frames from copies of
+  /// the first (`first`) or from cache inputs, and hand their last frames on as outputs.
+  final class Builder {
+    let first: Bool
+    let slots: KandinskyVSRLayers.Slots
+    var cacheInputs: [Input] = []
+    var cacheOutputs: [Model.IO] = []
+    var taps: [(String, Model.IO)] = []
+
+    init(first: Bool, slots: KandinskyVSRLayers.Slots) {
+      self.first = first
+      self.slots = slots
+    }
+
+    /// A causal convolution `k`×`s`×`s` on `x` `[T, H, W, inC]`: `k − 1` frames in front (the first
+    /// frame repeated, or the cache), the last `k − 1` frames of what it saw handed on. With
+    /// `temporalStride` 2 (`fix_pxs`): one repeat in front on the first segment, nothing carried.
+    func causal(
+      _ x: Model.IO, frames T: Int, height: Int, width: Int, in inC: Int, out outC: Int, kernel k: Int = 3,
+      spatialKernel s: Int = 3, temporalStride: Int = 1, name: String
+    ) -> Model.IO {
+      let typed = slots.half ? x.to(.Float16) : x
+      let front = k - 1
+      var stream = typed
+      var frames = T
+      if temporalStride == 1 || first {
+        if first {
+          // Its own copy: the repeats are views of it, and a view of a view (`x` may be a reshape)
+          // doesn't compile. One frame, so cheap.
+          stream = KandinskyVSRLayers.padFrames(
+            slots.half ? typed : typed.copied(), frames: T, height: height, width: width, channels: inC, before: front, after: 0)
+        } else {
+          let cache = Input()
+          cacheInputs.append(cache)
+          stream = Functional.concat(axis: 0, cache, typed)
+        }
+        frames = T + front
+      }
+      if temporalStride == 1 {
+        let strides: TensorShape = [height * width * inC, width * inC, inC, 1]
+        cacheOutputs.append(stream.reshaped([front, height, width, inC], offset: [frames - front, 0, 0, 0], strides: strides).copied())
+      }
+      return KandinskyVSRLayers.conv3d(
+        stream, frames: frames, height: height, width: width, in: inC, out: outC, kernel: k, spatialKernel: s,
+        temporalStride: temporalStride, temporal: .none, inputInHalf: slots.half, name: name, slots: slots)
+    }
+  }
+
+  // MARK: - Encoder
+
+  /// The encoder (`CachedEncoder3D`: ch 128, ch_mult [0.125, 1, 2, 4, 8], 2 blocks per level,
+  /// downsample v2, time halved after levels 1 and 2) for one segment of `frames` pixel frames
+  /// `[T, H, W, 3]` (`x/128 − 1`) at `height` × `width` (multiples of 16), to the latents' mean
+  /// `[T', H/16, W/16, 64]` (`[:64]` of `conv_out`, the regularizer's mode).
+  static func encoderSegment(first: Bool, frames: Int, height: Int, width: Int, half: Bool, inspect: Bool) -> (Segment, KandinskyVSRLayers.Slots) {
+    let slots = KandinskyVSRLayers.Slots(prefix: "encoder.", half: half)
+    let b = Builder(first: first, slots: slots)
+    let x = Input()
+    var T = frames, H = height, W = width
+    func block(_ x: Model.IO, in inC: Int, out outC: Int, name: String) -> Model.IO {
+      var h = KandinskyVSRLayers.rmsNorm(x, gamma: "\(name).norm1.gamma", slots: slots).swish()
+      h = b.causal(h, frames: T, height: H, width: W, in: inC, out: outC, name: "\(name).conv1.conv")
+      h = KandinskyVSRLayers.rmsNorm(h, gamma: "\(name).norm2.gamma", slots: slots).swish()
+      h = b.causal(h, frames: T, height: H, width: W, in: outC, out: outC, name: "\(name).conv2.conv")
+      let shortcut =
+        inC == outC
+          ? x
+          : KandinskyVSRLayers.pointwise(x, frames: T, height: H, width: W, in: inC, out: outC, name: "\(name).nin_shortcut", slots: slots)
+      return shortcut + h
+    }
+    // `CachedPXSDownsample` v2: the strided 1×3×3 convolution plus the unshuffled pixels averaged
+    // in pairs along each row (channel 2c + dy = mean of the two columns of row dy), then, on the
+    // temporal levels, the frames averaged in pairs (the first alone on the first segment) plus two
+    // causal (2, 1, 1) convolutions, the second strided; then a 1×1×1 mix.
+    func downsample(_ x: Model.IO, channels C: Int, temporal: Bool, name: String) -> Model.IO {
+      let evenColumns = x.reshaped([T, H, W / 2, C], offset: [0, 0, 0, 0], strides: [H * W * C, W * C, 2 * C, 1])
+      // (A view's offset counts in its own strides: these are C, a row of `columns` and a frame of
+      // `y` further on.)
+      let oddColumns = x.reshaped([T, H, W / 2, C], offset: [0, 0, 0, C], strides: [H * W * C, W * C, 2 * C, 1])
+      let columns = 0.5 * (evenColumns + oddColumns)
+      // Rows dy = 0 and 1 interleaved on the channels: 2c + dy.
+      let rowStrides: TensorShape = [H * (W / 2) * C, 2 * (W / 2) * C, C, 1]
+      let rows = (0..<2).map { dy in
+        columns.reshaped([T, H / 2, W / 2, C], offset: [0, 0, 0, dy * (W / 2) * C], strides: rowStrides).copied()
+          .reshaped([T, H / 2, W / 2, C, 1])
+      }
+      let pixels = Functional.concat(axis: 4, rows[0], rows[1]).reshaped([T, H / 2, W / 2, 2 * C])
+      var y = KandinskyVSRLayers.spatialConv(x, in: C, out: 2 * C, stride: 2, name: "\(name).spatial_conv", slots: slots) + pixels
+      H /= 2
+      W /= 2
+      let C2 = 2 * C
+      if temporal {
+        let average: Model.IO
+        let outFrames: Int
+        if first {
+          // A first segment of one frame keeps it alone.
+          precondition(T == 1)
+          average = y
+          outFrames = 1
+        } else {
+          precondition(T % 2 == 0)
+          let pairStrides: TensorShape = [2 * H * W * C2, W * C2, C2, 1]
+          let even = y.reshaped([T / 2, H, W, C2], offset: [0, 0, 0, 0], strides: pairStrides)
+          let odd = y.reshaped([T / 2, H, W, C2], offset: [0, 0, 0, H * W * C2], strides: pairStrides)
+          average = 0.5 * (even + odd)
+          outFrames = T / 2
+        }
+        let c0 = b.causal(y, frames: T, height: H, width: W, in: C2, out: C2, kernel: 2, spatialKernel: 1, name: "\(name).temporal_conv.0.conv")
+        let c1 = b.causal(
+          c0, frames: T, height: H, width: W, in: C2, out: C2, kernel: 2, spatialKernel: 1, temporalStride: 2,
+          name: "\(name).temporal_conv.1.conv")
+        T = outFrames
+        y = c1 + average
+      }
+      return KandinskyVSRLayers.pointwise(y, frames: T, height: H, width: W, in: C2, out: C2, name: "\(name).linear", slots: slots)
+    }
+
+    var h = b.causal(x, frames: T, height: H, width: W, in: 3, out: 16, name: "conv_in.conv")
+    b.taps.append(("enc_conv_in", h))
+    let outs = [16, 128, 256, 512, 1024]
+    var channels = 16
+    for level in 0..<5 {
+      for i in 0..<2 {
+        h = block(h, in: channels, out: outs[level], name: "down.\(level).block.\(i)")
+        channels = outs[level]
+      }
+      if level < 4 {
+        h = downsample(h, channels: channels, temporal: level == 1 || level == 2, name: "down.\(level).downsample")
+        channels *= 2
+        b.taps.append(("enc_down\(level)", h))
+      } else {
+        b.taps.append(("enc_level4", h))
+      }
+    }
+    h = block(h, in: 1024, out: 1024, name: "mid.block_1")
+    h = block(h, in: 1024, out: 1024, name: "mid.block_2")
+    b.taps.append(("enc_mid", h))
+    h = KandinskyVSRLayers.rmsNorm(h, gamma: "norm_out.gamma", slots: slots).swish()
+    h = b.causal(h, frames: T, height: H, width: W, in: 1024, out: 128, name: "conv_out.conv")
+    b.taps.append(("enc_conv_out", h))
+    let mean = h.copied().reshaped([T, H, W, 64], offset: [0, 0, 0, 0], strides: [H * W * 128, W * 128, 128, 1]).copied()
+    let model = Model([x] + b.cacheInputs, [mean] + b.cacheOutputs + (inspect ? b.taps.map(\.1) : []))
+    return (Segment(model: model, caches: b.cacheOutputs.count, tapNames: inspect ? b.taps.map(\.0) : []), slots)
+  }
+
+  // MARK: - Streaming
+
+  /// A streaming encoder or decoder: the first-segment and later-segment models, sharing weights,
+  /// and the caches between calls.
+  final class Stream {
+    private let firstSegment: Segment
+    private let laterSegment: Segment
+    private var caches: [DynamicGraph.AnyTensor] = []
+    private var started = false
+
+    /// `first` and `later` built by `encoderSegment` or `decoderSegment`, compiled on `firstInput`
+    /// and `laterInput` (their first inputs), the weights read from `source` once into the first
+    /// and shared with the later. A dry run of the first gives the caches' shapes and types.
+    init(
+      first: (Segment, KandinskyVSRLayers.Slots), later: (Segment, KandinskyVSRLayers.Slots),
+      firstInput: DynamicGraph.Tensor<Float>, laterInput: DynamicGraph.Tensor<Float>, source: KandinskyWeightSource
+    ) throws {
+      firstSegment = first.0
+      laterSegment = later.0
+      precondition(first.0.caches == later.0.caches)
+      first.0.model.compile(inputs: firstInput)
+      try source.load(first.0.model, slots: first.1.slots)
+      let outputs = first.0.model(inputs: firstInput, [])
+      let placeholders: [DynamicGraph_Any] = Array(outputs[1..<(1 + first.0.caches)])
+      later.0.model.compile(inputs: [laterInput] + placeholders)
+      later.0.model.parameters.share(from: first.0.model.parameters)
+    }
+
+    /// Runs the next segment on `input` (the first call after `reset` runs the first-segment
+    /// model). Returns its output and, with taps, the taps by name.
+    func callAsFunction(_ input: DynamicGraph.Tensor<Float>) -> (DynamicGraph.Tensor<Float>, [(String, DynamicGraph.Tensor<Float>)]) {
+      let segment = started ? laterSegment : firstSegment
+      let outputs = segment.model(inputs: input, started ? caches.map { $0 as DynamicGraph_Any } : [])
+      started = true
+      caches = Array(outputs[1..<(1 + segment.caches)])
+      let taps = segment.tapNames.enumerated().map { ($0.element, outputs[1 + segment.caches + $0.offset].as(of: Float.self)) }
+      return (outputs[0].as(of: Float.self), taps)
+    }
+
+    /// Starts over at a new clip's first segment.
+    func reset() {
+      caches = []
+      started = false
+    }
+  }
+
+  /// The streaming encoder for padded frames `height` × `width`: one frame, then 4 per call.
+  static func encoder(
+    graph: DynamicGraph, source: KandinskyWeightSource, height: Int, width: Int, half: Bool, inspect: Bool = false
+  ) throws -> Stream {
+    func zeros(_ frames: Int) -> DynamicGraph.Tensor<Float> {
+      let t = graph.variable(.GPU(0), format: .NHWC, shape: [frames, height, width, 3], of: Float.self)
+      t.full(0)
+      return t
+    }
+    return try Stream(
+      first: encoderSegment(first: true, frames: 1, height: height, width: width, half: half, inspect: inspect),
+      later: encoderSegment(first: false, frames: 4, height: height, width: width, half: half, inspect: inspect),
+      firstInput: zeros(1), laterInput: zeros(4), source: source)
+  }
+
+  /// The pixel frames each encoder call takes for a `1 + 4k`-frame clip: frame 0, then 4 at a time.
+  static func encoderSegments(frames: Int) -> [Range<Int>] {
+    precondition(frames >= 1 && (frames - 1) % KandinskyVSRConfig.temporalFactor == 0)
+    return [0..<1] + Swift.stride(from: 1, to: frames, by: 4).map { $0..<($0 + 4) }
+  }
+}

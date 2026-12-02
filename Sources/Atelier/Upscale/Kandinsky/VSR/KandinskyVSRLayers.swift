@@ -14,12 +14,20 @@ nonisolated enum KandinskyVSRLayers {
   /// it needs in front (a later segment, its cache).
   enum TemporalPadding { case replicate, causal, none }
 
-  /// Collects the parameters a model reads and their checkpoint names (`KandinskyDiT.Slot`).
+  /// Collects the parameters a model reads and their checkpoint names (`KandinskyDiT.Slot`), and
+  /// whether its convolutions run in half precision (`half`) or float32.
   final class Slots {
     var slots: [KandinskyDiT.Slot] = []
     let prefix: String
+    let half: Bool
 
-    init(prefix: String) { self.prefix = prefix }
+    init(prefix: String, half: Bool = true) {
+      self.prefix = prefix
+      self.half = half
+    }
+
+    /// The type convolutions take their input in.
+    var dataType: DataType { half ? .Float16 : .Float32 }
 
     func add(_ parameter: Model.Parameters, _ name: String, float: Bool) {
       slots.append((parameter, prefix + name, float))
@@ -31,19 +39,21 @@ nonisolated enum KandinskyVSRLayers {
   static func padFrames(_ x: Model.IO, frames: Int, height: Int, width: Int, channels: Int, before: Int, after: Int) -> Model.IO {
     guard before > 0 || after > 0 else { return x }
     let strides: TensorShape = [height * width * channels, width * channels, channels, 1]
-    let first = x.reshaped([1, height, width, channels], offset: [0, 0, 0, 0], strides: strides)
-    let last = x.reshaped([1, height, width, channels], offset: [frames - 1, 0, 0, 0], strides: strides)
-    let parts = Array(repeating: first, count: before) + [x] + Array(repeating: last, count: after)
+    // A view per copy: one IO twice in an op's inputs breaks ccv's graph walk.
+    let first = (0..<before).map { _ in x.reshaped([1, height, width, channels], offset: [0, 0, 0, 0], strides: strides) }
+    let last = (0..<after).map { _ in x.reshaped([1, height, width, channels], offset: [frames - 1, 0, 0, 0], strides: strides) }
+    let parts = first + [x] + last
     return Concat(axis: 0)(parts)
   }
 
-  /// A 3D convolution, `k`×3×3 (`k` frames), stride 1 in time and space, spatial zero padding 1,
-  /// on `x` `[T, H, W, inC]` float32; `T` counts any frames the caller put in front. Returns
-  /// `[T', H, W, outC]` float32 (`T' = T − (k − 1)` after the caller's frames, or `T` with
-  /// `temporal` padding).
+  /// A 3D convolution, `k`×`s`×`s` (`k` frames; `s` 3 with spatial zero padding 1, or 1), stride
+  /// 1 in space and `temporalStride` in time, on `x` `[T, H, W, inC]` float32; `T` counts any
+  /// frames the caller put in front. Returns `[T', H, W, outC]` float32 (`T'` the valid outputs of
+  /// the frames given, after `temporal` padding).
   static func conv3d(
     _ x: Model.IO, frames: Int, height: Int, width: Int, in inC: Int, out outC: Int, kernel k: Int = 3,
-    temporal: TemporalPadding, name: String, slots: Slots
+    spatialKernel s: Int = 3, temporalStride: Int = 1, temporal: TemporalPadding, inputInHalf: Bool = false, name: String,
+    slots: Slots
   ) -> Model.IO {
     let padded: Model.IO
     let T: Int
@@ -59,14 +69,20 @@ nonisolated enum KandinskyVSRLayers {
       T = frames
     }
     let conv = Convolution(
-      groups: 1, filters: outC, filterSize: [k, 3, 3],
-      hint: Hint(stride: [1, 1, 1], border: Hint.Border(begin: [0, 0, 0], end: [0, 0, 0])), format: .OIHW, name: name)
-    slots.add(conv.weight, "\(name).weight", float: false)
-    slots.add(conv.bias, "\(name).bias", float: false)
-    let input = padded.to(.Float16).padded(.zero, begin: [0, 1, 1, 0], end: [0, 1, 1, 0])
-      .reshaped([1, T, height + 2, width + 2, inC])
-    let outFrames = T - (k - 1)
-    return conv(input).reshaped([outFrames, height, width, outC]).to(.Float32)
+      groups: 1, filters: outC, filterSize: [k, s, s],
+      hint: Hint(stride: [temporalStride, 1, 1], border: Hint.Border(begin: [0, 0, 0], end: [0, 0, 0])), format: .OIHW,
+      name: name)
+    slots.add(conv.weight, "\(name).weight", float: !slots.half)
+    slots.add(conv.bias, "\(name).bias", float: !slots.half)
+    let pad = s / 2
+    // Only real conversions: a same-type conversion is an alias, and an alias of an alias doesn't
+    // compile.
+    let typed = slots.half && !inputInHalf ? padded.to(.Float16) : padded
+    let input = (pad > 0 ? typed.padded(.zero, begin: [0, pad, pad, 0], end: [0, pad, pad, 0]) : typed)
+      .reshaped([1, T, height + 2 * pad, width + 2 * pad, inC])
+    let outFrames = (T - k) / temporalStride + 1
+    let out = conv(input).reshaped([outFrames, height, width, outC])
+    return slots.half ? out.to(.Float32) : out
   }
 
   /// A 1×3×3 convolution (per frame), spatial zero padding 1, stride 1 or 2, on `[T, H, W, inC]`.
@@ -76,9 +92,9 @@ nonisolated enum KandinskyVSRLayers {
     let conv = Convolution(
       groups: 1, filters: outC, filterSize: [3, 3],
       hint: Hint(stride: [stride, stride], border: Hint.Border(begin: [1, 1], end: [1, 1])), format: .OIHW, name: name)
-    slots.add(conv.weight, "\(name).weight", float: false)
-    slots.add(conv.bias, "\(name).bias", float: false)
-    return conv(x.to(.Float16)).to(.Float32)
+    slots.add(conv.weight, "\(name).weight", float: !slots.half)
+    slots.add(conv.bias, "\(name).bias", float: !slots.half)
+    return slots.half ? conv(x.to(.Float16)).to(.Float32) : conv(x)
   }
 
   /// A 1×1×1 convolution, as a matrix on the channels of `[T, H, W, inC]`. `half`: in half
@@ -88,10 +104,11 @@ nonisolated enum KandinskyVSRLayers {
     slots: Slots
   ) -> Model.IO {
     let dense = Dense(count: outC, name: name)
-    slots.add(dense.weight, "\(name).weight", float: !half)
-    slots.add(dense.bias, "\(name).bias", float: !half)
+    let inHalf = half && slots.half
+    slots.add(dense.weight, "\(name).weight", float: !inHalf)
+    slots.add(dense.bias, "\(name).bias", float: !inHalf)
     let flat = x.reshaped([frames * height * width, inC])
-    let out = half ? dense(flat.to(.Float16)).to(.Float32) : dense(flat)
+    let out = inHalf ? dense(flat.to(.Float16)).to(.Float32) : dense(flat)
     return out.reshaped([frames, height, width, outC])
   }
 

@@ -17,8 +17,9 @@
     /// `vsr_manifest.json` and a folder per case E–H), against the float32 `math` reference.
     /// WEIGHTS is a folder laid out as the model page publishes it, only read:
     ///
-    ///   Atelier --kandinsky-video-check --reference DUMPS --weights WEIGHTS [--stage geometry|upscaler|dit] [--case E,F]
-    ///           [--attention-workaround on|off] [--verbose] [--quit]
+    ///   Atelier --kandinsky-video-check --reference DUMPS --weights WEIGHTS [--stage geometry|upscaler|dit|kvae-encode]
+    ///           [--case E,F] [--attention-workaround on|off] [--kvae-precision encoder16|encoder32]
+    ///           [--verbose] [--quit]
     ///
     /// `--stage geometry`: each case's padding, base, tile grid and output size against its
     /// manifest; the ×2.25 bilinear pre-upscale (exact bytes) and the padded pixels against the
@@ -26,6 +27,10 @@
     ///
     /// `--stage upscaler`: the latent upscaler (×2 or ×4 by the case) on each tile's dumped source
     /// latent: every dumped stage (stem, blocks, upsamples) and the output under 1e-2 relative L2.
+    ///
+    /// `--stage kvae-encode`: the streaming encoder (one frame, then 4 at a time) on each case's
+    /// dumped padded pixels: every dumped level (cut to the harness's crop) and the latent's mean
+    /// under 1e-2 relative L2.
     ///
     /// `--stage dit`: the RoPE table and both calls' conditioning (time embedding, block and head
     /// modulation), then per tile the start latent from the dumped upscaled latent and ε, both
@@ -99,10 +104,13 @@
           log("FAIL \(weights) doesn't hold the published Kandinsky VSR files")
           return finish()
         }
-        let check = KandinskyVSRReferenceCheck(
+        var check = KandinskyVSRReferenceCheck(
           files: KandinskyVSRFiles(root: root, weights: .full), directory: URL(fileURLWithPath: reference, isDirectory: true),
           stage: value("--stage") ?? "geometry", cases: value("--case")?.split(separator: ",").map(String.init),
           attentionWorkaround: attentionWorkaround, verbose: args.contains("--verbose"), log: log)
+        let precision = value("--kvae-precision") ?? ""
+        if precision.contains("encoder16") { check.encoderInHalf = true }
+        if precision.contains("encoder32") { check.encoderInHalf = false }
         DispatchQueue.global(qos: .userInitiated).async {
           do {
             try check.run()
@@ -176,6 +184,8 @@
     var cases: [String]?
     /// MFA attention's Neural Accelerator path off (`ReCaVSRConfig.withAttentionWorkaround`).
     var attentionWorkaround: Bool
+    /// Whether the KVAE encoder's convolutions run in half precision.
+    var encoderInHalf = KandinskyVSRKVAE.encoderInHalfByDefault
     var verbose: Bool
     var log: @Sendable (String) -> Void
 
@@ -245,6 +255,8 @@
         try checkDiT(names: names, results: results)
       case "upscaler":
         try checkUpscaler(names: names, results: results)
+      case "kvae-encode":
+        try checkEncoder(names: names, results: results)
       default:
         log("FAIL unknown --stage \(stage)")
         results.failed = true
@@ -358,6 +370,9 @@
     /// Relative L2 each judged tensor must stay under; the rest are reported.
     static func threshold(_ name: String) -> Float? {
       switch name {
+      case "latent", "decoded_raw", "enc_conv_in", "enc_down0", "enc_down1", "enc_down2", "enc_down3", "enc_level4", "enc_mid",
+        "enc_conv_out", "dec_conv_in", "dec_mid", "dec_up4", "dec_up3", "dec_up2", "dec_up1", "dec_level0", "dec_conv_out":
+        1e-2
       case "lu_stem", "lu_pre", "lu_adapter", "lu_finisher", "lu_up1", "lu_mid", "lu_up", "lu_up2", "lu_post", "lu_out":
         1e-2
       case "start", "call0_v", "call1_v", "call1_v_on_dump", "call0_x_after", "call1_x_after", "x0", "time_embed", "block_mod",
@@ -709,6 +724,96 @@
           }
         }
       }
+    }
+
+    /// Per-segment taps `[T, H, W, C]` gathered along time, up to `limit` frames.
+    final class Gathered {
+      var values: [String: [Float]] = [:]
+      var shapes: [String: [Int]] = [:]
+
+      func add(_ name: String, _ tensor: DynamicGraph.Tensor<Float>, limit: Int = .max) {
+        let shape = Array(tensor.shape)
+        let have = shapes[name]?[0] ?? 0
+        guard have < limit else { return }
+        let take = min(shape[0], limit - have)
+        let frame = shape[1] * shape[2] * shape[3]
+        values[name, default: []] += KandinskyVSRReferenceCheck.floats(tensor).prefix(take * frame)
+        shapes[name] = [have + take, shape[1], shape[2], shape[3]]
+      }
+    }
+
+    /// Compares every gathered tap that case `name`'s manifest lists in `file`, cut to its crop.
+    func compareTaps(_ gathered: Gathered, manifest m: Manifest, file: String, dump: ReCaVSRCheckpoint, label: String, results: Results) throws {
+      for (tap, shape) in gathered.shapes.sorted(by: { $0.key < $1.key }) {
+        guard let entry = m.tensors.first(where: { $0.name == tap && $0.reference == "math_fp32" && $0.file.hasSuffix(file) }) else { continue }
+        let theirs = Self.floats(try dump.tensor(tap))
+        let ours = Self.channelsFirst(
+          gathered.values[tap] ?? [], frames: shape[0], height: shape[1], width: shape[2], channels: shape[3], cropped: entry.crop != nil)
+        guard ours.count == theirs.count else {
+          log("BAD \(label).\(tap): \(ours.count) values (\(shape)), reference \(theirs.count) (\(entry.shape)\(entry.crop.map { ", \($0)" } ?? ""))")
+          results.failed = true
+          continue
+        }
+        record(tap, label: label, ours: ours, theirs: theirs, into: results)
+      }
+    }
+
+    /// The KVAE encoder stage: each case's dumped padded pixels through the streaming encoder.
+    func checkEncoder(names: [String], results: Results) throws {
+      let graph = DynamicGraph()
+      try graph.withNoGrad {
+        for name in names {
+          let m = try manifest(name)
+          let clip = try ReCaVSRCheckpoint(directory.appending(path: "\(name)/math/clip.safetensors"), label: "reference")
+          let H = m.padded_hw[0], W = m.padded_hw[1], T = m.frames
+          let pixels = Self.floats(try clip.tensor("pixel_in"))
+          guard pixels.count == 3 * T * H * W else {
+            log("FAIL \(name): pixel_in holds \(pixels.count) values, not 3×\(T)×\(H)×\(W)")
+            results.failed = true
+            continue
+          }
+          let loadStarted = Date()
+          let encoder = try KandinskyVSRKVAE.encoder(
+            graph: graph, source: ReCaVSRCheckpoint(files.vae, label: "Kandinsky VSR KVAE"), height: H, width: W,
+            half: encoderInHalf, inspect: true)
+          log(
+            String(
+              format: "%@: encoder %dx%d loaded in %.1fs (%@), memory %.1f GB", name, W, H, Date().timeIntervalSince(loadStarted),
+              encoderInHalf ? "half" : "float32", Double(Automation.footprint().now) / 1e9))
+          let started = Date()
+          let gathered = Gathered()
+          let plane = H * W
+          for segment in KandinskyVSRKVAE.encoderSegments(frames: T) {
+            var frames = [Float](repeating: 0, count: segment.count * plane * 3)
+            for (i, t) in segment.enumerated() {
+              for p in 0..<plane {
+                for c in 0..<3 { frames[(i * plane + p) * 3 + c] = pixels[(c * T + t) * plane + p] }
+              }
+            }
+            let input = graph.variable(KandinskyVSRTransformer.tensor(frames, [segment.count, H, W, 3]).toGPU(0))
+            let (mean, taps) = encoder(input)
+            gathered.add("latent", mean)
+            for (tap, tensor) in taps { gathered.add(tap, tensor) }
+          }
+          let seconds = Date().timeIntervalSince(started)
+          // latent is dumped [T', 64, h, w]; ours [T', h, w, 64].
+          let shape = gathered.shapes["latent"] ?? [0, 0, 0, 0]
+          let latent = Self.framesChannelsLast(
+            Self.floats(try clip.tensor("latent")), frames: shape[0], channels: 64, height: shape[1], width: shape[2])
+          record("latent", label: name, ours: gathered.values["latent"] ?? [], theirs: latent, into: results)
+          gathered.shapes["latent"] = nil
+          try compareTaps(gathered, manifest: m, file: "math/clip.safetensors", dump: clip, label: name, results: results)
+          log(String(format: "%@: encoded %d frames in %.2fs (with taps)", name, T, seconds))
+          graph.garbageCollect()
+        }
+      }
+    }
+
+    /// Logs and records a PSNR of `kind` that must stay above `minimum`.
+    func record(psnr: Double, kind: String, label: String, minimum: Double, into results: Results) {
+      let bad = !(psnr > minimum)
+      if bad { results.failed = true }
+      log(String(format: "%@ %@ %@ PSNR %.2f dB (needs > %.0f)", bad ? "BAD" : "ok ", label, kind, psnr, minimum))
     }
   }
 #endif
