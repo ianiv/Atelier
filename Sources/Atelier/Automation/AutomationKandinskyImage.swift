@@ -19,12 +19,20 @@
     /// printing max abs, relative L2 and cosine per tensor and PASS or FAIL against the thresholds.
     /// WEIGHTS is a folder laid out as the model page publishes it, only read:
     ///
-    ///   Atelier --kandinsky-image-check --reference DUMPS --weights WEIGHTS [--stage vae] [--case A,B]
-    ///           [--vae-precision encoder16|encoder32,decoder16|decoder32] [--verbose] [--quit]
+    ///   Atelier --kandinsky-image-check --reference DUMPS --weights WEIGHTS [--stage vae|dit] [--case A,B]
+    ///           [--vae-precision encoder16|encoder32,decoder16|decoder32] [--attention-workaround on|off]
+    ///           [--verbose] [--quit]
     ///
     /// `--stage vae`: the tile preparation (PyTorch's bicubic on the dumped crop), the encoder's
     /// mean on the dumped tile pixels (relative L2 < 5e-3) and the decoder on the dumped x0
     /// (> 40 dB).
+    ///
+    /// `--stage dit`: the RoPE table, the baked conditioning, then the DiT on the dumped latents:
+    /// the patch embedding and every dumped block's stream (block 0's insides too) under 5e-3, x0
+    /// under 1e-2, no inf or NaN. `--attention-workaround off` keeps MFA's Neural Accelerator path
+    /// (`ReCaVSRConfig.withAttentionWorkaround`, on by default). On an M5 Max (2026-12-01) that path
+    /// gave no zeros or NaN here, but about 3× the error (worst block 6.4e-3, v 9.3e-3, x0 2.5e-3
+    /// against 3.0e-3, 3.2e-3 and 7.2e-4 with the workaround), past the 5e-3 per-block bound.
     ///
     /// Never touches the models folder.
     static func kandinskyImageCheck() {
@@ -59,7 +67,7 @@
             : precision.contains("encoder32") ? true : KandinskyImageSRVAE.defaultEncoderInFloat32,
           decoderInFloat32: precision.contains("decoder16") ? false
             : precision.contains("decoder32") ? true : KandinskyImageSRVAE.defaultDecoderInFloat32,
-          verbose: args.contains("--verbose"), log: log)
+          attentionWorkaround: value("--attention-workaround") != "off", verbose: args.contains("--verbose"), log: log)
         DispatchQueue.global(qos: .userInitiated).async {
           do {
             try check.run()
@@ -139,6 +147,8 @@
     var cases: [String]?
     var encoderInFloat32: Bool
     var decoderInFloat32: Bool
+    /// MFA attention's Neural Accelerator path off (`ReCaVSRConfig.withAttentionWorkaround`).
+    var attentionWorkaround: Bool
     var verbose: Bool
     var log: @Sendable (String) -> Void
 
@@ -169,8 +179,8 @@
     static func threshold(_ name: String) -> Float {
       switch name {
       case "x0": 1e-2
-      // Reported, not judged: the decoded tile's PSNR is.
-      case "decoded_raw": 1
+      // Reported, not judged: x0 (from v) and the decoded tile's PSNR are.
+      case "decoded_raw", "v": 1
       default: 5e-3
       }
     }
@@ -292,6 +302,20 @@
           for name in names {
             try checkVAE(case: name, vae: vae, graph: graph, results: results)
           }
+        case "dit":
+          try ReCaVSRConfig.withAttentionWorkaround(attentionWorkaround) {
+            let loadStarted = Date()
+            let transformer = try KandinskyImageSRTransformer(
+              graph: graph, source: ReCaVSRCheckpoint(files.transformer, label: "Kandinsky ImageSR"), inspect: true)
+            log(
+              String(
+                format: "DiT loaded in %.1fs, memory %.1f GB, attention workaround %@", Date().timeIntervalSince(loadStarted),
+                Double(Automation.footprint().now) / 1e9, attentionWorkaround ? "on" : "off"))
+            try checkRoPE(graph: graph, results: results)
+            for name in names {
+              try checkDiT(case: name, transformer: transformer, graph: graph, results: results)
+            }
+          }
         default:
           log("FAIL unknown --stage \(stage)")
           results.failed = true
@@ -355,6 +379,66 @@
           String(
             format: "%@ encode %.2fs, decode %.2fs", label, encoded.timeIntervalSince(started),
             Date().timeIntervalSince(encoded)))
+        graph.garbageCollect()
+      }
+    }
+    /// The RoPE table against the harness's (`common.safetensors`, `[4096, 64]` cos and sin).
+    func checkRoPE(graph _: DynamicGraph, results: Results) throws {
+      let dump = try ReCaVSRCheckpoint(directory.appending(path: "common.safetensors"), label: "reference")
+      let grid = KandinskyImageSRConfig.latentSize / KandinskyImageSRConfig.patch
+      let table = Self.floats(
+        KandinskyDiT.ropeTable(
+          axes: KandinskyImageSRConfig.ropeAxes, positions: (0..<(grid * grid)).map { (0, $0 / grid, $0 % grid) },
+          base: Float(KandinskyImageSRConfig.ropeBase)))
+      let cosines = stride(from: 0, to: table.count, by: 2).map { table[$0] }
+      let sines = stride(from: 1, to: table.count, by: 2).map { table[$0] }
+      for (name, ours) in [("rope_cos", cosines), ("rope_sin", sines)] {
+        let c = Self.compare(ours, Self.floats(try dump.tensor(name)))
+        let bad = !(c.maxAbs <= 1e-5)
+        if bad { results.failed = true }
+        log(String(format: "%@ %@ max abs %.3g (needs <= 1e-5)", bad ? "BAD" : "ok ", name, c.maxAbs))
+      }
+    }
+
+    /// The DiT on case `name`'s dumped latents: the conditioning, the patch embedding, every
+    /// dumped block (block 0's insides on the first tile), v and x0 = lq − t·v.
+    func checkDiT(
+      case name: String, transformer: KandinskyImageSRTransformer, graph: DynamicGraph, results: Results
+    ) throws {
+      let manifest = try manifest(name)
+      guard let index = KandinskyImageSRConfig.timestepIndex(manifest.timestep), index == manifest.timestep_index else {
+        log("FAIL \(name): timestep \(manifest.timestep) isn't baked row \(manifest.timestep_index)")
+        results.failed = true
+        return
+      }
+      let condDump = try ReCaVSRCheckpoint(directory.appending(path: "\(name)/math/cond.safetensors"), label: "reference")
+      let (cond, head) = transformer.conditioning(index)
+      let headValues = Self.floats(head.rawValue.toCPU())
+      let D = KandinskyImageSRConfig.hidden
+      record("cond", label: name, ours: Self.floats(cond.rawValue.toCPU()), theirs: Self.floats(try condDump.tensor("cond")), into: results)
+      record("head_shift", label: name, ours: Array(headValues[0..<D]), theirs: Self.floats(try condDump.tensor("head_shift")), into: results)
+      record("head_scale", label: name, ours: Array(headValues[D...]), theirs: Self.floats(try condDump.tensor("head_scale")), into: results)
+      for tile in manifest.tiles {
+        let label = "\(name).t\(tile.tile)"
+        let dump = try ReCaVSRCheckpoint(
+          directory.appending(path: "\(name)/math/tile_\(tile.tile).safetensors"), label: "reference")
+        let lq = Self.channelsLast(try dump.tensor("lq"), graph: graph)
+        let started = Date()
+        var nonFinite = false
+        let v = try transformer.velocity(lq, timestepIndex: index) { tap, tensor in
+          guard dump.contains(tap), let theirs = try? dump.tensor(tap) else { return }
+          let ours = Self.floats(tensor.rawValue.toCPU())
+          if ours.contains(where: { !$0.isFinite }) { nonFinite = true }
+          record(tap, label: label, ours: ours, theirs: Self.floats(theirs), into: results)
+        }
+        let x0 = lq - Float(manifest.timestep) * v
+        record("v", label: label, ours: Self.channelsFirst(v), theirs: Self.floats(try dump.tensor("v")), into: results)
+        record("x0", label: label, ours: Self.channelsFirst(x0), theirs: Self.floats(try dump.tensor("x0")), into: results)
+        if nonFinite {
+          results.failed = true
+          log("BAD \(label): a block's stream has inf or NaN")
+        }
+        log(String(format: "%@ DiT %.2fs (with taps)", label, Date().timeIntervalSince(started)))
         graph.garbageCollect()
       }
     }

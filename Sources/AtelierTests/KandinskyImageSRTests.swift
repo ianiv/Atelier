@@ -69,6 +69,32 @@ struct KandinskyImageSRTests {
     #expect(KandinskyImageSRConfig.rmsNormEpsilon == 1.1920929e-7)
   }
 
+  /// RoPE against the harness's table (dumps/common.safetensors, `Kandinsky5RoPE3D` on the
+  /// 64 × 64 grid): token 327 is row 5, column 7; pairs 0–15 are time, 16–39 rows, 40–63 columns,
+  /// each axis's frequencies over its own half-width.
+  @Test func ropeTable() {
+    let table = KandinskyDiT.ropeTable(axes: [32, 48, 48], positions: [(0, 5, 7), (0, 63, 63)])
+    #expect(Array(table.shape) == [1, 2, 1, 128])
+    let fixtures: [(token: Int, pair: Int, cos: Float, sin: Float)] = [
+      (0, 0, 1, 0), (0, 15, 1, 0),
+      (0, 16, 0.28366219997406006, -0.9589243531227112), (0, 17, -0.965127170085907, -0.2617815136909485),
+      (0, 39, 0.9999997019767761, 0.0007338995346799493), (0, 40, 0.7539022564888, 0.6569865942001343),
+      (0, 41, 0.056625109165906906, -0.9983955025672913), (0, 63, 0.999999463558197, 0.001027459162287414),
+      (1, 16, 0.985896646976471, 0.1673557013273239), (1, 17, 0.48808765411376953, -0.8727946281433105),
+      (1, 39, 0.999957263469696, 0.009247003123164177), (1, 63, 0.999957263469696, 0.009247003123164177),
+    ]
+    for fixture in fixtures {
+      let cos = table[0, fixture.token, 0, fixture.pair * 2]
+      let sin = table[0, fixture.token, 0, fixture.pair * 2 + 1]
+      #expect(abs(cos - fixture.cos) < 1e-5 && abs(sin - fixture.sin) < 1e-5, "token \(fixture.token) pair \(fixture.pair)")
+    }
+    // `scale_factor` divides the angles (VSR halves rows and columns).
+    let halved = KandinskyDiT.ropeTable(axes: [32, 48, 48], positions: [(0, 10, 14)], scale: [1, 2, 2])
+    for pair in 16..<64 {
+      #expect(abs(halved[0, 0, 0, pair * 2] - table[0, 0, 0, pair * 2]) < 1e-5)
+    }
+  }
+
   // MARK: - Tiling
 
   @Test func sourceTileAndStride() {
