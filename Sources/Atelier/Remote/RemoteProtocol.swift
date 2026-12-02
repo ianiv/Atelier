@@ -64,6 +64,8 @@ nonisolated struct RemoteUpscalers: Codable, Hashable, Sendable {
   var superResolution = false
   /// The ReCaVSR weights it has. Optional: older servers don't send it.
   var recaVSR: [ReCaVSRFiles.Weights]?
+  /// The Kandinsky VSR weights it has. Optional: older servers don't send it.
+  var kandinskyVSR: [UpscaleWeights]?
 }
 
 nonisolated struct RemoteLoRAInfo: Codable, Hashable, Sendable {

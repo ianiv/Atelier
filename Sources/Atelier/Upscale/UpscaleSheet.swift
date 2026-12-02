@@ -1,14 +1,16 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Upscale… on a clip in History: pick FlashVSR+ (Quality), ReCaVSR or Apple Super Resolution
-/// (Fast) and a scale, then queue it. The result is a new clip after the source.
+/// Upscale… on a clip in History: pick FlashVSR+ (Quality), ReCaVSR, Kandinsky VSR or Apple Super
+/// Resolution (Fast) and a scale, then queue it. The result is a new clip after the source.
 struct UpscaleSheet: View {
   @Environment(CreateModel.self) private var create
   @Environment(\.dismiss) private var dismiss
   var item: HistoryItem
   @AppStorage("upscaleMethod") private var method = ClipUpscale.Method.flashVSR
-  @AppStorage("upscaleScale") private var scale = 2
+  /// A factor: ×2.25 is Kandinsky VSR's. Saved by builds before it as a whole number, which reads
+  /// back the same.
+  @AppStorage("upscaleScale") private var scale = 2.0
   @AppStorage("upscaleFlashVSRVariant") private var variant = FlashVSRFiles.Variant.turbo
   @AppStorage("upscaleReCaVSRWeights") private var weights = ReCaVSRFiles.Weights.full
 
@@ -128,6 +130,7 @@ struct ImageUpscaleSheet: View {
     case .video(.flashVSR, _): "Restores detail with a video model. It uses a lot of memory at large sizes."
     case .video(.system, _): "Runs on the Neural Engine in seconds. macOS downloads its model the first time."
     case .video(.recaVSR, _): "ReCaVSR upscales videos, not images."
+    case .video(.kandinskyVSR, _): "Kandinsky VSR upscales videos; for images choose Kandinsky ImageSR."
     case .seedVR2: "Restores detail with a diffusion model in one step, and can invent texture."
     case .kandinsky:
       "Restores and invents detail in one diffusion step; 1× enhances without enlarging. On iPad, use 8-bit."
@@ -342,7 +345,8 @@ struct VideoExportSheet: View {
   @Environment(CreateModel.self) private var create
   /// "none" or a `ClipUpscale.Method`.
   @AppStorage("exportUpscale") private var upscaleChoice = "none"
-  @AppStorage("exportUpscaleScale") private var scale = 2
+  /// A factor, as the Upscale Video sheet's.
+  @AppStorage("exportUpscaleScale") private var scale = 2.0
   @AppStorage("upscaleFlashVSRVariant") private var variant = FlashVSRFiles.Variant.turbo
   @AppStorage("upscaleReCaVSRWeights") private var weights = ReCaVSRFiles.Weights.full
 
@@ -356,7 +360,11 @@ struct VideoExportSheet: View {
       width: width, height: height,
       method: Binding(get: { method }, set: { upscaleChoice = $0?.rawValue ?? "none" }),
       scale: $scale, variant: $variant, weights: $weights, offersNone: name == nil, server: create.runTargetUpscalers)
-    let upscale = method.map { TimelineUpscale(method: $0, scale: scale, variant: variant, weights: weights) }
+    let split = ClipUpscale.split(scale)
+    let upscale = method.map {
+      TimelineUpscale(
+        method: $0, scale: split.scale, variant: variant, weights: weights, fractionalScale: split.fractionalScale)
+    }
     let problem = controls.problem
     VStack(alignment: .leading, spacing: 12) {
       Text(name.map { "Upscale “\($0)”" } ?? "Export Video").font(.headline)
@@ -395,16 +403,17 @@ struct VideoExportSheet: View {
   }
 }
 
-/// Method, FlashVSR+ variant, ReCaVSR weights and scale for upscaling a `width`×`height` video,
-/// with the size it makes, a Download button for the chosen model when it isn't there yet,
-/// ReCaVSR's Make 8-bit Copy and Import 8-bit Copy…, and why it can't, if it can't. Every
-/// control stays; ones that don't apply are disabled.
+/// Method, FlashVSR+ variant, ReCaVSR's or Kandinsky VSR's weights and scale for upscaling a
+/// `width`×`height` video, with the size it makes, a Download button for the chosen model when it
+/// isn't there yet, Make 8-bit Copy (ReCaVSR's or Kandinsky VSR's) and ReCaVSR's Import 8-bit
+/// Copy…, and why it can't, if it can't. Every control stays; ones that don't apply are disabled.
 struct UpscaleControls: View {
   let width: Int
   let height: Int
   /// nil: not upscaling (only when `offersNone`).
   @Binding var method: ClipUpscale.Method?
-  @Binding var scale: Int
+  /// A factor: 2, 4, or Kandinsky VSR's 2.25.
+  @Binding var scale: Double
   @Binding var variant: FlashVSRFiles.Variant
   @Binding var weights: ReCaVSRFiles.Weights
   /// A None choice before Quality and Fast, for exporting as it is.
@@ -413,11 +422,13 @@ struct UpscaleControls: View {
   let server: (name: String, upscalers: RemoteUpscalers)?
   private var download = FlashVSRDownload.shared
   private var recaVSR = ReCaVSRDownload.shared
+  /// Kandinsky VSR's files as its downloader last looked, never the disk on a redraw.
+  private var kandinsky = KandinskyVSRDownload.shared
   /// The file picker for Import 8-bit Copy….
   @State private var choosingEightBit = false
 
   init(
-    width: Int, height: Int, method: Binding<ClipUpscale.Method?>, scale: Binding<Int>,
+    width: Int, height: Int, method: Binding<ClipUpscale.Method?>, scale: Binding<Double>,
     variant: Binding<FlashVSRFiles.Variant>, weights: Binding<ReCaVSRFiles.Weights>, offersNone: Bool = false,
     server: (name: String, upscalers: RemoteUpscalers)? = nil
   ) {
@@ -432,20 +443,33 @@ struct UpscaleControls: View {
   }
 
   /// The scales the chosen method can do at this size.
-  private var scales: [Int] {
+  private var scales: [Double] {
     // What Apple's model offers depends on the device and the size. A server's isn't asked; this
     // device's is the best guess, and a server that differs fails the job saying so.
     if server != nil, method == .system {
       let here = ClipUpscale.offeredScales(width: width, height: height, method: .system)
-      return here.isEmpty ? ClipUpscale.scales : here
+      return here.isEmpty ? ClipUpscale.scales.map(Double.init) : here
     }
     return method.map { ClipUpscale.offeredScales(width: width, height: height, method: $0) } ?? []
   }
+
+  /// The Scale picker's segments: the method's scales, and ×2.25 always, which only Kandinsky VSR
+  /// can choose.
+  static func segments(offered: [Double]) -> [Double] {
+    Array(Set((offered.isEmpty ? ClipUpscale.scales.map(Double.init) : offered) + [ClipUpscale.twoAndAQuarter])).sorted()
+  }
+
+  /// An iPad doesn't run ReCaVSR or Kandinsky VSR; it can send them to a paired Mac that has them.
+  private var recaVSROffered: Bool { ReCaVSRFiles.runsHere || !(server?.upscalers.recaVSR ?? []).isEmpty }
+  private var kandinskyOffered: Bool { KandinskyVSRFiles.runsHere || !(server?.upscalers.kandinskyVSR ?? []).isEmpty }
 
   /// Why it can't upscale with these choices; nil when it can (or isn't upscaling).
   var problem: String? {
     guard let method else { return nil }
     if let server {
+      if method != .kandinskyVSR, scale == ClipUpscale.twoAndAQuarter {
+        return "Only Kandinsky VSR scales by 2.25×; choose 2× or 4×."
+      }
       switch method {
       case .flashVSR:
         guard server.upscalers.flashVSR.contains(variant) else {
@@ -459,10 +483,40 @@ struct UpscaleControls: View {
           return "\(server.name) doesn't have ReCaVSR \(weights.title). Set it up there."
         }
         return scales.contains(scale) ? nil : "That's too large for ReCaVSR."
+      case .kandinskyVSR:
+        guard (server.upscalers.kandinskyVSR ?? []).contains(weights) else {
+          return "\(server.name) doesn't have Kandinsky VSR \(weights.title). Set it up there."
+        }
+        return scales.contains(scale) ? nil : "That's too large for Kandinsky VSR."
       }
     }
+    let kandinsky = kandinsky
     return ClipUpscale.problem(
-      width: width, height: height, scale: scale, method: method, variant: variant, weights: weights)
+      width: width, height: height, scale: scale, method: method, variant: variant, weights: weights,
+      kandinskyMissing: { kandinsky.missing[$0] })
+  }
+
+  /// The caption under the method picker.
+  static func caption(_ method: ClipUpscale.Method?) -> String {
+    switch method {
+    case .flashVSR: "FlashVSR+ restores detail as one stream, steady from frame to frame. It takes a few seconds a frame."
+    case .recaVSR:
+      "ReCaVSR restores detail with a large video model, reusing what it made for the frames before. About a second a frame at 1080p."
+    case .kandinskyVSR:
+      "Kandinsky 6.0 VSR restores detail tile by tile with a video diffusion model in two steps. Slow: several seconds a frame."
+    case .system: "Apple Super Resolution runs on the Neural Engine in seconds. macOS downloads its model the first time."
+    case nil: "At its own size."
+    }
+  }
+
+  /// What Make 8-bit Copy says for Kandinsky VSR: the copy's size, less what a stopped copy wrote.
+  static func kandinskyCopyTitle(_ kandinsky: KandinskyVSRDownload) -> String {
+    "Make 8-bit Copy (\(bytes(max(KandinskyVSRDownload.eightBitBytes - (kandinsky.partialCopy ?? 0), 0))))"
+  }
+
+  /// What Download says for Kandinsky VSR's `weights`: what it would fetch.
+  static func kandinskyDownloadTitle(_ weights: UpscaleWeights, _ kandinsky: KandinskyVSRDownload) -> String {
+    "Download Kandinsky VSR (\(bytes(kandinsky.remaining[weights] ?? 0)))"
   }
 
   var body: some View {
@@ -474,31 +528,30 @@ struct UpscaleControls: View {
     let missing = FlashVSRFiles.installed(variant) == nil
     let recaVSRDownloaded = !recaVSR.downloading && recaVSR.isDownloaded
     let hasEightBit = recaVSR.hasEightBitCopy
-    // An iPad doesn't run ReCaVSR; it can send it to a paired Mac that has it.
-    let recaVSROffered =
-      ReCaVSRFiles.runsHere ? true : !(server?.upscalers.recaVSR ?? []).isEmpty
+    let recaVSROffered = recaVSROffered
+    let kandinskyOffered = kandinskyOffered
+    let kandinskyHere = server == nil && KandinskyVSRFiles.runsHere
+    let unoffered = [recaVSROffered ? nil : "ReCaVSR", kandinskyOffered ? nil : "Kandinsky VSR"].compactMap(\.self)
+    let offered = scales
     Group {
       Picker(offersNone ? "Upscale" : "Method", selection: $method) {
         if offersNone { Text("None").tag(ClipUpscale.Method?.none) }
         Text("Quality").tag(ClipUpscale.Method?.some(.flashVSR))
         Text("ReCaVSR").tag(ClipUpscale.Method?.some(.recaVSR)).selectionDisabled(!recaVSROffered)
+        Text("Kandinsky").tag(ClipUpscale.Method?.some(.kandinskyVSR)).selectionDisabled(!kandinskyOffered)
         Text("Fast").tag(ClipUpscale.Method?.some(.system))
       }
       .pickerStyle(.segmented)
-      Text(
-        method == .flashVSR
-          ? "FlashVSR+ restores detail as one stream, steady from frame to frame. It takes a few seconds a frame."
-          : method == .recaVSR
-          ? "ReCaVSR restores detail with a large video model, reusing what it made for the frames before. About a second a frame at 1080p."
-          : method == .system
-          ? "Apple Super Resolution runs on the Neural Engine in seconds. macOS downloads its model the first time."
-          : "At its own size."
-      )
-      .font(.caption).foregroundStyle(.secondary)
-      .fixedSize(horizontal: false, vertical: true)
-      if !recaVSROffered {
-        Text("ReCaVSR runs on a paired Mac that has it: choose one in Run on.")
-          .font(.caption).foregroundStyle(.secondary)
+      Text(Self.caption(method))
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      if !unoffered.isEmpty {
+        Text(
+          unoffered.count == 1
+            ? "\(unoffered[0]) runs on a paired Mac that has it: choose one in Run on."
+            : "ReCaVSR and Kandinsky VSR run on a paired Mac that has them: choose one in Run on."
+        )
+        .font(.caption).foregroundStyle(.secondary)
       }
       Picker("Version", selection: $variant) {
         ForEach(FlashVSRFiles.Variant.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -510,8 +563,8 @@ struct UpscaleControls: View {
         ForEach(ReCaVSRFiles.Weights.allCases, id: \.self) { Text($0.title).tag($0) }
       }
       .pickerStyle(.segmented)
-      .disabled(method != .recaVSR || !recaVSROffered)
-      .help("8-bit uses about 3–4 GB less memory and looks nearly the same; it needs the 8-bit copy")
+      .disabled(!(method == .recaVSR && recaVSROffered || method == .kandinskyVSR && kandinskyOffered))
+      .help("8-bit uses less memory and looks nearly the same; it needs the 8-bit copy")
       HStack {
         if method == .recaVSR {
           if recaVSR.downloading {
@@ -521,6 +574,15 @@ struct UpscaleControls: View {
             Button("Download ReCaVSR (\(Self.bytes(ReCaVSRDownload.remainingBytes)))") { recaVSR.start() }
               .disabled(recaVSRDownloaded || recaVSR.importing != nil || server != nil || !ReCaVSRFiles.runsHere)
               .help("Downloads it into \(ReCaVSRFiles.folderName) in the models folder, from Hugging Face")
+          }
+        } else if method == .kandinskyVSR {
+          if kandinsky.downloading {
+            ProgressView(value: kandinsky.fraction) { Text("Downloading Kandinsky VSR…").font(.caption) }
+            Button("Cancel") { kandinsky.cancel() }
+          } else {
+            Button(Self.kandinskyDownloadTitle(weights, kandinsky)) { kandinsky.start(for: weights) }
+              .disabled((kandinsky.remaining[weights] ?? 0) == 0 || kandinsky.copying != nil || !kandinskyHere)
+              .help("Downloads it into \(KandinskyVSRFiles.folderName) in the models folder, from Hugging Face")
           }
         } else if let downloading, downloading == variant {
           ProgressView(value: download.fraction) {
@@ -538,21 +600,30 @@ struct UpscaleControls: View {
         }
       }
       HStack {
-        if let copying = recaVSR.copying {
+        if method == .kandinskyVSR, let copying = kandinsky.copying {
+          ProgressView(value: copying) { Text("Making Kandinsky VSR's 8-bit copy…").font(.caption) }
+          Button("Stop") { kandinsky.cancelEightBitCopy() }
+        } else if let copying = recaVSR.copying {
           ProgressView(value: copying) { Text("Making ReCaVSR's 8-bit copy…").font(.caption) }
           Button("Stop") { recaVSR.cancelEightBitCopy() }
         } else if let importing = recaVSR.importing {
           ProgressView(value: importing) { Text("Importing ReCaVSR's 8-bit copy…").font(.caption) }
           Button("Cancel") { recaVSR.cancelImport() }
         } else {
-          Button("Make 8-bit Copy (\(Self.bytes(ReCaVSRDownload.eightBitBytes)))") { recaVSR.makeEightBitCopy() }
-            .disabled(
-              method != .recaVSR || !recaVSRDownloaded || hasEightBit || server != nil || !ReCaVSRFiles.runsHere)
-            .help("Writes an 8-bit copy of ReCaVSR beside it in the models folder, for the 8-bit weights")
+          if method == .kandinskyVSR {
+            Button(Self.kandinskyCopyTitle(kandinsky)) { kandinsky.makeEightBitCopy() }
+              .disabled(!kandinsky.canMakeCopy || kandinsky.downloading || !kandinskyHere)
+              .help("Writes an 8-bit copy of Kandinsky VSR beside it in the models folder, for the 8-bit weights")
+          } else {
+            Button("Make 8-bit Copy (\(Self.bytes(ReCaVSRDownload.eightBitBytes)))") { recaVSR.makeEightBitCopy() }
+              .disabled(
+                method != .recaVSR || !recaVSRDownloaded || hasEightBit || server != nil || !ReCaVSRFiles.runsHere)
+              .help("Writes an 8-bit copy of ReCaVSR beside it in the models folder, for the 8-bit weights")
+          }
           Button("Import 8-bit Copy…") { choosingEightBit = true }
             .disabled(
               method != .recaVSR || hasEightBit || recaVSR.downloading || server != nil || !ReCaVSRFiles.runsHere)
-            .help("Copies an 8-bit copy you already have into the models folder, and downloads the two small files it needs if they're missing")
+            .help("Copies an 8-bit copy of ReCaVSR you already have into the models folder, and downloads the two small files it needs if they're missing")
             // Any file: a copy may have been renamed, and the import checks what it is.
             .fileImporter(isPresented: $choosingEightBit, allowedContentTypes: [.data]) { result in
               guard case .success(let url) = result else { return }
@@ -564,16 +635,21 @@ struct UpscaleControls: View {
       if let failure = recaVSR.failure, method == .recaVSR {
         Text(failure).font(.caption).foregroundStyle(.red)
       }
+      if let failure = kandinsky.failure, method == .kandinskyVSR {
+        Text(failure).font(.caption).foregroundStyle(.red)
+      }
       if let failure = download.failure {
         Text(failure).font(.caption).foregroundStyle(.red)
       }
       Picker("Scale", selection: $scale) {
-        ForEach(scales.isEmpty ? ClipUpscale.scales : scales, id: \.self) {
-          Text("\($0)×").tag($0)
+        ForEach(Self.segments(offered: offered), id: \.self) { factor in
+          Text(ClipUpscale.label(factor)).tag(factor)
+            // ×2.25 is Kandinsky VSR's alone.
+            .selectionDisabled(factor == ClipUpscale.twoAndAQuarter && !offered.contains(factor))
         }
       }
       .pickerStyle(.segmented)
-      .disabled(method == nil || scales.isEmpty)
+      .disabled(method == nil || offered.isEmpty)
       LabeledContent("Size", value: "\(width) × \(height) → \(size.width) × \(size.height)")
       if let problem {
         Text(problem).font(.caption).foregroundStyle(.secondary)
@@ -583,6 +659,7 @@ struct UpscaleControls: View {
     .onAppear {
       offerScale()
       recaVSR.refresh()
+      kandinsky.refresh()
     }
     .onChange(of: method) { offerScale() }
   }

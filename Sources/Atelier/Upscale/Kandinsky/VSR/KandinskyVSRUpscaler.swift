@@ -32,9 +32,13 @@ nonisolated struct KandinskyVSRUpscaler {
 
   enum Failure: LocalizedError {
     case nonFinite, badFrame, fullPrecisionTooLarge
+    /// Why a queued job can't run here after all (`ClipUpscale.problem`): its files went, or it
+    /// came from a device whose limits aren't this Mac's.
+    case cantRun(String)
 
     var errorDescription: String? {
       switch self {
+      case .cantRun(let message): message
       case .nonFinite: "Kandinsky VSR's network overflowed on this clip."
       case .badFrame: "Couldn't read a frame of the clip."
       case .fullPrecisionTooLarge:
@@ -624,15 +628,5 @@ nonisolated struct KandinskyVSRUpscaler {
       }
     }
     return out
-  }
-}
-
-extension KandinskyVSRUpscaler: StreamingVideoUpscaler {
-  func stream(
-    count: Int, frame: (Int) -> CGImage?, shouldContinue: () -> Bool, output: (Tensor<FloatType>) throws -> Void
-  ) throws {
-    try run(
-      count: count, frame: { frame($0).flatMap(FlashVSRImages.rgb) }, progress: { _, _, _ in }, shouldContinue: shouldContinue,
-      output: output)
   }
 }

@@ -14,19 +14,25 @@ nonisolated struct TimelineUpscale: Sendable, Hashable {
   var scale: Int
   /// FlashVSR+'s variant, for Quality.
   var variant: FlashVSRFiles.Variant
-  /// ReCaVSR's weights.
+  /// ReCaVSR's or Kandinsky VSR's weights.
   var weights: ReCaVSRFiles.Weights = .full
+  /// Kandinsky VSR's ×2.25, with `scale` 2 (as `ClipUpscale.fractionalScale`).
+  var fractionalScale: Double?
+
+  /// What it scales by: `fractionalScale`, else `scale`.
+  var factor: Double { fractionalScale ?? Double(scale) }
 
   /// The export's size for a `width`×`height` timeline.
   func outputSize(width: Int, height: Int) -> (width: Int, height: Int) {
-    ClipUpscale.outputSize(width: width, height: height, scale: scale, method: method)
+    ClipUpscale.outputSize(width: width, height: height, scale: factor, method: method)
   }
 
   /// A rough time for `frames` frames of `width`×`height`, in seconds, from an M5 Max: FlashVSR+
   /// Turbo grows faster than the size (1.7 s a frame at 1664×1024, 4.2 s at 1920×1152, after
   /// half a minute loading; Base about twice that), Apple Super Resolution with encoding about
   /// 0.04 s a megapixel, ReCaVSR about 0.65 s a frame per megapixel (0.6 s at 1280×720, 1.3 s at
-  /// 1920×1080, either weights) after about 15 s loading and its slower first block.
+  /// 1920×1080, either weights) after about 15 s loading and its slower first block, Kandinsky
+  /// VSR as `KandinskyVSRUpscaler.estimatedSeconds` measures it.
   func estimatedSeconds(frames: Int, width: Int, height: Int) -> Double {
     let size = outputSize(width: width, height: height)
     let megapixels = Double(size.width * size.height) / 1_000_000
@@ -35,31 +41,59 @@ nonisolated struct TimelineUpscale: Sendable, Hashable {
       return Double(frames) * 0.5 * pow(megapixels, 2.6) * (variant == .turbo ? 1 : 2) + 30
     case .system: return Double(frames) * (0.02 + megapixels * 0.04)
     case .recaVSR: return Double(frames) * 0.65 * megapixels + 15
+    case .kandinskyVSR:
+      guard let scale = ClipUpscale.kandinskyScale(factor) else { return 0 }
+      return KandinskyVSRUpscaler.estimatedSeconds(width: width, height: height, scale: scale, frames: frames)
     }
   }
 }
 
 /// An upscaler that restores a clip as one stream, frames read in order and handed out as they're
-/// restored: FlashVSR+ and ReCaVSR, for upscaled exports.
+/// restored: FlashVSR+, ReCaVSR and Kandinsky VSR, for upscaled exports. `progress` gets the
+/// fraction done from those that say (`reportsProgress`); for the others the frames written say.
 nonisolated protocol StreamingVideoUpscaler {
+  var reportsProgress: Bool { get }
   func stream(
-    count: Int, frame: (Int) -> CGImage?, shouldContinue: () -> Bool, output: (Tensor<FloatType>) throws -> Void
+    count: Int, frame: (Int) -> CGImage?, shouldContinue: () -> Bool, progress: (Double) -> Void,
+    output: (Tensor<FloatType>) throws -> Void
   ) throws
 }
 
 extension FlashVSRUpscaler: StreamingVideoUpscaler {
+  var reportsProgress: Bool { false }
+
   func stream(
-    count: Int, frame: (Int) -> CGImage?, shouldContinue: () -> Bool, output: (Tensor<FloatType>) throws -> Void
+    count: Int, frame: (Int) -> CGImage?, shouldContinue: () -> Bool, progress _: (Double) -> Void,
+    output: (Tensor<FloatType>) throws -> Void
   ) throws {
     try run(count: count, frame: frame, progress: { _, _, _ in }, shouldContinue: shouldContinue, output: output)
   }
 }
 
 extension ReCaVSRUpscaler: StreamingVideoUpscaler {
+  var reportsProgress: Bool { false }
+
   func stream(
-    count: Int, frame: (Int) -> CGImage?, shouldContinue: () -> Bool, output: (Tensor<FloatType>) throws -> Void
+    count: Int, frame: (Int) -> CGImage?, shouldContinue: () -> Bool, progress _: (Double) -> Void,
+    output: (Tensor<FloatType>) throws -> Void
   ) throws {
     try run(count: count, frame: frame, progress: { _, _, _ in }, shouldContinue: shouldContinue, output: output)
+  }
+}
+
+/// Kandinsky VSR hands out a window's frames only once all its passes are done, so the frames
+/// written would sit still for minutes: it says how far it is in its own work units.
+extension KandinskyVSRUpscaler: StreamingVideoUpscaler {
+  var reportsProgress: Bool { true }
+
+  func stream(
+    count: Int, frame: (Int) -> CGImage?, shouldContinue: () -> Bool, progress: (Double) -> Void,
+    output: (Tensor<FloatType>) throws -> Void
+  ) throws {
+    try run(
+      count: count, frame: { frame($0).flatMap(FlashVSRImages.rgb) },
+      progress: { _, done, total in progress(Double(done) / Double(max(total, 1))) },
+      shouldContinue: shouldContinue, output: output)
   }
 }
 
@@ -167,11 +201,12 @@ nonisolated extension TimelineComposition {
     }
   }
 
-  /// A streaming upscaler (FlashVSR+ or ReCaVSR), the whole timeline as one stream, each restored
-  /// frame written as it's decoded. Runs on the engine's queue.
+  /// A streaming upscaler (FlashVSR+, ReCaVSR or Kandinsky VSR), the whole timeline as one stream,
+  /// each restored frame written as it's decoded, with the fraction done. Runs on the engine's
+  /// queue.
   func writeStreamed(
     to url: URL, codec: VideoCodec, upscale: TimelineUpscale, shouldContinue: @escaping () -> Bool,
-    written: (Int) -> Void
+    progress: (Double) -> Void
   ) throws {
     let size = upscale.outputSize(width: width, height: height)
     let upscaler: any StreamingVideoUpscaler
@@ -182,6 +217,16 @@ nonisolated extension TimelineComposition {
     case .recaVSR:
       let files = try ReCaVSRFiles.forJob(upscale.weights)
       upscaler = ReCaVSRUpscaler(files: files, width: size.width, height: size.height)
+    case .kandinskyVSR:
+      guard let scale = ClipUpscale.kandinskyScale(upscale.factor) else { throw ClipVideoError.cantWrite }
+      if let problem = ClipUpscale.problem(
+        width: width, height: height, scale: upscale.factor, method: .kandinskyVSR, weights: upscale.weights)
+      {
+        throw KandinskyVSRUpscaler.Failure.cantRun(problem)
+      }
+      // An export has no seed of its own: the same export makes the same frames.
+      upscaler = KandinskyVSRUpscaler(
+        files: try KandinskyVSRFiles.forJob(upscale.weights), width: width, height: height, scale: scale, seed: 0)
     case .system:
       preconditionFailure("Apple Super Resolution isn't a streaming upscaler")
     }
@@ -197,15 +242,19 @@ nonisolated extension TimelineComposition {
       return last?.image
     }
     var count = 0
+    let total = Double(max(frameCount, 1))
     do {
-      try upscaler.stream(count: frameCount, frame: frame, shouldContinue: shouldContinue) { tensor in
+      try upscaler.stream(
+        count: frameCount, frame: frame, shouldContinue: shouldContinue,
+        progress: { if upscaler.reportsProgress { progress($0) } }
+      ) { tensor in
         let buffer = try writer.makeBuffer()
         buffer.withUnsafeBuffer { Self.fill($0, with: tensor) }
         let ready = CVReadOnlyPixelBuffer(buffer)
         let time = Self.frameTime(count, framesPerSecond)
         try Self.waitFor { try await writer.append(ready, at: time) }
         count += 1
-        written(count)
+        if !upscaler.reportsProgress { progress(Double(count) / total) }
       }
       try reader.finish()
       try Self.waitFor { try await writer.finish() }

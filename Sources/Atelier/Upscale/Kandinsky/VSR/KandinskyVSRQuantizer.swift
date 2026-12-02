@@ -89,6 +89,9 @@ nonisolated enum KandinskyVSRQuantizer {
     Tensor<Int32>([Int32(sourceBytes >> 31), Int32(sourceBytes & 0x7fff_ffff), format], .CPU, .C(3))
   }
 
+  /// The copy's size, as written from the pinned revision (for the button).
+  static let expectedBytes: Int64 = 9_871_462_400
+
   /// How the DiT's block matrices are stored: 8-bit SH.
   static let eightBitCodec: DynamicGraph.Store.Codec = [.i8x(.hadamard256), .ezm7]
 

@@ -552,3 +552,82 @@ extension KandinskyVSRTests {
     }
   }
 }
+
+// MARK: - Product wiring
+
+extension KandinskyVSRTests {
+  @Test func clipUpscaleSizes() {
+    typealias C = ClipUpscale
+    #expect(C.outputSize(width: 768, height: 512, scale: 2, method: .kandinskyVSR) == (1536, 1024))
+    #expect(C.outputSize(width: 320, height: 240, scale: 4, method: .kandinskyVSR) == (1280, 960))
+    // ×2.25 rounds each side to 16 after 1.125× (case H: 400×228 → 448×256 → 896×512).
+    #expect(C.outputSize(width: 400, height: 228, scale: 2.25, method: .kandinskyVSR) == (896, 512))
+    #expect(C.outputSize(width: 854, height: 480, scale: 2.25, method: .kandinskyVSR) == (1920, 1088))
+    // The whole scales keep their meaning for the others.
+    #expect(C.outputSize(width: 640, height: 360, scale: 2, method: .system) == (1280, 720))
+  }
+
+  @Test func twoAndAQuarterTravelsAsAFraction() throws {
+    #expect(ClipUpscale.split(2.25) == (2, 2.25))
+    #expect(ClipUpscale.split(4) == (4, nil))
+    #expect(ClipUpscale.label(2.25) == "2.25×")
+    #expect(ClipUpscale.label(2) == "2×")
+    #expect(ClipUpscale.kandinskyScale(2.25) == .twoAndAQuarter)
+    #expect(ClipUpscale.kandinskyScale(3) == nil)
+    let upscale = ClipUpscale(
+      method: .kandinskyVSR, scale: 2, sourceTensorId: 5, weights: .eightBit, fractionalScale: 2.25)
+    let decoded = try JSONDecoder().decode(ClipUpscale.self, from: JSONEncoder().encode(upscale))
+    #expect(decoded == upscale && decoded.factor == 2.25)
+    // A job saved by a build before it: a whole scale.
+    let old = try JSONDecoder().decode(
+      ClipUpscale.self, from: Data(#"{"method":"recaVSR","scale":4,"sourceTensorId":5}"#.utf8))
+    #expect(old.fractionalScale == nil && old.factor == 4)
+    // A server from before it sends no Kandinsky VSR.
+    let upscalers = try JSONDecoder().decode(
+      RemoteUpscalers.self, from: Data(#"{"flashVSR":["turbo"],"superResolution":true}"#.utf8))
+    #expect(upscalers.kandinskyVSR == nil)
+    // A scale saved as a whole number by an earlier build reads back as the same factor.
+    let defaults = try #require(UserDefaults(suiteName: "atelier-tests-\(UUID().uuidString)"))
+    defaults.set(4, forKey: "upscaleScale")
+    #expect(defaults.object(forKey: "upscaleScale") as? Double == 4)
+  }
+
+  @Test func clipUpscaleProblems() {
+    typealias C = ClipUpscale
+    // ×2.25 is Kandinsky VSR's alone.
+    #expect(C.problem(width: 640, height: 360, scale: 2.25, method: .flashVSR) == "Only Kandinsky VSR scales by 2.25×; choose 2× or 4×.")
+    // What its files still need comes first, as the downloader last saw it.
+    #expect(
+      C.problem(width: 768, height: 512, scale: 2, method: .kandinskyVSR, weights: .eightBit, kandinskyMissing: { _ in .missingEightBit })
+        == KandinskyVSRFiles.Failure.missingEightBit.localizedDescription)
+    #expect(C.problem(width: 768, height: 512, scale: 2, method: .kandinskyVSR, kandinskyMissing: { _ in nil }) == nil)
+    #expect(C.problem(width: 768, height: 512, scale: 3, method: .kandinskyVSR, kandinskyMissing: { _ in nil }) != nil)
+    // On an iPad it never runs here (the limit is the paired Mac's).
+    #expect(
+      C.problem(width: 768, height: 512, scale: 2, method: .kandinskyVSR, kandinskyMissing: { _ in .notOnThisDevice })
+        == KandinskyVSRFiles.Failure.notOnThisDevice.localizedDescription)
+    // This Mac's limit: a 4K output is past any Mac's budget at ×4; 768×512 ×2 fits a 24 GB one.
+    #expect(C.kandinskyVSRPixelLimit == KandinskyVSRUpscaler.outputPixelLimit())
+    let huge = C.problem(width: 1920, height: 1080, scale: 4, method: .kandinskyVSR, kandinskyMissing: { _ in nil })
+    #expect(huge?.contains("Kandinsky VSR makes videos up to about") == true)
+    #expect(!C.offeredScales(width: 1920, height: 1080, method: .kandinskyVSR).contains(4))
+    #expect(C.offeredScales(width: 320, height: 240, method: .kandinskyVSR) == [2, 2.25, 4])
+  }
+
+  @Test func scaleSegmentsAlwaysShowTwoAndAQuarter() {
+    #expect(UpscaleControls.segments(offered: [2, 4]) == [2, 2.25, 4])
+    #expect(UpscaleControls.segments(offered: [2]) == [2, 2.25])
+    #expect(UpscaleControls.segments(offered: []) == [2, 2.25, 4])
+    #expect(UpscaleControls.segments(offered: [2, 2.25, 4]) == [2, 2.25, 4])
+  }
+
+  @Test func exportEstimateIsTheUpscalers() {
+    let split = ClipUpscale.split(2.25)
+    let upscale = TimelineUpscale(
+      method: .kandinskyVSR, scale: split.scale, variant: .turbo, weights: .full, fractionalScale: split.fractionalScale)
+    #expect(upscale.outputSize(width: 400, height: 228) == (896, 512))
+    #expect(
+      upscale.estimatedSeconds(frames: 145, width: 400, height: 228)
+        == KandinskyVSRUpscaler.estimatedSeconds(width: 400, height: 228, scale: .twoAndAQuarter, frames: 145))
+  }
+}

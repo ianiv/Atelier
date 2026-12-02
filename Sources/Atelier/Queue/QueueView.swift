@@ -384,6 +384,7 @@ struct ExportQueueRow: View {
       switch upscale.method {
       case .flashVSR: "FlashVSR+ \(upscale.variant.title)"
       case .recaVSR: "ReCaVSR \(upscale.weights.title)"
+      case .kandinskyVSR: "Kandinsky VSR \(upscale.weights.title)"
       case .system: "Apple Super Resolution"
       }
     HStack(spacing: 10) {

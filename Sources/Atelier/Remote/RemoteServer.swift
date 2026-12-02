@@ -655,8 +655,9 @@ final class RemoteServer {
     let upscalers = RemoteUpscalers(
       flashVSR: FlashVSRFiles.Variant.allCases.filter { FlashVSRFiles.installed($0) != nil },
       superResolution: SystemSuperResolution.isSupported,
-      // An iPad doesn't run ReCaVSR, so it never offers it.
-      recaVSR: ReCaVSRFiles.runsHere ? ReCaVSRFiles.Weights.allCases.filter { ReCaVSRFiles.installed($0) != nil } : [])
+      // An iPad doesn't run ReCaVSR or Kandinsky VSR, so it never offers them.
+      recaVSR: ReCaVSRFiles.runsHere ? ReCaVSRFiles.Weights.allCases.filter { ReCaVSRFiles.installed($0) != nil } : [],
+      kandinskyVSR: UpscaleWeights.allCases.filter { KandinskyVSRFiles.installed($0) != nil })
     return .catalog(
       models: models, loras: loras, files: create?.modelFiles ?? [], upscalers: upscalers,
       features: RemoteProtocol.features)

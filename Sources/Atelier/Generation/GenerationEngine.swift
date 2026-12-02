@@ -608,7 +608,8 @@ actor GenerationEngine {
   }
 
   /// Upscales a clip's `frames` as `request.upscale` says, to `request.configuration`'s size
-  /// (FlashVSR+ or ReCaVSR, with the request's seed) or by its scale (Apple Super Resolution).
+  /// (FlashVSR+ or ReCaVSR, with the request's seed) or by its scale (Apple Super Resolution,
+  /// Kandinsky VSR, which seeds each window's tiles from the request's seed).
   func upscale(
     _ request: Request, frames: [CGImage],
     progress: @escaping @Sendable (Progress) -> Void
@@ -666,6 +667,32 @@ actor GenerationEngine {
         ) { tensors.append($0) }
         return Output(frames: tensors)
       }
+    case .kandinskyVSR:
+      // A queued job may come from a saved queue or another device: its files may have gone, and
+      // its size is checked against this Mac's memory.
+      if let problem = ClipUpscale.problem(
+        width: first.width, height: first.height, scale: upscale.factor, method: .kandinskyVSR,
+        weights: upscale.weights ?? .full)
+      {
+        throw KandinskyVSRUpscaler.Failure.cantRun(problem)
+      }
+      guard let scale = ClipUpscale.kandinskyScale(upscale.factor) else { throw ProjectError.badImage }
+      let upscaler = KandinskyVSRUpscaler(
+        files: try KandinskyVSRFiles.forJob(upscale.weights ?? .full), width: first.width, height: first.height,
+        scale: scale, seed: UInt64(request.seed))
+      return try await onEngineQueue { shouldContinue in
+        var tensors: [Tensor<FloatType>] = []
+        try upscaler.run(
+          count: frames.count, frame: { FlashVSRImages.rgb(frames[$0]) },
+          // Every unit of its work (each window's encode, each tile's DiT and decode), weighted by
+          // time, so the Queue's time left follows it.
+          progress: { phase, done, total in
+            progress(.state(phase == .loading ? .preparing : .generating(step: done, totalSteps: total)))
+          },
+          shouldContinue: shouldContinue
+        ) { tensors.append($0) }
+        return Output(frames: tensors)
+      }
     }
   }
 
@@ -682,11 +709,10 @@ actor GenerationEngine {
         try await composition.writeWithSystemSuperResolution(to: url, codec: codec, scale: upscale.scale) {
           progress(Double($0) / frames)
         }
-      case .flashVSR, .recaVSR:
+      case .flashVSR, .recaVSR, .kandinskyVSR:
         try await self.onEngineQueue { shouldContinue in
-          try composition.writeStreamed(to: url, codec: codec, upscale: upscale, shouldContinue: shouldContinue) {
-            progress(Double($0) / frames)
-          }
+          try composition.writeStreamed(
+            to: url, codec: codec, upscale: upscale, shouldContinue: shouldContinue, progress: progress)
         }
       }
     }

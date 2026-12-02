@@ -339,6 +339,52 @@
       }
     }
 
+    /// Up to `limit` frames of the video at `input` from frame `start`, shrunk (or stretched) to
+    /// `size` (`[width, height]`) when given, with the file's frame rate.
+    nonisolated static func readVideoFrames(_ input: String, start: Int, limit: Int, size: [Int]?) throws -> (
+      images: [CGImage], framesPerSecond: Double
+    ) {
+      let asset = AVURLAsset(url: URL(fileURLWithPath: input))
+      let reader = try AVAssetReader(asset: asset)
+      let semaphore = DispatchSemaphore(value: 0)
+      nonisolated(unsafe) var track: AVAssetTrack?
+      nonisolated(unsafe) var fps: Double = 24
+      Task {
+        track = try? await asset.loadTracks(withMediaType: .video).first
+        if let track, let rate = try? await track.load(.nominalFrameRate) { fps = Double(rate) }
+        semaphore.signal()
+      }
+      semaphore.wait()
+      guard let track else { throw ClipVideoError.noFrames }
+      let output = AVAssetReaderTrackOutput(
+        track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)])
+      reader.add(output)
+      reader.startReading()
+      var images: [CGImage] = []
+      var skipped = 0
+      while images.count < limit, let sample = output.copyNextSampleBuffer(), let buffer = sample.imageBuffer {
+        if skipped < start {
+          skipped += 1
+          continue
+        }
+        var image: CGImage?
+        VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image)
+        guard var image else { continue }
+        if let size, size.count == 2,
+          let context = CGContext(
+            data: nil, width: size[0], height: size[1], bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        {
+          context.interpolationQuality = .high
+          context.draw(image, in: CGRect(x: 0, y: 0, width: size[0], height: size[1]))
+          if let small = context.makeImage() { image = small }
+        }
+        images.append(image)
+      }
+      reader.cancelReading()
+      return (images, fps)
+    }
+
     /// `--input`: a real clip through `KandinskyVSRUpscaler`, timed, with the crossfades' seam check.
     nonisolated static func kandinskyVideoRun(
       files: KandinskyVSRFiles, input: String, frames limit: Int, start: Int, scale: KandinskyVSRSchedule.Scale,
@@ -349,44 +395,8 @@
       DispatchQueue.global(qos: .userInitiated).async {
         defer { if out == nil { finish() } }
         do {
-          let asset = AVURLAsset(url: URL(fileURLWithPath: input))
-          let reader = try AVAssetReader(asset: asset)
-          let semaphore = DispatchSemaphore(value: 0)
-          nonisolated(unsafe) var track: AVAssetTrack?
-          nonisolated(unsafe) var fps: Double = 24
-          Task {
-            track = try? await asset.loadTracks(withMediaType: .video).first
-            if let track, let rate = try? await track.load(.nominalFrameRate) { fps = Double(rate) }
-            semaphore.signal()
-          }
-          semaphore.wait()
-          guard let track else { throw ClipVideoError.noFrames }
-          let output = AVAssetReaderTrackOutput(
-            track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)])
-          reader.add(output)
-          reader.startReading()
-          var sources: [(pixels: [UInt8], width: Int, height: Int)] = []
-          var skipped = 0
-          while sources.count < limit, let sample = output.copyNextSampleBuffer(), let buffer = sample.imageBuffer {
-            if skipped < start {
-              skipped += 1
-              continue
-            }
-            var image: CGImage?
-            VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image)
-            guard var image else { continue }
-            if let sourceSize, sourceSize.count == 2,
-              let context = CGContext(
-                data: nil, width: sourceSize[0], height: sourceSize[1], bitsPerComponent: 8, bytesPerRow: 0,
-                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-            {
-              context.interpolationQuality = .high
-              context.draw(image, in: CGRect(x: 0, y: 0, width: sourceSize[0], height: sourceSize[1]))
-              if let small = context.makeImage() { image = small }
-            }
-            guard let rgb = FlashVSRImages.rgb(image) else { continue }
-            sources.append(rgb)
-          }
+          let (read, fps) = try readVideoFrames(input, start: start, limit: limit, size: sourceSize)
+          let sources = read.compactMap(FlashVSRImages.rgb)
           guard let first = sources.first else { throw ClipVideoError.noFrames }
           let size = KandinskyVSRUpscaler.outputSize(width: first.width, height: first.height, scale: scale)
           let windows = KandinskyVSRSchedule.windows(frames: sources.count)
