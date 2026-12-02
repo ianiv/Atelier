@@ -19,6 +19,14 @@ extension Automation {
   /// one `--kandinsky-image-check --make-8bit` wrote for 8-bit. It's only read, and the models
   /// folders are refused. A project named `kis-…` is a scratch one: it's deleted when the check
   /// ends.
+  ///
+  /// `--kandinsky-states DIR` (a temporary folder, emptied first) lays out Kandinsky ImageSR's
+  /// files in DIR in each state the Upscale Image sheet tells apart (sparse files of their exact
+  /// sizes, a stub 8-bit copy, a stopped copy's `.part`), and checks what the sheet then shows
+  /// for both weights: the picker's name and the main button's title, as the sheet computes them
+  /// from the downloader:
+  ///
+  ///   Atelier --upscale-check --kandinsky-states DIR [--quit]
   static func upscaleCheck(_ model: CreateModel) {
     let args = CommandLine.arguments
     func value(_ name: String) -> String? {
@@ -46,6 +54,13 @@ extension Automation {
           log("removed the scratch project \(name)")
         }
         finish()
+      }
+      // Needs no models or project: the files are laid out in the folder named.
+      if let folder = value("--kandinsky-states") {
+        requireScratch([folder], for: "--upscale-check --kandinsky-states")
+        let failed = kandinskySheetStates(in: URL(fileURLWithPath: folder, isDirectory: true), log: log)
+        log(failed ? "FAIL --upscale-check --kandinsky-states" : "PASS --upscale-check --kandinsky-states")
+        return finish()
       }
       while !model.history.isLoaded || model.models.isEmpty || model.isBusy {
         try? await Task.sleep(for: .milliseconds(100))
@@ -567,6 +582,86 @@ extension Automation {
         finish()
       }
     }
+  }
+
+  /// `--kandinsky-states`: each state of Kandinsky ImageSR's folder against what the Upscale Image
+  /// sheet should show. Returns whether anything was wrong.
+  @MainActor static func kandinskySheetStates(in root: URL, log: (String) -> Void) -> Bool {
+    typealias Files = KandinskyImageSRFiles
+    let manager = FileManager.default
+    func sparse(_ path: String, _ bytes: Int64) throws {
+      let url = root.appending(path: path)
+      try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      manager.createFile(atPath: url.path, contents: nil)
+      let handle = try FileHandle(forWritingTo: url)
+      try handle.truncate(atOffset: UInt64(bytes))
+      try handle.close()
+    }
+    func bytes(_ count: Int64) -> String { ByteCountFormatter.string(fromByteCount: count, countStyle: .file) }
+    let companions = Files.companions.map { ($0.path, $0.bytes) }
+    let companionBytes = Files.companionBytes
+    let published = Files.required.reduce(0) { $0 + $1.bytes }
+    let convRot = Files.convRotFile
+    let copy = KandinskyImageSRDownload.eightBitBytes
+    let part: Int64 = 1_000_000_000
+    let notDownloaded = " (not downloaded)", noCopy = " (no 8-bit copy)"
+    // Name, files, then the Full entry's suffix and title, the 8-bit entry's suffix and title.
+    let states: [(String, [(String, Int64)], String, String, String, String)] = [
+      ("nothing", [], notDownloaded, "Download \(bytes(published))", notDownloaded,
+       "Download \(bytes(companionBytes + convRot.bytes))"),
+      ("companions", companions, notDownloaded, "Download \(bytes(published - companionBytes))", notDownloaded,
+       "Download \(bytes(convRot.bytes))"),
+      ("ConvRot only", [(convRot.path, convRot.bytes)], notDownloaded, "Download \(bytes(published))", noCopy,
+       "Download \(bytes(companionBytes))"),
+      ("ConvRot and companions", companions + [(convRot.path, convRot.bytes)], notDownloaded,
+       "Download \(bytes(published - companionBytes))", noCopy, "Make 8-bit Copy (\(bytes(copy)))"),
+      ("a short ConvRot file and companions", companions + [(convRot.path, 10)], notDownloaded,
+       "Download \(bytes(published - companionBytes))", notDownloaded, "Download \(bytes(convRot.bytes))"),
+      ("the published files", Files.required.map { ($0.path, $0.bytes) }, "", "Upscale", noCopy,
+       "Make 8-bit Copy (\(bytes(copy)))"),
+      ("a stopped copy", companions + [(convRot.path, convRot.bytes), (Files.eightBitName + ".part", part)], notDownloaded,
+       "Download \(bytes(published - companionBytes))", noCopy, "Make 8-bit Copy (\(bytes(copy - part)))"),
+      ("the 8-bit copy only", [(Files.eightBitName, copy)], notDownloaded, "Download \(bytes(published))", "",
+       "Download \(bytes(companionBytes))"),
+      ("the 8-bit copy and companions", companions + [(Files.eightBitName, copy)], notDownloaded,
+       "Download \(bytes(published - companionBytes))", "", "Upscale"),
+    ]
+    let saved = Files.folderForChecks
+    defer {
+      Files.folderForChecks = saved
+      KandinskyImageSRDownload.shared.refresh()
+    }
+    Files.folderForChecks = root
+    let download = KandinskyImageSRDownload.shared
+    var failed = false
+    for (name, files, fullSuffix, fullTitle, eightSuffix, eightTitle) in states {
+      do {
+        try? manager.removeItem(at: root)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        for (path, size) in files { try sparse(path, size) }
+      } catch {
+        log("FAIL \(name): couldn't lay out the files: \(error.localizedDescription)")
+        failed = true
+        continue
+      }
+      download.refresh()
+      let shown = UpscaleWeights.allCases.map { weights in
+        (ImageUpscaleSheet.kandinskyLabel(weights, download),
+         ImageUpscaleSheet.kandinskyTitle(ImageUpscaleSheet.kandinskyAction(weights, download), download))
+      }
+      let expected = [
+        ("Kandinsky ImageSR 2.0" + fullSuffix, fullTitle), ("Kandinsky ImageSR 2.0 8-bit" + eightSuffix, eightTitle),
+      ]
+      for (ours, theirs) in zip(shown, expected) {
+        let ok = ours == theirs
+        if !ok { failed = true }
+        log(
+          "\(ok ? "PASS" : "FAIL") \(name): \"\(ours.0)\" -> \"\(ours.1)\""
+            + (ok ? "" : " (expected \"\(theirs.0)\" -> \"\(theirs.1)\")"))
+      }
+    }
+    try? manager.removeItem(at: root)
+    return failed
   }
 }
 

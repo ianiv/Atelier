@@ -56,6 +56,7 @@ https://huggingface.co/kopper/ReCaVSR, and can write an 8-bit copy of the transf
 Kandinsky ImageSR 2.0
 https://github.com/kandinskylab/kandinsky-image-sr
 https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0
+https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot
 Copyright (c) 2026 kandinskylab
 Copyright (c) 2026 gen-ai-team
 Licensed under the MIT License:
@@ -78,8 +79,9 @@ Licensed under the MIT License:
 The image upscaler behind Upscale Image ▸ Kandinsky ImageSR 2.0. Atelier's version
 (Sources/Atelier/Upscale/Kandinsky) is written in Swift on the Draw Things engine, following the
 reference inference code. Atelier doesn't ship the weights; it downloads them, or you place them,
-in a "Kandinsky-ImageSR-2.0" folder of your models folder, from the Hugging Face page above, and
-can write an 8-bit copy of the transformer beside them.
+in a "Kandinsky-ImageSR-2.0" folder of your models folder, from the Hugging Face pages above, and
+can write an 8-bit copy of the transformer beside them, from the published transformer or from the
+INT8 ConvRot release (same license), which it downloads only to make the copy and then deletes.
 
 -------------------------------------------------------------------------------
 FLUX.1 autoencoder

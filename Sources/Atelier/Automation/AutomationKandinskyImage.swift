@@ -16,6 +16,13 @@
     ///
     ///   Atelier --kandinsky-image-check [--download-companions [--into DIR]] [--quit]
     ///
+    /// `--download-8bit --into DIR` does what the Upscale Image sheet's 8-bit Download does, with
+    /// DIR (a temporary folder) as Kandinsky's folder: the companions and the 4.0 GB INT8 ConvRot
+    /// file, then the 8-bit copy made from it on its own, then the ConvRot file deleted, checking
+    /// each step (`--stop-after-bytes N` cancels the download partway instead):
+    ///
+    ///   Atelier --kandinsky-image-check --download-8bit --into DIR [--stop-after-bytes N] [--quit]
+    ///
     /// Compares the port with the reference harness's dumps (DUMPS: its `dumps` folder, with a
     /// `manifest.json` and a folder per case), stage by stage against the float32 `math` reference,
     /// printing max abs, relative L2 and cosine per tensor and PASS or FAIL against the thresholds.
@@ -153,6 +160,16 @@
           finish()
         }
         return
+      }
+      if args.contains("--download-8bit") {
+        guard let folder = value("--into") else {
+          log("FAIL --kandinsky-image-check --download-8bit: pass --into DIR (a temporary folder)")
+          return finish()
+        }
+        requireScratch([folder], for: "--kandinsky-image-check --download-8bit")
+        return downloadEightBit(
+          into: URL(fileURLWithPath: folder, isDirectory: true), stopAfterBytes: value("--stop-after-bytes").flatMap(Int64.init),
+          log: log, finish: finish)
       }
       let into: String
       if let folder = value("--into") {
@@ -379,6 +396,91 @@
         } catch {
           log("FAIL \(error.localizedDescription)")
         }
+      }
+    }
+
+    /// `--download-8bit`: what the Upscale Image sheet's 8-bit Download does, into `root` (a
+    /// temporary folder, standing in for the models folder's "Kandinsky-ImageSR-2.0"): the
+    /// companions and the ConvRot file, then the 8-bit copy, then the ConvRot file deleted. With
+    /// `--stop-after-bytes N`, cancels the download once N bytes of it are done instead, to check
+    /// that nothing is copied or deleted then (run again without it to finish).
+    private static func downloadEightBit(
+      into root: URL, stopAfterBytes: Int64?, log: @escaping @Sendable (String) -> Void,
+      finish: @escaping @Sendable () -> Void
+    ) {
+      Task { @MainActor in
+        var failed = false
+        @MainActor func check(_ ok: Bool, _ message: String) {
+          if !ok { failed = true }
+          log((ok ? "PASS " : "FAIL ") + message)
+        }
+        typealias Files = KandinskyImageSRFiles
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let saved = Files.folderForChecks
+        Files.folderForChecks = root
+        defer {
+          Files.folderForChecks = saved
+          KandinskyImageSRDownload.shared.refresh()
+        }
+        let download = KandinskyImageSRDownload.shared
+        download.refresh()
+        let action = ImageUpscaleSheet.kandinskyAction(.eightBit, download)
+        log(
+          "8-bit in \(root.path): \"\(ImageUpscaleSheet.kandinskyLabel(.eightBit, download))\" -> \"\(ImageUpscaleSheet.kandinskyTitle(action, download))\"")
+        let planned = Files.downloads(for: .eightBit, in: root)
+        log("Download fetches \(planned.map(\.path).joined(separator: ", "))")
+        let started = Date()
+        download.start(for: .eightBit)
+        var reported = -1
+        var stopped = false
+        while download.downloading {
+          let percent = Int(download.fraction * 100)
+          if percent / 10 > reported / 10 {
+            reported = percent
+            log("download \(percent)%")
+          }
+          if let stopAfterBytes, !stopped, Double(stopAfterBytes) <= download.fraction * Double(planned.reduce(0) { $0 + $1.bytes }) {
+            stopped = true
+            log("stopping the download")
+            download.cancel()
+          }
+          try? await Task.sleep(for: .milliseconds(200))
+        }
+        let downloaded = Date()
+        log(String(format: "download ended after %.0fs%@", downloaded.timeIntervalSince(started), download.failure.map { ": \($0)" } ?? ""))
+        if stopped {
+          check(download.copying == nil, "no copy was started after a cancelled download")
+          check(!Files.hasEightBitCopy(in: root), "no 8-bit copy")
+          log(failed ? "FAIL --kandinsky-image-check --download-8bit (stopped)" : "PASS --kandinsky-image-check --download-8bit (stopped)")
+          return finish()
+        }
+        check(download.failure == nil, "the download finished")
+        check(Files.companionsDownloaded(in: root), "the configs and VAE are there")
+        // The copy starts by itself.
+        check(download.copying != nil || Files.hasEightBitCopy(in: root), "the 8-bit copy started on its own")
+        reported = -1
+        while download.copying != nil {
+          let percent = Int((download.copying ?? 0) * 100)
+          if percent / 10 > reported / 10 {
+            reported = percent
+            log("copy \(percent)%")
+          }
+          try? await Task.sleep(for: .milliseconds(200))
+        }
+        log(String(format: "copy ended after %.0fs%@", Date().timeIntervalSince(downloaded), download.failure.map { ": \($0)" } ?? ""))
+        check(download.failure == nil, "the copy finished")
+        check(Files.hasEightBitCopy(in: root), "the 8-bit copy is there")
+        check(!FileManager.default.fileExists(atPath: root.appending(path: Files.convRotName).path), "the ConvRot file was deleted")
+        check(!FileManager.default.fileExists(atPath: root.appending(path: Files.eightBitName + ".part").path), "no .part left")
+        check(!Files.fullDownloaded(in: root), "the 7.9 GB transformer wasn't downloaded")
+        check(Files.missing(.eightBit, in: root) == nil, "8-bit counts as installed")
+        let bytes = ((try? FileManager.default.attributesOfItem(atPath: root.appending(path: Files.eightBitName).path)[.size] as? Int64) ?? nil) ?? 0
+        log("the copy is \(bytes) bytes")
+        download.refresh()
+        let after = ImageUpscaleSheet.kandinskyTitle(ImageUpscaleSheet.kandinskyAction(.eightBit, download), download)
+        check(after == "Upscale" && ImageUpscaleSheet.kandinskyLabel(.eightBit, download) == "Kandinsky ImageSR 2.0 8-bit", "the sheet now offers Upscale for 8-bit")
+        log(failed ? "FAIL --kandinsky-image-check --download-8bit" : "PASS --kandinsky-image-check --download-8bit")
+        finish()
       }
     }
 

@@ -135,16 +135,41 @@ struct ImageUpscaleSheet: View {
   }
 
   /// What the main button does for Kandinsky ImageSR when its files for `weights` aren't all here.
-  private enum KandinskyAction {
+  enum KandinskyAction: Equatable {
     case download(Int64), makeCopy
   }
 
   /// From what the downloader last looked at (`KandinskyImageSRDownload.refresh`), not the disk.
-  private func kandinskyAction(_ weights: UpscaleWeights) -> KandinskyAction? {
+  /// 8-bit makes its copy when the weights to make it from (the ConvRot file or the published
+  /// transformer) and the companions are here; otherwise Download fetches what's missing (the
+  /// ConvRot file rather than the transformer) and makes the copy after.
+  static func kandinskyAction(_ weights: UpscaleWeights, _ kandinsky: KandinskyImageSRDownload) -> KandinskyAction? {
     switch kandinsky.missing[weights] {
     case nil: return nil
-    case .missingEightBit where kandinsky.isDownloaded: return .makeCopy
+    case .missingEightBit where kandinsky.canMakeCopy: return .makeCopy
     default: return .download(kandinsky.remaining[weights] ?? 0)
+    }
+  }
+
+  /// The main button's title for Kandinsky ImageSR's `action`.
+  static func kandinskyTitle(_ action: KandinskyAction?, _ kandinsky: KandinskyImageSRDownload) -> String {
+    switch action {
+    case .download(let count): return "Download \(Self.bytes(count))"
+    case .makeCopy:
+      let left = KandinskyImageSRDownload.eightBitBytes - (kandinsky.partialCopy ?? 0)
+      return "Make 8-bit Copy (\(Self.bytes(max(left, 0))))"
+    case nil: return "Upscale"
+    }
+  }
+
+  /// The picker's name for `weights`, saying what isn't here: the 8-bit entry is "not downloaded"
+  /// until there's something to make its copy from.
+  static func kandinskyLabel(_ weights: UpscaleWeights, _ kandinsky: KandinskyImageSRDownload) -> String {
+    switch weights {
+    case .full: "Kandinsky ImageSR 2.0" + (kandinsky.isDownloaded ? "" : " (not downloaded)")
+    case .eightBit:
+      "Kandinsky ImageSR 2.0 8-bit"
+        + (kandinsky.hasEightBitCopy ? "" : kandinsky.hasCopySource ? " (no 8-bit copy)" : " (not downloaded)")
     }
   }
 
@@ -154,7 +179,7 @@ struct ImageUpscaleSheet: View {
     let offered = upscale.scales(width: width, height: height)
     let missing = variant.flatMap { FlashVSRFiles.installed($0) == nil ? $0 : nil }
     let downloading = download.variant
-    let kandinskyAction = kandinskyWeights.flatMap(kandinskyAction)
+    let kandinskyAction = kandinskyWeights.flatMap { Self.kandinskyAction($0, kandinsky) }
     let kandinskyBusy = kandinsky.downloading || kandinsky.copying != nil
     let problem = upscale.problem(width: width, height: height) { kandinsky.missing[$0] }
     let sizeText = "\(width) × \(height) → " + (problem != nil ? "—" : "\(size.width) × \(size.height)")
@@ -275,13 +300,7 @@ struct ImageUpscaleSheet: View {
 
   private func mainTitle(missing: FlashVSRFiles.Variant?, kandinsky action: KandinskyAction?) -> String {
     if let missing { return "Download \(Self.bytes(FlashVSRDownload.remainingBytes(missing)))" }
-    switch action {
-    case .download(let bytes): return "Download \(Self.bytes(bytes))"
-    case .makeCopy:
-      let left = KandinskyImageSRDownload.eightBitBytes - (kandinsky.partialCopy ?? 0)
-      return "Make 8-bit Copy (\(Self.bytes(max(left, 0))))"
-    case nil: return "Upscale"
-    }
+    return Self.kandinskyTitle(action, kandinsky)
   }
 
   private var picker: some View {
@@ -294,9 +313,8 @@ struct ImageUpscaleSheet: View {
         ).tag("flashVSR:\(variant.rawValue)")
       }
       Text("Apple Super Resolution").tag("system")
-      Text("Kandinsky ImageSR 2.0" + (kandinsky.isDownloaded ? "" : " (not downloaded)")).tag("kandinsky:full")
-      Text("Kandinsky ImageSR 2.0 8-bit" + (kandinsky.hasEightBitCopy ? "" : " (no 8-bit copy)"))
-        .tag("kandinsky:eightBit")
+      Text(Self.kandinskyLabel(.full, kandinsky)).tag("kandinsky:full")
+      Text(Self.kandinskyLabel(.eightBit, kandinsky)).tag("kandinsky:eightBit")
       if !seedVR2.isEmpty { Divider() }
       ForEach(seedVR2, id: \.file) { Text($0.name).tag("seedVR2:\($0.file)") }
     }
