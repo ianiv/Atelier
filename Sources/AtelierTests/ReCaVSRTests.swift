@@ -303,6 +303,26 @@ struct ReCaVSRTests {
     try ReCaVSREightBitFile.validate($0, hidden: smallHidden, wide: smallWide)
   }
 
+  @Test func quantizerVerifiesEveryTensorBeforeFinishing() throws {
+    let folder = try scratchFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let part = folder.appending(path: "copy.part")
+    let names = ["a.weight", "b.weight", "c.bias"]
+    DynamicGraph().openStore(part.path) { store in
+      for name in names.dropLast() { store.write(name, tensor: Tensor<Float>([1, 2], .CPU, .C(2))) }
+    }
+    do {
+      try ReCaVSRQuantizer.verify(part.path, contains: names)
+      Issue.record("verify accepted a store missing c.bias")
+    } catch let error as ReCaVSRQuantizer.Failure {
+      #expect(error.errorDescription?.contains("c.bias") == true)
+    }
+    DynamicGraph().openStore(part.path) { store in
+      store.write("c.bias", tensor: Tensor<Float>([1, 2], .CPU, .C(2)))
+    }
+    try ReCaVSRQuantizer.verify(part.path, contains: names)
+  }
+
   @Test func eightBitCopySizes() throws {
     let folder = try scratchFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
