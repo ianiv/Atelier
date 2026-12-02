@@ -107,6 +107,19 @@
         }
         let frames = value("--frames").flatMap(Int.init) ?? KandinskyVSRConfig.windowFrames
         let repeats = max(1, value("--repeats").flatMap(Int.init) ?? 3)
+        if value("--network") == "encoder" {
+          DispatchQueue.global(qos: .userInitiated).async {
+            do {
+              try KandinskyVSRReferenceCheck.benchEncoder(
+                files: KandinskyVSRFiles(root: root, weights: .full), height: latent[0] * 16, width: latent[1] * 16,
+                segment: value("--encoder-segment").flatMap(Int.init) ?? 4, repeats: repeats, log: log)
+            } catch {
+              log("FAIL \(error.localizedDescription)")
+            }
+            finish()
+          }
+          return
+        }
         if value("--network") == "decoder" {
           DispatchQueue.global(qos: .userInitiated).async {
             do {
@@ -259,6 +272,8 @@
           var timings: [String: Double] = [:]
           var images: [CGImage] = []
           var outputDiffs: [Double] = []
+          // Memory at rest after each window (`w<N> end`).
+          var rests: [Double] = []
           var previous: [Float]?
           let started = Date()
           var upscaleStarted = Date()
@@ -283,6 +298,7 @@
             }, shouldContinue: { true }, timing: { timings[$0, default: 0] += $1 },
             passFinished: { pass in
               let memory = footprint()
+              if pass.hasSuffix(" end") { rests.append(Double(memory.now) / 1e9) }
               log(String(format: "%@ pass done: memory %.1f GB, peak so far %.1f GB", pass, Double(memory.now) / 1e9, Double(memory.peak) / 1e9))
             }
           ) { tensor in
@@ -298,6 +314,17 @@
             if out != nil, let image = ImageTensor.cgImage(from: tensor) { images.append(image) }
           }
           let seconds = Date().timeIntervalSince(upscaleStarted)
+          // Nothing may pile up from window to window: at rest after every window but the last
+          // (which keeps no overlap), within 0.5 GB of after the first. Kept output frames (`--out`)
+          // would count, so this is judged only without it.
+          if rests.count >= 3 {
+            let growth = rests.dropLast().map { $0 - rests[0] }.max() ?? 0
+            log(
+              String(
+                format: "%@ memory at rest after windows %@ GB: grows %.2f GB (needs <= 0.5)%@",
+                out == nil ? (growth <= 0.5 ? "PASS" : "FAIL") : "(not judged with --out)",
+                rests.map { String(format: "%.2f", $0) }.joined(separator: ", "), growth, ""))
+          }
           log(
             String(
               format: "PASS %d frames in %.1fs after loading (%.2fs a frame; %@), peak memory %.1f GB", outputDiffs.count, seconds,
@@ -954,12 +981,15 @@
       var shapes: [String: [Int]] = [:]
 
       func add(_ name: String, _ tensor: DynamicGraph.Tensor<Float>, limit: Int = .max) {
-        let shape = Array(tensor.shape)
+        add(name, KandinskyVSRReferenceCheck.floats(tensor), shape: Array(tensor.shape), limit: limit)
+      }
+
+      func add(_ name: String, _ floats: [Float], shape: [Int], limit: Int = .max) {
         let have = shapes[name]?[0] ?? 0
         guard have < limit else { return }
         let take = min(shape[0], limit - have)
         let frame = shape[1] * shape[2] * shape[3]
-        values[name, default: []] += KandinskyVSRReferenceCheck.floats(tensor).prefix(take * frame)
+        values[name, default: []] += floats.prefix(take * frame)
         shapes[name] = [have + take, shape[1], shape[2], shape[3]]
       }
     }
@@ -1035,7 +1065,7 @@
     func checkDecoder(names: [String], results: Results) throws {
       let graph = DynamicGraph()
       try graph.withNoGrad {
-        var decoders: [[Int]: KandinskyVSRKVAE.Stream] = [:]
+        var decoders: [[Int]: KandinskyVSRKVAE.Decoder] = [:]
         for name in names {
           let m = try manifest(name)
           for tile in 0..<(m.tops.count * m.lefts.count) {
@@ -1074,8 +1104,8 @@
             let latentSize = h * w * C
             for t in 0..<T {
               let latent = x0[(t * latentSize)..<((t + 1) * latentSize)].map { $0 / KandinskyVSRConfig.vaeScale }
-              let (frames, taps) = decoder(graph.variable(KandinskyVSRTransformer.tensor(Array(latent), [1, h, w, C]).toGPU(0)))
-              gathered.add("decoded_raw", frames)
+              let (pixels, frames, taps) = decoder(graph.variable(KandinskyVSRTransformer.tensor(Array(latent), [1, h, w, C]).toGPU(0)))
+              gathered.add("decoded_raw", pixels, shape: [frames, 16 * h, 16 * w, 3])
               for (tap, tensor) in taps {
                 // All frames, or the first 5 where the harness kept only a crop.
                 let cropped = m.tensors.contains { $0.name == tap && $0.file.hasSuffix("tile_\(tile).safetensors") && $0.crop != nil }
@@ -1138,8 +1168,8 @@
           let started = Date()
           var finite = true
           for _ in 0..<latentFrames {
-            let (frames, _) = decoder(latent)
-            finite = finite && KandinskyImageSRUpscaler.isFinite(frames.rawValue.toCPU())
+            let (pixels, _, _) = decoder(latent)
+            finite = finite && pixels.allSatisfy(\.isFinite)
             // `--flush segment`: the graph's freed buffers back after every segment.
             if flush.contains("segment") { graph.garbageCollect() }
           }
@@ -1210,6 +1240,48 @@
           record(
             psnr: KandinskyImageSRReferenceCheck.psnr(ours.map(Float.init), theirs.map(Float.init), peak: 255),
             kind: "video vs \(reference)", label: name, minimum: 38, into: results)
+        }
+      }
+    }
+
+    /// `--bench --network encoder`: the encoder's later-segment model cut after each stage in turn,
+    /// timed on random frames, so each stage's time is the difference from the one before.
+    static func benchEncoder(
+      files: KandinskyVSRFiles, height: Int, width: Int, segment: Int, repeats: Int, log: @escaping @Sendable (String) -> Void
+    ) throws {
+      let stops = [
+        "enc_conv_in", "enc_level0_blocks", "enc_down0", "enc_level1_blocks", "enc_down1", "enc_level2_blocks", "enc_down2",
+        "enc_level3_blocks", "enc_down3", "enc_level4_blocks", "enc_mid", "full",
+      ]
+      var previous = 0.0
+      for stop in stops {
+        let graph = DynamicGraph()
+        try graph.withNoGrad {
+          let (segmentModel, slots) = KandinskyVSRKVAE.encoderSegment(
+            first: false, frames: segment, height: height, width: width, half: KandinskyVSRKVAE.encoderInHalfByDefault,
+            inspect: false, stop: stop == "full" ? nil : stop)
+          var generator = SystemRandomNumberGenerator()
+          let input = graph.variable(
+            KandinskyVSRTransformer.tensor(
+              (0..<(segment * height * width * 3)).map { _ in Float.random(in: -1...1, using: &generator) }, [segment, height, width, 3]
+            ).toGPU(0))
+          let caches: [DynamicGraph_Any] = segmentModel.cacheShapes.map { shape in
+            let t = graph.variable(.GPU(0), format: .NHWC, shape: shape, of: FloatType.self)
+            t.full(0)
+            return t
+          }
+          segmentModel.model.compile(inputs: [input] + caches)
+          try KandinskyVSRLayers.SlicedSource(ReCaVSRCheckpoint(files.vae, label: "Kandinsky VSR KVAE")).load(segmentModel.model, slots: slots.slots)
+          var times: [Double] = []
+          for _ in 0..<(repeats + 1) {
+            let started = Date()
+            let outputs = segmentModel.model(inputs: input, caches)
+            _ = outputs[0].as(of: Float.self).rawValue.toCPU()
+            times.append(Date().timeIntervalSince(started))
+          }
+          let warm = times.dropFirst().reduce(0, +) / Double(repeats)
+          log(String(format: "encoder to %@: %.3fs a %d-frame segment (stage %.3fs)", stop, warm, segment, warm - previous))
+          previous = warm
         }
       }
     }

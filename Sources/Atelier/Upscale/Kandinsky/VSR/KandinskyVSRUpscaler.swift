@@ -100,7 +100,7 @@ nonisolated struct KandinskyVSRUpscaler {
   }
 
   /// The decoder for this job's tiles.
-  func loadDecoder(graph: DynamicGraph) throws -> KandinskyVSRKVAE.Stream {
+  func loadDecoder(graph: DynamicGraph) throws -> KandinskyVSRKVAE.Decoder {
     let g = geometry
     return try KandinskyVSRKVAE.decoder(
       graph: graph, source: ReCaVSRCheckpoint(files.vae, label: "Kandinsky VSR KVAE"), height: g.latentBase.height,
@@ -212,7 +212,9 @@ nonisolated struct KandinskyVSRUpscaler {
         DynamicGraph.vacuum()
       }
       // Frames some window has finished but a later one still covers: the weighted sums so far.
-      var pending: [Int: [Float]] = [:]
+      // Kept as each window's bytes and weight, not a float sum: 4 times smaller (the overlap can be
+      // nearly a whole window), and summed in the same order when the frame is handed out.
+      var pending: [Int: [(weight: Float, bytes: [UInt8])]] = [:]
       var emitted = 0
       let lh = Hp / 16, lw = Wp / 16
       let th = g.latentTile.height, tw = g.latentTile.width
@@ -333,10 +335,10 @@ nonisolated struct KandinskyVSRUpscaler {
                     out.reserveCapacity(P * baseH * baseW * 3)
                     for t in 0..<latentFrames {
                       let z = x0s[tile][(t * latentSize)..<((t + 1) * latentSize)].map { $0 / KandinskyVSRConfig.vaeScale }
-                      let (decoded, _) = decoder(
+                      out += decoder(
                         graph.variable(
-                          KandinskyVSRTransformer.tensor(z, [1, g.latentBase.height, g.latentBase.width, C]).toGPU(0)))
-                      out += decoded.rawValue.toCPU().withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+                          KandinskyVSRTransformer.tensor(z, [1, g.latentBase.height, g.latentBase.width, C]).toGPU(0))
+                      ).pixels
                     }
                     return out
                   }
@@ -385,18 +387,18 @@ nonisolated struct KandinskyVSRUpscaler {
         for i in 0..<window.count {
           let f = window.start + i
           let weight = KandinskyVSRSchedule.blend(frame: f, windows: windows).first { $0.window == w }?.weight ?? 0
-          var sum = pending[f] ?? [Float](repeating: 0, count: crop)
+          var bytes = [UInt8](repeating: 0, count: crop)
           for y in 0..<cropH {
             for x in 0..<cropW {
               let norm = max(weights[y * outW + x], 1e-6)
               for c in 0..<3 {
                 let value = min(max(accumulator[((i * outH + y) * outW + x) * 3 + c] / norm, 0), 255).rounded(.towardZero)
-                sum[(y * cropW + x) * 3 + c] += weight * value
-                if inspect != nil { windowBytes[i * crop + (y * cropW + x) * 3 + c] = UInt8(value) }
+                bytes[(y * cropW + x) * 3 + c] = UInt8(value)
               }
             }
           }
-          pending[f] = sum
+          if inspect != nil { windowBytes.replaceSubrange((i * crop)..<((i + 1) * crop), with: bytes) }
+          pending[f, default: []].append((weight, bytes))
         }
         inspect?("window_\(w)", windowBytes, [window.count, cropH, cropW, 3])
         accumulator = []
@@ -404,17 +406,24 @@ nonisolated struct KandinskyVSRUpscaler {
         let emitStarted = Date()
         // Hand out every frame no later window covers.
         for f in KandinskyVSRSchedule.finished(after: w, windows: windows, frames: count) {
-          guard let sum = pending.removeValue(forKey: f) else { continue }
+          guard let parts = pending.removeValue(forKey: f) else { continue }
           var tensor = Tensor<FloatType>(.CPU, .NHWC(1, cropH, cropW, 3))
           tensor.withUnsafeMutableBytes { raw in
             let out = raw.bindMemory(to: FloatType.self)
-            for i in 0..<crop { out[i] = FloatType(sum[i] / 255 * 2 - 1) }
+            for i in 0..<crop {
+              var sum: Float = 0
+              for part in parts { sum += part.weight * Float(part.bytes[i]) }
+              out[i] = FloatType(sum / 255 * 2 - 1)
+            }
           }
           try output(tensor)
           emitted += 1
         }
         timing?("w\(w) emit (with the caller's output)", Date().timeIntervalSince(emitStarted))
-        graph.garbageCollect()
+        release()
+        // Memory at rest between windows: what this window still keeps (its overlap's bytes, the
+        // source frames the next window reads) and anything left behind.
+        passFinished?("w\(w) end")
       }
       precondition(emitted == count)
     }
