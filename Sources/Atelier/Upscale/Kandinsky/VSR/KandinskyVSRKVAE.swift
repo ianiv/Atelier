@@ -208,10 +208,11 @@ nonisolated enum KandinskyVSRKVAE {
   /// In half precision the activations stay half precision between layers (only the norms run in
   /// float32), which halves the working memory of the full-resolution levels.
   ///
-  /// `part` builds only the latent-resolution levels through level 1's blocks (`low`: to
-  /// `[T, 8h, 8w, 256]`), or only level 1's upsample, level 0 and the output (`high`: one frame of
-  /// those features, `[1, 8h, 8w, 256]`, after the latent, to its pixels), so the full-resolution
-  /// part can run a frame at a time (`Decoder`).
+  /// `part` builds only a stretch, so the high-resolution levels can run a frame at a time
+  /// (`Decoder`): `low`, the latent-resolution levels through level 2's upsample (to
+  /// `[T, 8h, 8w, 512]`); `middle`, level 1's blocks on one frame of those (`[1, 8h, 8w, 512]`
+  /// after the latent, to 256 channels); `high`, level 1's upsample, level 0 and the output on one
+  /// frame of level 1's features, to its pixels.
   static func decoderSegment(
     first: Bool, height h: Int, width w: Int, half: Bool, inspect: Bool, part: DecoderPart = .whole
   ) -> (Segment, KandinskyVSRLayers.Slots) {
@@ -277,41 +278,52 @@ nonisolated enum KandinskyVSRKVAE {
     var x: Model.IO
     var channels: Int
     var features: Input?
-    var levels: [Int]
-    if part == .high {
-      let input = Input()
-      features = input
-      x = input
-      channels = outs[1]
-      factor = 8
-      levels = [1, 0]
-    } else {
+    // Each level's blocks, then (above level 0) its upsample; a part runs a stretch of them.
+    var stages: [(level: Int, upsample: Bool)] = [4, 3, 2, 1, 0].flatMap { level in
+      level > 0 ? [(level, false), (level, true)] : [(level, false)]
+    }
+    switch part {
+    case .whole, .low:
       x = b.causal(z, frames: 1, height: h, width: w, in: 64, out: 2048, inputInHalf: false, name: "conv_in.conv")
       b.taps.append(("dec_conv_in", tap(x)))
       x = block(x, in: 2048, out: 2048, name: "mid.block_1")
       x = block(x, in: 2048, out: 2048, name: "mid.block_2")
       b.taps.append(("dec_mid", tap(x)))
       channels = 2048
-      levels = part == .low ? [4, 3, 2, 1] : [4, 3, 2, 1, 0]
+      // The low part ends after level 2's upsample.
+      if part == .low { stages = Array(stages.prefix { !($0.level == 1) }) }
+    case .middle:
+      // Level 1's blocks, on one frame of level 2's upsampled features.
+      let input = Input()
+      features = input
+      x = input
+      channels = outs[2]
+      factor = 8
+      stages = [(1, false)]
+    case .high:
+      // Level 1's upsample onwards, on one frame of level 1's features.
+      let input = Input()
+      features = input
+      x = input
+      channels = outs[1]
+      factor = 8
+      stages = [(1, true), (0, false)]
     }
-    for level in levels {
-      // The high part starts after level 1's blocks.
-      if !(part == .high && level == 1) {
+    for stage in stages {
+      let level = stage.level
+      if !stage.upsample {
         for i in 0..<3 {
           x = block(x, in: channels, out: outs[level], name: "up.\(level).block.\(i)")
           channels = outs[level]
         }
-      }
-      if part == .low, level == 1 { break }
-      if level > 0 {
+        if level == 0 { b.taps.append(("dec_level0", tap(x))) }
+      } else {
         x = upsample(x, channels: channels, temporal: level == 3 || level == 2, name: "up.\(level).upsample")
         b.taps.append(("dec_up\(level)", tap(x)))
-      } else {
-        b.taps.append(("dec_level0", tap(x)))
       }
     }
-    if part == .low {
-      let model = Model([z] + b.cacheInputs, [x] + b.cacheOutputs + (inspect ? b.taps.map(\.1) : []))
+    if part == .low || part == .middle {
+      let model = Model([z] + (features.map { [$0] } ?? []) + b.cacheInputs, [x] + b.cacheOutputs + (inspect ? b.taps.map(\.1) : []))
       return (Segment(model: model, cacheShapes: b.cacheShapes, tapNames: inspect ? b.taps.map(\.0) : []), slots)
     }
     x = norm(x, channels: 16, name: "norm_out").swish()
@@ -323,7 +335,7 @@ nonisolated enum KandinskyVSRKVAE {
   }
 
   /// Which part of the decoder a segment model holds (`decoderSegment`).
-  enum DecoderPart { case whole, low, high }
+  enum DecoderPart { case whole, low, middle, high }
 
   // MARK: - Streaming
 
@@ -431,12 +443,14 @@ nonisolated enum KandinskyVSRKVAE {
   final class Decoder {
     private let whole: Stream?
     private let low: Stream?
+    private let middle: Stream?
     private let high: Stream?
     private let half: Bool
 
-    init(whole: Stream?, low: Stream?, high: Stream?, half: Bool) {
+    init(whole: Stream?, low: Stream?, middle: Stream?, high: Stream?, half: Bool) {
       self.whole = whole
       self.low = low
+      self.middle = middle
       self.high = high
       self.half = half
     }
@@ -444,6 +458,7 @@ nonisolated enum KandinskyVSRKVAE {
     func reset() {
       whole?.reset()
       low?.reset()
+      middle?.reset()
       high?.reset()
     }
 
@@ -457,7 +472,7 @@ nonisolated enum KandinskyVSRKVAE {
         let (frames, taps) = whole(z)
         return (values(frames), frames.shape[0], taps)
       }
-      guard let low, let high else { return ([], 0, []) }
+      guard let low, let middle, let high else { return ([], 0, []) }
       let (features, lowTaps) = low.run(z)
       var taps = lowTaps
       var pixels: [Float] = []
@@ -473,7 +488,9 @@ nonisolated enum KandinskyVSRKVAE {
           let s = typed.shape
           frame = typed[i..<(i + 1), 0..<s[1], 0..<s[2], 0..<s[3]].copied()
         }
-        let (out, highTaps) = high.run(z, extra: [frame])
+        let (level1, middleTaps) = middle.run(z, extra: [frame])
+        taps += middleTaps
+        let (out, highTaps) = high.run(z, extra: [level1])
         pixels += values(out.as(of: Float.self))
         taps += highTaps
       }
@@ -481,7 +498,9 @@ nonisolated enum KandinskyVSRKVAE {
     }
 
     /// The scratch memory its later-segment models have allocated.
-    var memorySize: UInt64 { (whole?.memorySize ?? 0) + (low?.memorySize ?? 0) + (high?.memorySize ?? 0) }
+    var memorySize: UInt64 {
+      (whole?.memorySize ?? 0) + (low?.memorySize ?? 0) + (middle?.memorySize ?? 0) + (high?.memorySize ?? 0)
+    }
   }
 
   /// The streaming decoder for latents `height` × `width`: one latent per call (`Decoder`).
@@ -496,28 +515,32 @@ nonisolated enum KandinskyVSRKVAE {
         first: { decoderSegment(first: true, height: height, width: width, half: half, inspect: inspect) },
         later: decoderSegment(first: false, height: height, width: width, half: half, inspect: inspect),
         firstInput: input, laterInput: input, source: source)
-      return Decoder(whole: whole, low: nil, high: nil, half: half)
+      return Decoder(whole: whole, low: nil, middle: nil, high: nil, half: half)
     }
     let low = try Stream(
       first: { decoderSegment(first: true, height: height, width: width, half: half, inspect: inspect, part: .low) },
       later: decoderSegment(first: false, height: height, width: width, half: half, inspect: inspect, part: .low),
       firstInput: input, laterInput: input, source: source)
-    let shape: TensorShape = [1, 8 * height, 8 * width, 256]
-    let features: DynamicGraph_Any
-    if half {
-      let t = graph.variable(.GPU(0), format: .NHWC, shape: shape, of: FloatType.self)
-      t.full(0)
-      features = t
-    } else {
+    func zeros(_ channels: Int) -> DynamicGraph_Any {
+      let shape: TensorShape = [1, 8 * height, 8 * width, channels]
+      if half {
+        let t = graph.variable(.GPU(0), format: .NHWC, shape: shape, of: FloatType.self)
+        t.full(0)
+        return t
+      }
       let t = graph.variable(.GPU(0), format: .NHWC, shape: shape, of: Float.self)
       t.full(0)
-      features = t
+      return t
     }
+    let middle = try Stream(
+      first: { decoderSegment(first: true, height: height, width: width, half: half, inspect: inspect, part: .middle) },
+      later: decoderSegment(first: false, height: height, width: width, half: half, inspect: inspect, part: .middle),
+      firstInput: input, laterInput: input, extraInputs: [zeros(512)], source: source)
     let high = try Stream(
       first: { decoderSegment(first: true, height: height, width: width, half: half, inspect: inspect, part: .high) },
       later: decoderSegment(first: false, height: height, width: width, half: half, inspect: inspect, part: .high),
-      firstInput: input, laterInput: input, extraInputs: [features], source: source)
-    return Decoder(whole: nil, low: low, high: high, half: half)
+      firstInput: input, laterInput: input, extraInputs: [zeros(256)], source: source)
+    return Decoder(whole: nil, low: low, middle: middle, high: high, half: half)
   }
 
   /// The pixel frames each encoder call takes for a `1 + 4k`-frame clip: frame 0, then `segment`
