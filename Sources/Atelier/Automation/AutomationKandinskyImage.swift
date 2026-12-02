@@ -73,7 +73,7 @@
     /// DIR instead of WEIGHTS' transformer, and `--math NAME` compares against `<case>/NAME/`
     /// instead of `<case>/math/` (the harness's `math-convrot`: the float32 reference with the
     /// ConvRot file's matrices, what an 8-bit SH copy of it should match closely). Only x0 is
-    /// judged then (under 1e-2). On an M5 Max (2026-12-01) the ConvRot-derived 8-bit SH copy gave
+    /// judged then (under 1e-2, or 1.5e-2 on the app's default path). On an M5 Max (2026-12-01) the ConvRot-derived 8-bit SH copy gave
     /// x0 1.3e-3 against math-convrot with `--attention-workaround on` (the Neural Accelerators
     /// off, for the int8 matrix multiplies too) and 1.2e-2 on the app's default path; the plain
     /// 8-bit copies made before gave 2.7e-2 there.
@@ -576,6 +576,8 @@
     /// the Neural Accelerator path off, 1e-2 on it (the app's fast path; see `kandinskyImageCheck`).
     func threshold(_ name: String) -> Float {
       switch name {
+      // 8-bit SH on the default path: the NA int8 matmul adds the extra (1.3e-3 with NA off); user accepted 2026-12-01.
+      case "x0" where stage == "dit" && eightBit != nil && !attentionWorkaround: 1.5e-2
       case "x0": 1e-2
       // The DiT stage with an 8-bit copy: only x0 is judged (8-bit weights put every block's
       // stream further off than float32's tolerances); the rest is reported.
