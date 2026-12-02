@@ -60,7 +60,10 @@
     /// first and last frames:
     ///
     ///   Atelier --kandinsky-video-check --input FILE --weights WEIGHTS [--frames 145] [--start 0] [--scale 2|4|2.25]
-    ///           [--source-size WxH] [--encoder-segment 4…120] [--out DIR] [--quit]
+    ///           [--source-size WxH] [--encoder-segment 4…120] [--seed N] [--break-first-decode] [--out DIR] [--quit]
+    ///
+    /// `--break-first-decode` treats the first decoded tile as broken, so the decoder's float32
+    /// fallback runs (the run then continues in float32).
     ///
     /// Times the decoder alone on a tile of FRAMES frames (random latents):
     ///
@@ -167,7 +170,8 @@
           files: KandinskyVSRFiles(root: root, weights: .full), input: input, frames: value("--frames").flatMap(Int.init) ?? 145,
           start: value("--start").flatMap(Int.init) ?? 0, scale: scale,
           sourceSize: value("--source-size")?.split(separator: "x").compactMap { Int($0) },
-          encoderSegment: value("--encoder-segment").flatMap(Int.init), out: out, log: log, finish: finish)
+          encoderSegment: value("--encoder-segment").flatMap(Int.init), seed: value("--seed").flatMap(UInt64.init) ?? 0,
+          breaksFirstDecode: args.contains("--break-first-decode"), out: out, log: log, finish: finish)
       }
       if let reference = value("--reference") {
         guard let weights = value("--weights") else {
@@ -216,7 +220,8 @@
     /// `--input`: a real clip through `KandinskyVSRUpscaler`, timed, with the crossfades' seam check.
     nonisolated static func kandinskyVideoRun(
       files: KandinskyVSRFiles, input: String, frames limit: Int, start: Int, scale: KandinskyVSRSchedule.Scale,
-      sourceSize: [Int]?, encoderSegment: Int? = nil, out: String?, log: @escaping @Sendable (String) -> Void,
+      sourceSize: [Int]?, encoderSegment: Int? = nil, seed: UInt64 = 0, breaksFirstDecode: Bool = false, out: String?,
+      log: @escaping @Sendable (String) -> Void,
       finish: @escaping @Sendable () -> Void
     ) {
       DispatchQueue.global(qos: .userInitiated).async {
@@ -267,7 +272,8 @@
           log(
             "\(sources.count) frames from \(start) at \(first.width)x\(first.height) (\(String(format: "%.2f", fps)) fps) -> \(size.width)x\(size.height), "
               + "\(windows.count) windows (starts \(windows.map(\.start))), \(geometry.tileCount) tiles of \(geometry.tile.width)x\(geometry.tile.height)")
-          var upscaler = KandinskyVSRUpscaler(files: files, width: first.width, height: first.height, scale: scale)
+          var upscaler = KandinskyVSRUpscaler(files: files, width: first.width, height: first.height, scale: scale, seed: seed)
+          upscaler.breaksFirstDecode = breaksFirstDecode
           if let limit = encoderSegment { upscaler.encoderSegmentLimit = limit }
           var timings: [String: Double] = [:]
           var images: [CGImage] = []
@@ -339,7 +345,8 @@
             for j in 0..<sources[i].pixels.count { sum += Double(abs(Int(sources[i].pixels[j]) - Int(sources[i - 1].pixels[j]))) }
             sourceDiffs.append(sum / Double(sources[i].pixels.count) / 255)
           }
-          let median = outputDiffs.dropFirst().sorted()[max(0, (outputDiffs.count - 1) / 2 - 1)]
+          let changes = outputDiffs.dropFirst().sorted()
+          let median = changes.isEmpty ? 0 : changes[(changes.count - 1) / 2]
           for (a, b) in zip(windows, windows.dropFirst()) {
             for edge in [b.start, a.end] {
               let frames = max(1, edge - 2)...min(sources.count - 1, edge + 1)
@@ -1216,7 +1223,8 @@
           eps[tile] = Self.floats(
             try ReCaVSRCheckpoint(directory.appending(path: "\(name)/math/tile_\(tile).safetensors"), label: "reference").tensor("eps"))
         }
-        var upscaler = KandinskyVSRUpscaler(files: files, width: W, height: H, scale: scale)
+        // The checks feed the dumped noise, so the seed doesn't matter here.
+        var upscaler = KandinskyVSRUpscaler(files: files, width: W, height: H, scale: scale, seed: 0)
         upscaler.attentionWorkaround = attentionWorkaround
         var ours: [UInt8] = []
         var timings: [String: Double] = [:]

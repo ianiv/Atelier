@@ -9,6 +9,7 @@ import Foundation
 /// modulation, residual sums) in float32.
 nonisolated enum KandinskyVSRLayers {
   /// Whether 3×3×3 convolutions run as three 2D convolutions (see `conv3d`).
+  /// Set only by automation, before any model is built.
   nonisolated(unsafe) static var splitsTime = true
 
   /// A weight source that also hands out one time slice of a 3D kernel, `[O, I, kh, kw]` from

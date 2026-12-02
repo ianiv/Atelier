@@ -302,4 +302,62 @@ struct KandinskyVSRTests {
     #expect(abs(KandinskyPiFlow.degrade(1, noise: 0) - 0.714142842854285) < 1e-7)
     #expect(abs(KandinskyPiFlow.degrade(0, noise: 1) - 0.7) < 1e-7)
   }
+
+  // MARK: - Upscaler helpers
+
+  @Test func encoderSegments() {
+    typealias U = KandinskyVSRUpscaler
+    // A one-frame window has no later segments; the length stays 4.
+    #expect(U.encoderSegment(frames: 1, limit: 4) == 4)
+    // A limit under 4 still gives 4 (the KVAE's temporal stride).
+    #expect(U.encoderSegment(frames: 33, limit: 3) == 4)
+    #expect(U.encoderSegment(frames: 33, limit: 4) == 4)
+    // The longest multiple of 4 up to the limit that divides frames − 1.
+    #expect(U.encoderSegment(frames: 33, limit: 24) == 16)
+    #expect(U.encoderSegment(frames: 121, limit: 24) == 24)
+    #expect(U.encoderSegment(frames: 121, limit: 32) == 24)
+    #expect(U.encoderSegment(frames: 25, limit: 20) == 12)
+    #expect(U.encoderSegment(frames: 5, limit: 120) == 4)
+    for (frames, limit) in [(121, 24), (33, 24), (25, 20), (9, 40)] {
+      let segment = U.encoderSegment(frames: frames, limit: limit)
+      #expect((frames - 1) % segment == 0 && segment % 4 == 0)
+    }
+  }
+
+  @Test func noiseIsDeterministicPerWindowAndTile() {
+    typealias U = KandinskyVSRUpscaler
+    let a = U.noise(count: 1001, seed: 7, window: 0, tile: 0)
+    #expect(a == U.noise(count: 1001, seed: 7, window: 0, tile: 0))
+    #expect(a != U.noise(count: 1001, seed: 7, window: 1, tile: 0))
+    #expect(a != U.noise(count: 1001, seed: 7, window: 0, tile: 1))
+    #expect(a != U.noise(count: 1001, seed: 8, window: 0, tile: 0))
+    #expect(a.count == 1001 && a.allSatisfy(\.isFinite))
+    // Standard normal: mean about 0, variance about 1.
+    let many = U.noise(count: 200_000, seed: 1, window: 2, tile: 3)
+    let mean = many.reduce(0, +) / Float(many.count)
+    let variance = many.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Float(many.count)
+    #expect(abs(mean) < 0.01 && abs(variance - 1) < 0.02)
+  }
+
+  @Test func padding() {
+    // 3×2 RGB, padded to 5×3: reflect mirrors without repeating the edge, replicate repeats it.
+    let pixels: [UInt8] = (0..<18).map(UInt8.init)
+    let size = Schedule.Size(width: 5, height: 3)
+    let reflect = KandinskyVSRUpscaler.pad(pixels, width: 3, height: 2, to: size, mode: .reflect)
+    let replicate = KandinskyVSRUpscaler.pad(pixels, width: 3, height: 2, to: size, mode: .replicate)
+    func pixel(_ out: [UInt8], _ x: Int, _ y: Int) -> [UInt8] { Array(out[((y * 5 + x) * 3)..<((y * 5 + x) * 3 + 3)]) }
+    func source(_ x: Int, _ y: Int) -> [UInt8] { Array(pixels[((y * 3 + x) * 3)..<((y * 3 + x) * 3 + 3)]) }
+    #expect(pixel(reflect, 0, 0) == source(0, 0) && pixel(reflect, 2, 1) == source(2, 1))
+    #expect(pixel(reflect, 3, 0) == source(1, 0) && pixel(reflect, 4, 0) == source(0, 0))
+    #expect(pixel(reflect, 0, 2) == source(0, 0))
+    #expect(pixel(replicate, 4, 2) == source(2, 1) && pixel(replicate, 3, 0) == source(2, 0))
+    // Nothing to pad: the same bytes back.
+    #expect(KandinskyVSRUpscaler.pad(pixels, width: 3, height: 2, to: Schedule.Size(width: 3, height: 2), mode: nil) == pixels)
+  }
+
+  @Test func progressCountsEveryPass() {
+    // 2 windows of 9 tiles: an encode each, then the DiT and the decoder for every tile.
+    let units = KandinskyVSRUpscaler.work(frames: 145, width: 768, height: 512, scale: .two)
+    #expect(units == 2 * (1 + 9 * (KandinskyVSRUpscaler.ditUnits + KandinskyVSRUpscaler.decodeUnits)))
+  }
 }

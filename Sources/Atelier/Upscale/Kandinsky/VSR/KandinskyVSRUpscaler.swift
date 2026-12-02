@@ -12,9 +12,11 @@ import Foundation
 /// and cropped, then crossfaded with the next window's where they overlap. Frames are read on
 /// demand, in order, and handed out in order as soon as every window covering them has run.
 ///
-/// The DiT starts on MFA attention's fast path; a tile whose velocity or decoded pixels come out
-/// broken (`KandinskyVSRTransformer.looksBroken`, or non-finite pixels) is redone with the
-/// workaround on, and the job keeps it on.
+/// The DiT starts on MFA attention's fast path; a tile whose velocity comes out broken
+/// (`KandinskyVSRTransformer.looksBroken`) is redone with the workaround on, and the job keeps it
+/// on. The decoder (which has no attention) starts in half precision; a tile it decodes to
+/// infinities or NaN (a half-precision overflow) is redone with the decoder rebuilt in float32, and
+/// the job keeps that.
 ///
 /// Each window runs in three passes, one set of networks loaded at a time and let go after (as
 /// ImageSR's upscaler does), so the peak is the largest pass's, not all of them together: the
@@ -43,7 +45,9 @@ nonisolated struct KandinskyVSRUpscaler {
   var width: Int
   var height: Int
   var scale: KandinskyVSRSchedule.Scale
-  var seed: UInt64 = 0
+  /// The job's seed: every tile's noise comes from it (`noise`), so a rerun is the same. Required,
+  /// so a caller can't forget it.
+  var seed: UInt64
   /// Start with MFA attention's Neural Accelerator path off (the fallback turns it on anyway).
   var attentionWorkaround = KandinskyVSRTransformer.attentionWorkaroundByDefault
   var encoderInHalf = KandinskyVSRKVAE.encoderInHalfByDefault
@@ -52,6 +56,8 @@ nonisolated struct KandinskyVSRUpscaler {
   /// 768×512: 33.5 s with 4 or 16) and cost memory (encoder pass 5.0 GB with 4, 11.3 GB with 16,
   /// 20.8 GB with 32, against the DiT pass's 7.6 GB).
   var encoderSegmentLimit = 4
+  /// For the check: treat the first decoded tile as broken, to run the float32 fallback.
+  var breaksFirstDecode = false
 
   var geometry: KandinskyVSRSchedule.Geometry { KandinskyVSRSchedule.geometry(width: width, height: height, scale: scale) }
 
@@ -61,9 +67,16 @@ nonisolated struct KandinskyVSRUpscaler {
     return (size.width, size.height)
   }
 
-  /// Tiles per window times windows: the units `progress` counts.
+  /// What `progress` counts, weighted by measured time (768×512 ×2, 121-frame windows: encode
+  /// about 5 s a window, DiT about 45 s and decode about 36 s a tile): per window 1 unit for the
+  /// encode, then `ditUnits` per tile for the DiT pass and `decodeUnits` per tile for the decode pass.
+  static let ditUnits = 9
+  static let decodeUnits = 7
+
+  /// Every unit `progress` counts for a job.
   static func work(frames: Int, width: Int, height: Int, scale: KandinskyVSRSchedule.Scale) -> Int {
-    KandinskyVSRSchedule.windows(frames: frames).count * KandinskyVSRSchedule.geometry(width: width, height: height, scale: scale).tileCount
+    let tiles = KandinskyVSRSchedule.geometry(width: width, height: height, scale: scale).tileCount
+    return KandinskyVSRSchedule.windows(frames: frames).count * (1 + tiles * (ditUnits + decodeUnits))
   }
 
   /// The DiT pass's networks.
@@ -100,11 +113,11 @@ nonisolated struct KandinskyVSRUpscaler {
   }
 
   /// The decoder for this job's tiles.
-  func loadDecoder(graph: DynamicGraph) throws -> KandinskyVSRKVAE.Decoder {
+  func loadDecoder(graph: DynamicGraph, half: Bool) throws -> KandinskyVSRKVAE.Decoder {
     let g = geometry
     return try KandinskyVSRKVAE.decoder(
       graph: graph, source: ReCaVSRCheckpoint(files.vae, label: "Kandinsky VSR KVAE"), height: g.latentBase.height,
-      width: g.latentBase.width, half: decoderInHalf)
+      width: g.latentBase.width, half: half)
   }
 
   /// The encoder's segment length for a window of `frames` (`1 + 4k`) frames: the longest multiple
@@ -159,7 +172,7 @@ nonisolated struct KandinskyVSRUpscaler {
     let g = geometry
     let windows = KandinskyVSRSchedule.windows(frames: count)
     let latentFrames = windows[0].latentFrames
-    let total = windows.count * g.tileCount
+    let total = Self.work(frames: count, width: width, height: height, scale: scale)
     let graph = DynamicGraph()
     let s = scale.tiling
     let C = KandinskyVSRConfig.latentChannels
@@ -172,6 +185,8 @@ nonisolated struct KandinskyVSRUpscaler {
       return rows.flatMap { r in columns.map { r * $0 } }
     }()
     var workaround = attentionWorkaround
+    var decoderHalf = decoderInHalf
+    var breakDecode = breaksFirstDecode
     // Stage timings, named by window ("w0 dit").
     var timedWindow: Int?
     func time<R>(_ name: String, _ body: () throws -> R) rethrows -> R {
@@ -182,10 +197,20 @@ nonisolated struct KandinskyVSRUpscaler {
     }
 
     try graph.withNoGrad {
+      // Whatever ends the job (finished, cancelled, a broken tile, an unreadable frame), its
+      // networks' memory goes back.
+      defer {
+        graph.garbageCollect()
+        DynamicGraph.vacuum()
+      }
       try KandinskyVSRConfig.verify(in: files.root)
-      progress(.loading, 0, total)
-      progress(.upscaling, 0, total)
       var done = 0
+      // `.loading` only while a pass's networks load.
+      func loading<R>(_ body: () throws -> R) rethrows -> R {
+        progress(.loading, done, total)
+        defer { progress(.upscaling, done, total) }
+        return try body()
+      }
       // The source frames prepared (enlarged, padded bytes), kept while a later window needs them.
       var prepared: [Int: [UInt8]] = [:]
       var nextToRead = 0
@@ -228,7 +253,7 @@ nonisolated struct KandinskyVSRUpscaler {
         latent.reserveCapacity(latentFrames * lh * lw * C)
         try time("encode") {
           let segment = Self.encoderSegment(frames: P, limit: encoderSegmentLimit)
-          let encoder = try time("load encoder") { try loadEncoder(graph: graph, segment: segment) }
+          let encoder = try time("load encoder") { try loading { try loadEncoder(graph: graph, segment: segment) } }
           var firstSegment = true
           for frames in KandinskyVSRKVAE.encoderSegments(frames: P, segment: segment) {
             guard shouldContinue() else { throw CancellationError() }
@@ -251,6 +276,8 @@ nonisolated struct KandinskyVSRUpscaler {
           passFinished?("w\(w) encode (segments of \(segment))")
         }
         release()
+        done += 1
+        progress(.upscaling, done, total)
         // Frames no later window needs any more.
         let keepFrom = w + 1 < windows.count ? windows[w + 1].start : count
         prepared = prepared.filter { $0.key >= keepFrom }
@@ -260,7 +287,7 @@ nonisolated struct KandinskyVSRUpscaler {
         var x0s: [[Float]] = []
         try time("dit pass") {
           let denoiser = try time("load denoiser") {
-            try loadDenoiser(graph: graph, latentFrames: latentFrames, workaround: workaround)
+            try loading { try loadDenoiser(graph: graph, latentFrames: latentFrames, workaround: workaround) }
           }
           var tile = 0
           for top in g.tops {
@@ -309,6 +336,8 @@ nonisolated struct KandinskyVSRUpscaler {
               x0s.append(x0!.rawValue.toCPU().withUnsafeBytes { Array($0.bindMemory(to: Float.self)) })
               graph.garbageCollect()
               tile += 1
+              done += Self.ditUnits
+              progress(.upscaling, done, total)
             }
           }
           passFinished?("w\(w) dit")
@@ -320,36 +349,42 @@ nonisolated struct KandinskyVSRUpscaler {
         var accumulator = [Float](repeating: 0, count: P * outH * outW * 3)
         var weights = [Float](repeating: 0, count: outH * outW)
         try time("decode pass") {
-          let decoder = try time("load decoder") { try loadDecoder(graph: graph) }
+          var decoder = try time("load decoder") { try loading { try loadDecoder(graph: graph, half: decoderHalf) } }
           var tile = 0
           for top in g.tops {
             for left in g.lefts {
               guard shouldContinue() else { throw CancellationError() }
               var frames: [Float] = []
-              var attempt = 0
               while true {
                 frames = time("decode") {
-                  ReCaVSRConfig.withAttentionWorkaround(workaround) {
-                    decoder.reset()
-                    var out: [Float] = []
-                    out.reserveCapacity(P * baseH * baseW * 3)
-                    for t in 0..<latentFrames {
-                      let z = x0s[tile][(t * latentSize)..<((t + 1) * latentSize)].map { $0 / KandinskyVSRConfig.vaeScale }
-                      out += decoder(
-                        graph.variable(
-                          KandinskyVSRTransformer.tensor(z, [1, g.latentBase.height, g.latentBase.width, C]).toGPU(0))
-                      ).pixels
-                    }
-                    return out
+                  decoder.reset()
+                  var out: [Float] = []
+                  out.reserveCapacity(P * baseH * baseW * 3)
+                  for t in 0..<latentFrames {
+                    let z = x0s[tile][(t * latentSize)..<((t + 1) * latentSize)].map { $0 / KandinskyVSRConfig.vaeScale }
+                    out += decoder(
+                      graph.variable(
+                        KandinskyVSRTransformer.tensor(z, [1, g.latentBase.height, g.latentBase.width, C]).toGPU(0))
+                    ).pixels
                   }
+                  return out
                 }
                 // MPSGraph's compiled executables keep their own buffers (about 4 GB for the
                 // decoder's segments at 512×768); dropped after each tile, recompiled cheaply.
                 release()
-                if !frames.contains(where: { !$0.isFinite }) { break }
-                guard !workaround, attempt == 0 else { throw Failure.nonFinite }
-                workaround = true
-                attempt += 1
+                var broken = frames.contains { !$0.isFinite }
+                if breakDecode {
+                  broken = true
+                  breakDecode = false
+                }
+                if !broken { break }
+                // Infinities or NaN from the decoder are a half-precision overflow: this tile
+                // again with the decoder in float32, and the job keeps it.
+                guard decoderHalf else { throw Failure.nonFinite }
+                decoderHalf = false
+                passFinished?("w\(w) decoder falls back to float32")
+                release()
+                decoder = try time("load decoder") { try loading { try loadDecoder(graph: graph, half: false) } }
               }
               try time("stitch") {
                 guard frames.count == P * baseH * baseW * 3 else { throw Failure.nonFinite }
@@ -372,7 +407,7 @@ nonisolated struct KandinskyVSRUpscaler {
                 }
               }
               tile += 1
-              done += 1
+              done += Self.decodeUnits
               progress(.upscaling, done, total)
             }
           }

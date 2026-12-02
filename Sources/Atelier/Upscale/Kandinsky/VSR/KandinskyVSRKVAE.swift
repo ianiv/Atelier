@@ -435,6 +435,7 @@ nonisolated enum KandinskyVSRKVAE {
   }
 
   /// Whether the decoder runs split (`Decoder`): its full-resolution part a frame at a time.
+  /// Set only by automation, before any model is built.
   nonisolated(unsafe) static var splitsDecoder = true
 
   /// The streaming decoder, one latent per call: whole, or split at level 1 (`decoderSegment`'s
