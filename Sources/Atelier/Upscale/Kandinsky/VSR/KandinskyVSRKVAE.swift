@@ -33,11 +33,14 @@ nonisolated enum KandinskyVSRKVAE {
   final class Segment {
     let model: Model
     let caches: Int
+    /// The caches' shapes, in order (`[k − 1, H, W, C]` of each causal convolution's input).
+    let cacheShapes: [TensorShape]
     let tapNames: [String]
 
-    init(model: Model, caches: Int, tapNames: [String]) {
+    init(model: Model, cacheShapes: [TensorShape], tapNames: [String]) {
       self.model = model
-      self.caches = caches
+      caches = cacheShapes.count
+      self.cacheShapes = cacheShapes
       self.tapNames = tapNames
     }
   }
@@ -49,6 +52,7 @@ nonisolated enum KandinskyVSRKVAE {
     let slots: KandinskyVSRLayers.Slots
     var cacheInputs: [Input] = []
     var cacheOutputs: [Model.IO] = []
+    var cacheShapes: [TensorShape] = []
     var taps: [(String, Model.IO)] = []
 
     init(first: Bool, slots: KandinskyVSRLayers.Slots) {
@@ -61,18 +65,20 @@ nonisolated enum KandinskyVSRKVAE {
     /// `temporalStride` 2 (`fix_pxs`): one repeat in front on the first segment, nothing carried.
     func causal(
       _ x: Model.IO, frames T: Int, height: Int, width: Int, in inC: Int, out outC: Int, kernel k: Int = 3,
-      spatialKernel s: Int = 3, temporalStride: Int = 1, name: String
+      spatialKernel s: Int = 3, temporalStride: Int = 1, inputInHalf: Bool? = nil, name: String
     ) -> Model.IO {
-      let typed = slots.half ? x.to(.Float16) : x
+      // Converted unless it's already half precision (the half stream's activations).
+      let converts = slots.half && !(inputInHalf ?? slots.halfStream)
+      let typed = converts ? x.to(.Float16) : x
       let front = k - 1
       var stream = typed
       var frames = T
       if temporalStride == 1 || first {
         if first {
-          // Its own copy: the repeats are views of it, and a view of a view (`x` may be a reshape)
-          // doesn't compile. One frame, so cheap.
+          // Its own copy unless just converted: the repeats are views of it, and a view of a view
+          // (`x` may be a reshape) doesn't compile. One frame, so cheap.
           stream = KandinskyVSRLayers.padFrames(
-            slots.half ? typed : typed.copied(), frames: T, height: height, width: width, channels: inC, before: front, after: 0)
+            converts ? typed : typed.copied(), frames: T, height: height, width: width, channels: inC, before: front, after: 0)
         } else {
           let cache = Input()
           cacheInputs.append(cache)
@@ -82,6 +88,7 @@ nonisolated enum KandinskyVSRKVAE {
       }
       if temporalStride == 1 {
         let strides: TensorShape = [height * width * inC, width * inC, inC, 1]
+        cacheShapes.append([front, height, width, inC])
         cacheOutputs.append(stream.reshaped([front, height, width, inC], offset: [frames - front, 0, 0, 0], strides: strides).copied())
       }
       return KandinskyVSRLayers.conv3d(
@@ -184,7 +191,7 @@ nonisolated enum KandinskyVSRKVAE {
     b.taps.append(("enc_conv_out", h))
     let mean = h.copied().reshaped([T, H, W, 64], offset: [0, 0, 0, 0], strides: [H * W * 128, W * 128, 128, 1]).copied()
     let model = Model([x] + b.cacheInputs, [mean] + b.cacheOutputs + (inspect ? b.taps.map(\.1) : []))
-    return (Segment(model: model, caches: b.cacheOutputs.count, tapNames: inspect ? b.taps.map(\.0) : []), slots)
+    return (Segment(model: model, cacheShapes: b.cacheShapes, tapNames: inspect ? b.taps.map(\.0) : []), slots)
   }
 
   // MARK: - Decoder
@@ -192,8 +199,12 @@ nonisolated enum KandinskyVSRKVAE {
   /// The decoder (`CachedDecoder3D`: ch 256, ch_mult [0.0625, 1, 2, 4, 8], 3 blocks per level, time
   /// doubled at levels 3 and 2) for one latent `[1, h, w, 64]` (x0 over the KVAE scale) to its
   /// frames `[1 or 4, 16h, 16w, 3]`, about −1…1 (1 frame for the first latent).
+  ///
+  /// In half precision the activations stay half precision between layers (only the norms run in
+  /// float32), which halves the working memory of the full-resolution levels.
   static func decoderSegment(first: Bool, height h: Int, width w: Int, half: Bool, inspect: Bool) -> (Segment, KandinskyVSRLayers.Slots) {
-    let slots = KandinskyVSRLayers.Slots(prefix: "decoder.", half: half)
+    let slots = KandinskyVSRLayers.Slots(prefix: "decoder.", half: half, halfStream: true)
+    let stream = slots.halfStream
     let b = Builder(first: first, slots: slots)
     let z = Input()
     var T = 1, factor = 1
@@ -207,10 +218,13 @@ nonisolated enum KandinskyVSRKVAE {
     // `CachedSpatialNorm3D`: RMS norm times `conv_y(zq')` plus `conv_b(zq')`, zq' the latent
     // nearest-resized to the level (one latent per segment, so the same for all its frames).
     func norm(_ f: Model.IO, channels C: Int, name: String) -> Model.IO {
-      let normalized = KandinskyVSRLayers.rmsNorm(f, gamma: "\(name).norm_layer.gamma", slots: slots)
+      // In float32 even in the half stream: a half-precision norm and modulation took the
+      // decoded tiles from 65 to 16 dB.
+      let normalized = KandinskyVSRLayers.rmsNorm(stream ? f.to(.Float32) : f, gamma: "\(name).norm_layer.gamma", slots: slots)
       let y = KandinskyVSRLayers.pointwise(zq(factor), frames: 1, height: h * factor, width: w * factor, in: 64, out: C, half: false, name: "\(name).conv_y", slots: slots)
       let b = KandinskyVSRLayers.pointwise(zq(factor), frames: 1, height: h * factor, width: w * factor, in: 64, out: C, half: false, name: "\(name).conv_b", slots: slots)
-      return normalized .* y + b
+      let modulated = normalized .* y + b
+      return stream ? modulated.to(.Float16) : modulated
     }
     func block(_ x: Model.IO, in inC: Int, out outC: Int, name: String) -> Model.IO {
       let H = h * factor, W = w * factor
@@ -244,11 +258,14 @@ nonisolated enum KandinskyVSRKVAE {
       return KandinskyVSRLayers.pointwise(sum, frames: T, height: h * factor, width: w * factor, in: C, out: C, name: "\(name).linear", slots: slots)
     }
 
-    var x = b.causal(z, frames: 1, height: h, width: w, in: 64, out: 2048, name: "conv_in.conv")
-    b.taps.append(("dec_conv_in", x))
+    // Taps in float32, made only when inspecting: an unused node hanging off a tensor stops ccv's
+    // walk back from the outputs.
+    func tap(_ x: Model.IO) -> Model.IO { inspect && stream ? x.to(.Float32) : x }
+    var x = b.causal(z, frames: 1, height: h, width: w, in: 64, out: 2048, inputInHalf: false, name: "conv_in.conv")
+    b.taps.append(("dec_conv_in", tap(x)))
     x = block(x, in: 2048, out: 2048, name: "mid.block_1")
     x = block(x, in: 2048, out: 2048, name: "mid.block_2")
-    b.taps.append(("dec_mid", x))
+    b.taps.append(("dec_mid", tap(x)))
     let outs = [16, 256, 512, 1024, 2048]
     var channels = 2048
     for level in stride(from: 4, through: 0, by: -1) {
@@ -258,56 +275,80 @@ nonisolated enum KandinskyVSRKVAE {
       }
       if level > 0 {
         x = upsample(x, channels: channels, temporal: level == 3 || level == 2, name: "up.\(level).upsample")
-        b.taps.append(("dec_up\(level)", x))
+        b.taps.append(("dec_up\(level)", tap(x)))
       } else {
-        b.taps.append(("dec_level0", x))
+        b.taps.append(("dec_level0", tap(x)))
       }
     }
     x = norm(x, channels: 16, name: "norm_out").swish()
     x = b.causal(x, frames: T, height: h * factor, width: w * factor, in: 16, out: 3, name: "conv_out.conv")
+    if stream { x = x.to(.Float32) }
     // The output is the harness's `dec_conv_out` too (a model can't output one tensor twice).
     let model = Model([z] + b.cacheInputs, [x] + b.cacheOutputs + (inspect ? b.taps.map(\.1) : []))
-    return (Segment(model: model, caches: b.cacheOutputs.count, tapNames: inspect ? b.taps.map(\.0) : []), slots)
+    return (Segment(model: model, cacheShapes: b.cacheShapes, tapNames: inspect ? b.taps.map(\.0) : []), slots)
   }
 
   // MARK: - Streaming
 
-  /// A streaming encoder or decoder: the first-segment and later-segment models, sharing weights,
-  /// and the caches between calls.
+  /// A streaming encoder or decoder: the later-segment model, which holds the weights, and the
+  /// caches between calls. The first-segment model runs once per clip, so it's built for that
+  /// call, shares the later one's weights, and is let go after: kept, its scratch memory (4.6 GB
+  /// for the decoder at 512×768) would stay allocated for nothing.
   final class Stream {
-    private let firstSegment: Segment
+    private let makeFirst: () -> (Segment, KandinskyVSRLayers.Slots)
+    private let firstInput: DynamicGraph.Tensor<Float>
     private let laterSegment: Segment
     private var caches: [DynamicGraph.AnyTensor] = []
     private var started = false
 
-    /// `first` and `later` built by `encoderSegment` or `decoderSegment`, compiled on `firstInput`
-    /// and `laterInput` (their first inputs), the weights read from `source` once into the first
-    /// and shared with the later. A dry run of the first gives the caches' shapes and types.
+    /// `later` built by `encoderSegment` or `decoderSegment`, compiled on `laterInput` and cache
+    /// placeholders of its shapes, its weights read from `source`; `makeFirst` builds the first
+    /// segment's model, compiled on `firstInput` when a clip starts.
     init(
-      first: (Segment, KandinskyVSRLayers.Slots), later: (Segment, KandinskyVSRLayers.Slots),
+      first makeFirst: @escaping () -> (Segment, KandinskyVSRLayers.Slots), later: (Segment, KandinskyVSRLayers.Slots),
       firstInput: DynamicGraph.Tensor<Float>, laterInput: DynamicGraph.Tensor<Float>, source: KandinskyWeightSource
     ) throws {
-      firstSegment = first.0
+      self.makeFirst = makeFirst
+      self.firstInput = firstInput
       laterSegment = later.0
-      precondition(first.0.caches == later.0.caches)
-      first.0.model.compile(inputs: firstInput)
-      try source.load(first.0.model, slots: first.1.slots)
-      let outputs = first.0.model(inputs: firstInput, [])
-      let placeholders: [DynamicGraph_Any] = Array(outputs[1..<(1 + first.0.caches)])
+      let graph = laterInput.graph
+      let placeholders: [DynamicGraph_Any] = later.0.cacheShapes.map { shape in
+        if later.1.half {
+          let t = graph.variable(.GPU(0), format: .NHWC, shape: shape, of: FloatType.self)
+          t.full(0)
+          return t
+        }
+        let t = graph.variable(.GPU(0), format: .NHWC, shape: shape, of: Float.self)
+        t.full(0)
+        return t
+      }
       later.0.model.compile(inputs: [laterInput] + placeholders)
-      later.0.model.parameters.share(from: first.0.model.parameters)
+      try KandinskyVSRLayers.SlicedSource(source).load(later.0.model, slots: later.1.slots)
     }
 
     /// Runs the next segment on `input` (the first call after `reset` runs the first-segment
     /// model). Returns its output and, with taps, the taps by name.
     func callAsFunction(_ input: DynamicGraph.Tensor<Float>) -> (DynamicGraph.Tensor<Float>, [(String, DynamicGraph.Tensor<Float>)]) {
-      let segment = started ? laterSegment : firstSegment
-      let outputs = segment.model(inputs: input, started ? caches.map { $0 as DynamicGraph_Any } : [])
+      let segment: Segment
+      let outputs: [DynamicGraph.AnyTensor]
+      if started {
+        segment = laterSegment
+        outputs = segment.model(inputs: input, caches.map { $0 as DynamicGraph_Any })
+      } else {
+        segment = makeFirst().0
+        precondition(segment.caches == laterSegment.caches)
+        segment.model.compile(inputs: firstInput)
+        segment.model.parameters.share(from: laterSegment.model.parameters)
+        outputs = segment.model(inputs: input, [])
+      }
       started = true
       caches = Array(outputs[1..<(1 + segment.caches)])
       let taps = segment.tapNames.enumerated().map { ($0.element, outputs[1 + segment.caches + $0.offset].as(of: Float.self)) }
       return (outputs[0].as(of: Float.self), taps)
     }
+
+    /// The scratch memory the later-segment model has allocated (`Model.runtimeMemorySize`).
+    var memorySize: UInt64 { laterSegment.model.runtimeMemorySize }
 
     /// Starts over at a new clip's first segment.
     func reset() {
@@ -326,7 +367,7 @@ nonisolated enum KandinskyVSRKVAE {
       return t
     }
     return try Stream(
-      first: encoderSegment(first: true, frames: 1, height: height, width: width, half: half, inspect: inspect),
+      first: { encoderSegment(first: true, frames: 1, height: height, width: width, half: half, inspect: inspect) },
       later: encoderSegment(first: false, frames: 4, height: height, width: width, half: half, inspect: inspect),
       firstInput: zeros(1), laterInput: zeros(4), source: source)
   }
@@ -338,7 +379,7 @@ nonisolated enum KandinskyVSRKVAE {
     let input = graph.variable(.GPU(0), format: .NHWC, shape: [1, height, width, KandinskyVSRConfig.latentChannels], of: Float.self)
     input.full(0)
     return try Stream(
-      first: decoderSegment(first: true, height: height, width: width, half: half, inspect: inspect),
+      first: { decoderSegment(first: true, height: height, width: width, half: half, inspect: inspect) },
       later: decoderSegment(first: false, height: height, width: width, half: half, inspect: inspect),
       firstInput: input, laterInput: input, source: source)
   }

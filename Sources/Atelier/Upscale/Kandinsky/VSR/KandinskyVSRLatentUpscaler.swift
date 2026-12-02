@@ -136,7 +136,7 @@ final nonisolated class KandinskyVSRLatentUpscaler {
     let input = graph.variable(.GPU(0), format: .NHWC, shape: [frames, height, width, C], of: Float.self)
     input.full(0)
     model.compile(inputs: input)
-    try source.load(model, slots: slots.slots)
+    try KandinskyVSRLayers.SlicedSource(source).load(model, slots: slots.slots)
   }
 
   /// The tile's latent at the base size `[T, s·h, s·w, 64]` float32 from its source latent `lr`
