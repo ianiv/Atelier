@@ -56,6 +56,8 @@ final nonisolated class SafeTensorsReader {
 
   let data: Data
   let entries: [String: Entry]
+  /// The header's `__metadata__` (string values only, as safetensors writes them).
+  let metadata: [String: String]
 
   init(url: URL) throws {
     guard let data = try? Data(contentsOf: url, options: .alwaysMapped), data.count >= 8 else {
@@ -99,6 +101,7 @@ final nonisolated class SafeTensorsReader {
     }
     self.data = data
     self.entries = entries
+    metadata = (header["__metadata__"] as? [String: Any] ?? [:]).compactMapValues { $0 as? String }
   }
 
   /// The raw bytes of `entry`.

@@ -13,20 +13,8 @@ import Foundation
 /// The network follows the reference inference code (github.com/kopperx/ReCaVSR,
 /// `recavsr_infer/`).
 nonisolated struct ReCaVSRFiles {
-  /// Which copy of the DiT a job reads.
-  enum Weights: String, CaseIterable, Codable, Sendable {
-    /// The published BF16 weights, run in half precision.
-    case full
-    /// The local 8-bit copy: about half the memory.
-    case eightBit
-
-    var title: String {
-      switch self {
-      case .full: "Full"
-      case .eightBit: "8-bit"
-      }
-    }
-  }
+  /// Which copy of the DiT a job reads (shared with Kandinsky ImageSR; same raw values).
+  typealias Weights = UpscaleWeights
 
   enum Failure: LocalizedError {
     case missing, missingEightBit, missingCompanions, notOnThisDevice
@@ -218,15 +206,17 @@ nonisolated enum ReCaVSRConfig {
 /// A safetensors file read a tensor at a time (`FileHandle`), so a checkpoint never sits in
 /// memory whole. `Data(contentsOf:options: .mappedIfSafe)`, which `SafeTensors` uses, reads the
 /// file in full when it's on an external volume, as models folders often are: 10.6 GB for
-/// ReCaVSR's DiT, held while the weights it fills are on the GPU too.
+/// ReCaVSR's DiT, held while the weights it fills are on the GPU too. Kandinsky ImageSR reads its
+/// checkpoints with it too, under its own `label`.
 final nonisolated class ReCaVSRCheckpoint {
   enum Failure: LocalizedError {
-    case unreadable(String), missing(String)
+    /// A file that couldn't be read; a tensor the checkpoint doesn't have (`label` names its model).
+    case unreadable(String), missing(String, label: String)
 
     var errorDescription: String? {
       switch self {
       case .unreadable(let file): "Couldn't read \(file)."
-      case .missing(let name): "The ReCaVSR checkpoint has no \(name)."
+      case .missing(let name, let label): "The \(label) checkpoint has no \(name)."
       }
     }
   }
@@ -240,10 +230,13 @@ final nonisolated class ReCaVSRCheckpoint {
 
   private let handle: FileHandle
   private let file: String
+  private let label: String
   private let entries: [String: Entry]
 
-  init(_ url: URL) throws {
+  /// `label` names the model in error messages.
+  init(_ url: URL, label: String = "ReCaVSR") throws {
     file = url.lastPathComponent
+    self.label = label
     guard let handle = try? FileHandle(forReadingFrom: url) else { throw Failure.unreadable(file) }
     self.handle = handle
     guard let prefix = try handle.read(upToCount: 8), prefix.count == 8 else { throw Failure.unreadable(file) }
@@ -276,7 +269,7 @@ final nonisolated class ReCaVSRCheckpoint {
   }
 
   private func read(_ name: String) throws -> Tensor<Float> {
-    guard let entry = entries[name] else { throw Failure.missing(name) }
+    guard let entry = entries[name] else { throw Failure.missing(name, label: label) }
     try handle.seek(toOffset: entry.start)
     guard let data = try handle.read(upToCount: Int(entry.end - entry.start)) else { throw Failure.unreadable(file) }
     let count = entry.shape.reduce(1, *)

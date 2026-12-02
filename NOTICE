@@ -53,6 +53,45 @@ downloads them, or you place them, in a "ReCaVSR" folder of your models folder, 
 https://huggingface.co/kopper/ReCaVSR, and can write an 8-bit copy of the transformer beside them.
 
 -------------------------------------------------------------------------------
+Kandinsky ImageSR 2.0
+https://github.com/kandinskylab/kandinsky-image-sr
+https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0
+https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-INT8-ConvRot
+Copyright (c) 2026 kandinskylab
+Copyright (c) 2026 gen-ai-team
+Licensed under the MIT License:
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+  and associated documentation files (the "Software"), to deal in the Software without
+  restriction, including without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+  Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all copies or
+  substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+  BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+  NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+  DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+The image upscaler behind Upscale Image ▸ Kandinsky ImageSR 2.0. Atelier's version
+(Sources/Atelier/Upscale/Kandinsky) is written in Swift on the Draw Things engine, following the
+reference inference code. Atelier doesn't ship the weights; it downloads them, or you place them,
+in a "Kandinsky-ImageSR-2.0" folder of your models folder, from the Hugging Face pages above, and
+can write an 8-bit copy of the transformer beside them, from the published transformer or from the
+INT8 ConvRot release (same license), which it downloads only to make the copy and then deletes.
+
+-------------------------------------------------------------------------------
+FLUX.1 autoencoder
+https://huggingface.co/black-forest-labs/FLUX.1-schnell
+Copyright Black Forest Labs. Licensed under the Apache License, Version 2.0.
+
+Kandinsky ImageSR 2.0's image encoder and decoder, as published in its Hugging Face page (the same
+file as FLUX.1-schnell's). Atelier downloads it with the rest of Kandinsky ImageSR's files.
+
+-------------------------------------------------------------------------------
 Self-Refining Video Sampling
 https://arxiv.org/abs/2601.18577
 The paper's authors. Licensed under the Creative Commons Attribution 4.0 International License.

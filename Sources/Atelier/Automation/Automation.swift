@@ -138,7 +138,7 @@ enum Automation {
       "--show", "--resize-bench", "--inspector-check", "--library-check", "--project-check",
       "--reuse", "--generate", "--ux-check", "--edit-input-check", "--refine-check", "--agent-canvas-check", "--agent-net-check", "--agent-skills-check",
       "--automask-check", "--queue-check",
-      "--timeline-check", "--upscale-check", "--timeline-export-check", "--flashvsr-check", "--recavsr-check",
+      "--timeline-check", "--upscale-check", "--timeline-export-check", "--flashvsr-check", "--recavsr-check", "--kandinsky-image-check",
       "--model-folders-check", "--styles-check", "--cleanup-check", "--engine-check", "--playback-check",
       "--remote-check", "--remote-net-check", "--remote-shots", "--remote-url-check", "--remote-tailnet-check",
       "--catalog-retry-check", "--model-move-check", "--library-batch-check", "--add-folder-check", "--hf-link-check", "--color-match-check", "--depth-check", "--canvas-clip-check",
@@ -273,6 +273,10 @@ enum Automation {
     }
     if args.contains("--recavsr-check") {
       recaVSRCheck()
+      return
+    }
+    if args.contains("--kandinsky-image-check") {
+      kandinskyImageCheck()
       return
     }
     if args.contains("--create-delete-check") {

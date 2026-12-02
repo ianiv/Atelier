@@ -14,12 +14,34 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
     case video(ClipUpscale.Method, FlashVSRFiles.Variant?)
     /// A SeedVR2 model, by file: a one-step run of the engine on the image stretched to size.
     case seedVR2(String)
+    /// Kandinsky ImageSR 2.0 with its full or 8-bit DiT (`KandinskyImageSRUpscaler`), tile by tile.
+    case kandinsky(UpscaleWeights)
   }
 
   var upscaler: Upscaler
-  /// 2 or 4, or `maxScale`. A model scales its result to fit, whatever its own scale is
-  /// (`RealESRGANer`'s forced scale factor).
+  /// 2 or 4, or `maxScale`; 1 too for Kandinsky ImageSR, which enhances at the image's size. A
+  /// model scales its result to fit, whatever its own scale is (`RealESRGANer`'s forced scale
+  /// factor).
   var scale: Int
+  /// Kandinsky ImageSR's creativity, 0…8 (`KandinskyImageSRConfig.creativityTimesteps`); nil for
+  /// its default, 4, and for the other upscalers. Optional, so saved queues from before it decode.
+  var creativity: Int? = nil
+
+  /// Whether this is Kandinsky ImageSR, whose scales are fixed (1, 2, 4) and which has no Max.
+  var isKandinsky: Bool {
+    if case .kandinsky = upscaler { return true }
+    return false
+  }
+
+  /// Kandinsky ImageSR's timestep for this scale and creativity; nil for the other upscalers and
+  /// for a scale or level it doesn't have.
+  var timestep: Double? {
+    isKandinsky ? KandinskyImageSRConfig.timestep(scale: scale, creativity: creativity) : nil
+  }
+
+  /// The scales the Upscale Image sheet shows (Max after them when it's offered); 1 only while
+  /// Kandinsky ImageSR is chosen.
+  static let pickerScales = KandinskyImageSRConfig.scales
 
   /// The largest size the upscaler allows at the image's shape, for those with a limit.
   static let maxScale = 0
@@ -30,7 +52,7 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
       return Self.fitted(width: width, height: height, pixels: limit.pixels, grid: limit.grid)
     }
     switch upscaler {
-    case .model: return (width * scale, height * scale)
+    case .model, .kandinsky: return (width * scale, height * scale)
     case .video(let method, _):
       return ClipUpscale.outputSize(width: width, height: height, scale: scale, method: method)
     case .seedVR2:
@@ -51,12 +73,38 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
   /// 2048×2048 passes 37 GB. Larger than its video limit, which is about time per frame.
   static let flashVSRPixelLimit = 1920 * 1920
 
+  /// Kandinsky ImageSR's largest result, in pixels, counted on the padded source (a side shorter
+  /// than a source tile is padded up to one), which is what sets the work: 8192 × 8192 on a Mac,
+  /// 4096 × 4096 on iPad. It runs a 1024-pixel tile at a time in three passes, each network
+  /// loaded for its own (`KandinskyImageSRUpscaler`), so the GPU's memory doesn't grow with the
+  /// size; the CPU's does, by about 22 bytes a result pixel (the float32 accumulator and weights,
+  /// then the half-precision result): about 1.5 GB at 8192², 0.4 GB at 4096². Time grows with the
+  /// tiles: 121 at 8192², whatever the scale. Measured on a 48 GB M5 Max (2026-12-01,
+  /// `--kandinsky-image-check --input`, Release, 1024² at 4×, 25 tiles): peak memory 9.4 GB at
+  /// full precision (7.9 GB of it the DiT's weights; 16.2 GB before the passes were split) and
+  /// 5.6 GB with the 8-bit copy, where the VAE's passes (about 5 GB each) are the peak; about 2 s
+  /// a tile in all (0.35 s encoding, 1.15 s the DiT, 0.35 s decoding), so about 50 seconds for
+  /// 1024² at 4× and about 4 minutes for 8192². iPads are expected to be several times slower a
+  /// tile, and to need the 8-bit copy: 5.6 GB fits the larger iPads' memory limit, 9.4 GB doesn't.
+  static let kandinskyImagePixelLimit: Int = {
+    #if os(macOS)
+      8192 * 8192
+    #else
+      4096 * 4096
+    #endif
+  }()
+
   /// The upscaler's limit on its result and the grid its sizes keep to; nil when it has no limit
   /// or, for Apple's, only takes fixed scales.
   var sizeLimit: (pixels: Int, grid: Int, description: String)? {
     switch upscaler {
     case .seedVR2: (Self.pixelLimitForChecks ?? Self.seedVR2PixelLimit, 64, "SeedVR2 goes up to 4096 × 4096")
     case .video(.flashVSR, _): (Self.pixelLimitForChecks ?? Self.flashVSRPixelLimit, 128, "FlashVSR+ goes up to 1920 × 1920")
+    case .kandinsky:
+      (
+        Self.pixelLimitForChecks ?? Self.kandinskyImagePixelLimit, 1,
+        "Kandinsky ImageSR makes images up to \(Self.side(Self.pixelLimitForChecks ?? Self.kandinskyImagePixelLimit))"
+      )
     // ReCaVSR isn't offered for images (a still would pay for its 21-frame first block).
     case .model, .video(.system, _), .video(.recaVSR, _): nil
     }
@@ -65,7 +113,7 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
   /// Whether Max would make something 2× and 4× don't for a `width`×`height` image: larger than
   /// the image, and a different size from both.
   func offersMax(width: Int, height: Int) -> Bool {
-    guard sizeLimit != nil else { return false }
+    guard sizeLimit != nil, !isKandinsky else { return false }
     let largest = ImageUpscale(upscaler: upscaler, scale: Self.maxScale).outputSize(width: width, height: height)
     guard largest.width * largest.height > width * height else { return false }
     return Self.scales.allSatisfy { scale in
@@ -79,6 +127,7 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
     if case .video(.system, _) = upscaler {
       return SystemSuperResolution.scaleFactors(width: width, height: height, input: .image)
     }
+    if isKandinsky { return KandinskyImageSRConfig.scales }
     return Self.scales + (offersMax(width: width, height: height) ? [Self.maxScale] : [])
   }
 
@@ -88,7 +137,7 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
     guard scale == Self.maxScale, !offersMax(width: width, height: height) else { return self }
     let scales = scales(width: width, height: height).sorted(by: >)
     let works = scales.first { ImageUpscale(upscaler: upscaler, scale: $0).problem(width: width, height: height) == nil }
-    return ImageUpscale(upscaler: upscaler, scale: works ?? scales.first ?? Self.scales.max() ?? 4)
+    return ImageUpscale(upscaler: upscaler, scale: works ?? scales.first ?? Self.scales.max() ?? 4, creativity: creativity)
   }
 
   /// The largest size of `width`×`height`'s shape within `pixels`, in multiples of `grid`.
@@ -98,8 +147,34 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
     return (side(width), side(height))
   }
 
+  /// "8192 × 8192" for a square limit of `pixels`.
+  private static func side(_ pixels: Int) -> String {
+    let side = Int(Double(pixels).squareRoot())
+    return "\(side) × \(side)"
+  }
+
   /// Why this can't upscale a `width`×`height` image; nil when it can.
   func problem(width: Int, height: Int) -> String? {
+    problem(width: width, height: height) { KandinskyImageSRFiles.missing($0, in: KandinskyImageSRFiles.folder) }
+  }
+
+  /// `problem(width:height:)` with what Kandinsky ImageSR's files still need for each weights
+  /// given, so a view can pass what it last looked at instead of reading the disk.
+  func problem(
+    width: Int, height: Int, kandinskyMissing: (UpscaleWeights) -> KandinskyImageSRFiles.Failure?
+  ) -> String? {
+    if case .kandinsky(let weights) = upscaler {
+      if let missing = kandinskyMissing(weights) {
+        return missing.localizedDescription
+      }
+      guard KandinskyImageSRConfig.scales.contains(scale) else { return "Kandinsky ImageSR scales by 1×, 2× or 4×." }
+      guard timestep != nil else { return "Kandinsky ImageSR's creativity goes from 0 to 8." }
+      let padded = KandinskyImageSRTiling.paddedSize(width: width, height: height, scale: scale)
+      let limit = Self.pixelLimitForChecks ?? Self.kandinskyImagePixelLimit
+      return padded.width * scale * padded.height * scale > limit
+        ? "Kandinsky ImageSR makes images up to \(Self.side(limit)); pick a smaller scale." : nil
+    }
+    if scale == 1 { return "Only Kandinsky ImageSR enhances at 1×; choose 2× or 4×." }
     if case .video(let method, let variant) = upscaler {
       if method == .flashVSR, FlashVSRFiles.installed(variant ?? .turbo) == nil {
         return "FlashVSR+ \((variant ?? .turbo).title) isn't downloaded yet."
@@ -177,6 +252,23 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
     UpscalerZoo.availableSpecifications
       .filter { UpscalerZoo.isModelDownloaded($0.file) }
       .map { ($0.file, $0.name) }
+  }
+}
+
+/// Which copy of an upscaler's network a job reads: ReCaVSR's DiT (`ReCaVSRFiles.Weights`) or
+/// Kandinsky ImageSR's (`KandinskyImageSRFiles`). The raw values are what AppStorage, saved
+/// queues and remote jobs hold, so they never change.
+nonisolated enum UpscaleWeights: String, CaseIterable, Codable, Sendable {
+  /// The published BF16 weights, run in half precision.
+  case full
+  /// The local 8-bit copy: about half the memory.
+  case eightBit
+
+  var title: String {
+    switch self {
+    case .full: "Full"
+    case .eightBit: "8-bit"
+    }
   }
 }
 

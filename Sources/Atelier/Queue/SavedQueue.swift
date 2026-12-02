@@ -80,6 +80,7 @@ nonisolated enum SavedQueue {
     var colorMatch: ColorMatch.Job? { entry.colorMatch }
     var edit: Edit.Job? { entry.edit }
     var depthMap: DepthMap.Job? { entry.depthMap }
+    var imageUpscale: ImageUpscale? { entry.imageUpscale }
     /// The project it reads from and saves into.
     var project: String { entry.project }
     /// The line it was on, and that line's latest step (`Entry.line`); nil for a job naming its

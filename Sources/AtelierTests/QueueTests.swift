@@ -148,6 +148,25 @@ struct SavedQueueTests {
     }
   }
 
+  /// A Kandinsky ImageSR upscale comes back with its weights, scale and creativity; one saved
+  /// before creativity existed comes back without it (the default).
+  @Test func aKandinskyImageUpscaleComesBack() throws {
+    try withTestFolder { folder in
+      let upscale = ImageUpscale(upscaler: .kandinsky(.eightBit), scale: 1, creativity: 0)
+      let json = try #require(String(data: JSONEncoder().encode(upscale), encoding: .utf8))
+      let old = #"{"upscaler":{"seedVR2":{"_0":"seedvr2_7b_i8x.ckpt"}},"scale":2}"#
+      let ids = [UUID(), UUID()]
+      for id in ids { try png(at: folder.appending(path: "\(id)-canvas.png")) }
+      let entries = zip(ids, [json, old]).map { id, upscale in
+        entry(id, hasCanvas: true).replacingOccurrences(of: #""moodboardWeights":[]"#, with: #""moodboardWeights":[],"imageUpscale":\#(upscale)"#)
+      }
+      try write(entries, to: folder)
+      let jobs = SavedQueue.load(from: folder, projectExists: { _ in true })
+      let expected: [ImageUpscale?] = [upscale, ImageUpscale(upscaler: .seedVR2("seedvr2_7b_i8x.ckpt"), scale: 2)]
+      #expect(jobs.map(\.imageUpscale) == expected)
+    }
+  }
+
   /// `ColorMatch.Job` round-trips through the queue's JSON, its record and shift included.
   @Test func aColorMatchJobRoundTrips() throws {
     var match = ColorMatch.Job(project: "My Project", sourceTensorId: 3)

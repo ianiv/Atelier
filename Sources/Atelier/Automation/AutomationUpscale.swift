@@ -11,7 +11,22 @@ extension Automation {
   ///   Atelier --upscale-check --project NAME [--method flashVSR|recaVSR|system] [--scale 2]
   ///           [--variant turbo|base] [--weights full|eightBit] [--clip ID] [--frames N] [--export DIR]
   ///           [--export-clip ID|latest] [--image] [--upscaler FILE] [--seedvr FILE] [--limit-pixels N]
-  ///           [--image-sheet-shots DIR --input-image FILE] [--upscale-sheet-shots DIR] [--quit]
+  ///           [--kandinsky full|eightBit --kandinsky-folder DIR [--creativity N]] [--input-image FILE]
+  ///           [--image-sheet-shots DIR --input-image FILE [--kandinsky-folder DIR]] [--upscale-sheet-shots DIR] [--quit]
+  ///
+  /// `--kandinsky` upscales the image with Kandinsky ImageSR (`--scale 1|2|4`), reading its files
+  /// from DIR instead of the models folder: a folder laid out as the model page publishes it, or
+  /// one `--kandinsky-image-check --make-8bit` wrote for 8-bit. It's only read, and the models
+  /// folders are refused. A project named `kis-…` is a scratch one: it's deleted when the check
+  /// ends.
+  ///
+  /// `--kandinsky-states DIR` (a temporary folder, emptied first) lays out Kandinsky ImageSR's
+  /// files in DIR in each state the Upscale Image sheet tells apart (sparse files of their exact
+  /// sizes, a stub 8-bit copy, a stopped copy's `.part`), and checks what the sheet then shows
+  /// for both weights: the picker's name and the main button's title, as the sheet computes them
+  /// from the downloader:
+  ///
+  ///   Atelier --upscale-check --kandinsky-states DIR [--quit]
   static func upscaleCheck(_ model: CreateModel) {
     let args = CommandLine.arguments
     func value(_ name: String) -> String? {
@@ -27,8 +42,44 @@ extension Automation {
       @MainActor func finish() {
         if args.contains("--quit") { AppLifecycle.quit() }
       }
+      /// Finishes, first deleting the scratch project: the one `--project` names, when that name
+      /// starts with `kis-` (so a mistyped `--project` can't take a real one), closed first, with
+      /// its sidecars and media folder (as `AutomationRemote.removeScratchFiles`).
+      @MainActor func finishRemovingScratch() async {
+        if let index = args.firstIndex(of: "--project"), index + 1 < args.count, args[index + 1].hasPrefix("kis-") {
+          let name = args[index + 1]
+          if model.history.project.name == name { await model.history.project.close() }
+          let file = HistoryStore.url(for: name)
+          for suffix in ["", "-wal", "-shm", Media.suffix] { try? FileManager.default.removeItem(atPath: file.path + suffix) }
+          log("removed the scratch project \(name)")
+        }
+        finish()
+      }
+      // Needs no models or project: the files are laid out in the folder named.
+      if let folder = value("--kandinsky-states") {
+        requireScratch([folder], for: "--upscale-check --kandinsky-states")
+        let failed = kandinskySheetStates(in: URL(fileURLWithPath: folder, isDirectory: true), log: log)
+        log(failed ? "FAIL --upscale-check --kandinsky-states" : "PASS --upscale-check --kandinsky-states")
+        return finish()
+      }
       while !model.history.isLoaded || model.models.isEmpty || model.isBusy {
         try? await Task.sleep(for: .milliseconds(100))
+      }
+      // Kandinsky ImageSR's files from a folder named on the command line, never a models folder.
+      if let folder = value("--kandinsky-folder") {
+        let path = URL(fileURLWithPath: folder).standardizedFileURL.path
+        let modelFolders = ([model.modelsDirectory] + model.additionalModelsDirectories).map {
+          URL(fileURLWithPath: $0).standardizedFileURL.path
+        }
+        guard !modelFolders.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) else {
+          log("FAIL --kandinsky-folder \(folder) is in a models folder; pass a copy or a scratch folder")
+          return finish()
+        }
+        KandinskyImageSRFiles.folderForChecks = URL(fileURLWithPath: path, isDirectory: true)
+        KandinskyImageSRDownload.shared.refresh()
+      } else if value("--kandinsky") != nil {
+        log("FAIL --kandinsky needs --kandinsky-folder DIR (the files are never read from the models folder here)")
+        return finish()
       }
       // A large project can still be reading in.
       for _ in 0..<300 where model.history.items.isEmpty {
@@ -45,19 +96,31 @@ extension Automation {
         let defaults = UserDefaults.standard
         let saved = defaults.object(forKey: "imageUpscaler")
         let tags = (ImageUpscale.installed.first.map { ["model:\($0.file)"] } ?? [])
-          + ["flashVSR:turbo", "flashVSR:base", "system"]
+          + ["flashVSR:turbo", "flashVSR:base", "system", "kandinsky:full", "kandinsky:eightBit"]
           + ImageUpscale.seedVR2Models(in: model.modelFiles).prefix(1).map { "seedVR2:\($0.file)" }
         model.upscalingCanvasImage = true
-        for tag in tags {
+        let savedScale = defaults.object(forKey: "imageUpscaleScale")
+        // Then Kandinsky at 1×, and another upscaler chosen while 1× is stored (it shows 4×).
+        let shots = tags.map { ($0, 4) } + [("kandinsky:full", 1), ("system", 1)]
+        for (tag, scale) in shots {
           defaults.set(tag, forKey: "imageUpscaler")
+          defaults.set(scale, forKey: "imageUpscaleScale")
           try? await Task.sleep(for: .seconds(1.5))
-          let name = tag.prefix { $0 != "." }.replacingOccurrences(of: ":", with: "-")
+          let name = tag.prefix { $0 != "." }.replacingOccurrences(of: ":", with: "-") + (scale == 1 ? "-1x" : "")
           let url = URL(fileURLWithPath: directory).appending(path: "sheet-\(image.width)-\(name).png")
-          log("\(AutomationWindows.snapshotSheet(to: url) ? "PASS" : "FAIL") \(url.path)")
+          // Off screen only when there's no window to present the sheet from; with one, a sheet
+          // that doesn't show fails.
+          let shot = AutomationWindows.windowFrame != nil
+            ? AutomationWindows.snapshotSheet(to: url)
+            : AutomationWindows.snapshot(
+              ImageUpscaleSheet(width: image.width, height: image.height).environment(model),
+              size: CGSize(width: 460, height: 310), to: url)
+          log("\(shot ? "PASS" : "FAIL") \(url.path)")
         }
         model.upscalingCanvasImage = false
         if let saved { defaults.set(saved, forKey: "imageUpscaler") } else { defaults.removeObject(forKey: "imageUpscaler") }
-        return finish()
+        if let savedScale { defaults.set(savedScale, forKey: "imageUpscaleScale") } else { defaults.removeObject(forKey: "imageUpscaleScale") }
+        return await finishRemovingScratch()
       }
       // `--upscale-sheet-shots DIR [--clip ID]`: Upscale Video and Export Video with each method
       // chosen, for the clip (or the project's shortest), as PNGs. What was chosen is put back.
@@ -113,17 +176,22 @@ extension Automation {
           picked = await model.history.image(tensorId: source.tensorId, in: model.history.project.name)
         }
         guard let image = picked,
-              let upscaler = value("--seedvr").map(ImageUpscale.Upscaler.seedVR2) ?? value("--method").flatMap(ClipUpscale.Method.init(rawValue:)).map({ ImageUpscale.Upscaler.video($0, $0 == .flashVSR ? .turbo : nil) })
+              let upscaler = value("--kandinsky").flatMap(UpscaleWeights.init(rawValue:)).map(ImageUpscale.Upscaler.kandinsky)
+              ?? value("--seedvr").map(ImageUpscale.Upscaler.seedVR2) ?? value("--method").flatMap(ClipUpscale.Method.init(rawValue:)).map({ ImageUpscale.Upscaler.video($0, $0 == .flashVSR ? .turbo : nil) })
               ?? (value("--upscaler") ?? ImageUpscale.installed.first?.file).map(ImageUpscale.Upscaler.model)
         else {
           log("FAIL no image in \(model.history.project.name), or no upscaler")
-          return finish()
+          return await finishRemovingScratch()
         }
         let scale = value("--scale").flatMap(Int.init) ?? 4
         log("source \(source?.tensorId ?? 0): \(image.width)x\(image.height), \(upscaler) \(scale)x")
         let before = model.queue.recent.count
         let upscaleStarted = Date()
-        let upscale = ImageUpscale(upscaler: upscaler, scale: scale)
+        let upscale = ImageUpscale(upscaler: upscaler, scale: scale, creativity: value("--creativity").flatMap(Int.init))
+        if let problem = upscale.problem(width: image.width, height: image.height) {
+          log("FAIL \(problem)")
+          return await finishRemovingScratch()
+        }
         model.upscale(image: image, item: source, as: upscale)
         while model.queue.recent.count == before || !model.queue.isEmpty {
           try? await Task.sleep(for: .milliseconds(100))
@@ -133,19 +201,20 @@ extension Automation {
               let made = await model.history.image(tensorId: tensorId, in: model.history.project.name)
         else {
           log("FAIL \(model.queue.recent.first.map { "\($0.status)" } ?? "no job") \(model.errorMessage ?? "")")
-          return finish()
+          return await finishRemovingScratch()
         }
         let size = upscale.outputSize(width: image.width, height: image.height)
         let right = made.width == size.width && made.height == size.height
         log(
           "\(right ? "PASS" : "FAIL") image \(result.tensorId): \(made.width)x\(made.height) (sidecar \(result.sidecar.width)x\(result.sidecar.height)) in \(String(format: "%.1f", Date().timeIntervalSince(upscaleStarted)))s, prompt kept: \(result.sidecar.prompt == source?.sidecar.prompt), input \(result.inputTensorId.map(String.init) ?? "none"), \(model.history.items.count) items")
         if let directory = value("--export") {
-          let url = URL(fileURLWithPath: directory).appendingPathComponent("image-\(value("--seedvr") == nil ? value("--method") ?? "model" : "seedvr")-\(scale)x.png")
+          let name = value("--kandinsky").map { "kandinsky-\($0)" } ?? (value("--seedvr") == nil ? value("--method") ?? "model" : "seedvr")
+          let url = URL(fileURLWithPath: directory).appendingPathComponent("image-\(name)-\(scale)x.png")
           try? await model.history.exportPNG(result, to: url)
           let sourceURL = URL(fileURLWithPath: directory).appendingPathComponent("source.png")
           if let source { try? await model.history.exportPNG(source, to: sourceURL) }
         }
-        return finish()
+        return await finishRemovingScratch()
       }
       let clips = model.history.items.filter(\.isVideo)
       // `--export-clip ID`: only export that clip (to `--export DIR`), to retry a failed export.
@@ -513,6 +582,86 @@ extension Automation {
         finish()
       }
     }
+  }
+
+  /// `--kandinsky-states`: each state of Kandinsky ImageSR's folder against what the Upscale Image
+  /// sheet should show. Returns whether anything was wrong.
+  @MainActor static func kandinskySheetStates(in root: URL, log: (String) -> Void) -> Bool {
+    typealias Files = KandinskyImageSRFiles
+    let manager = FileManager.default
+    func sparse(_ path: String, _ bytes: Int64) throws {
+      let url = root.appending(path: path)
+      try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      manager.createFile(atPath: url.path, contents: nil)
+      let handle = try FileHandle(forWritingTo: url)
+      try handle.truncate(atOffset: UInt64(bytes))
+      try handle.close()
+    }
+    func bytes(_ count: Int64) -> String { ByteCountFormatter.string(fromByteCount: count, countStyle: .file) }
+    let companions = Files.companions.map { ($0.path, $0.bytes) }
+    let companionBytes = Files.companionBytes
+    let published = Files.required.reduce(0) { $0 + $1.bytes }
+    let convRot = Files.convRotFile
+    let copy = KandinskyImageSRDownload.eightBitBytes
+    let part: Int64 = 1_000_000_000
+    let notDownloaded = " (not downloaded)", noCopy = " (no 8-bit copy)"
+    // Name, files, then the Full entry's suffix and title, the 8-bit entry's suffix and title.
+    let states: [(String, [(String, Int64)], String, String, String, String)] = [
+      ("nothing", [], notDownloaded, "Download \(bytes(published))", notDownloaded,
+       "Download \(bytes(companionBytes + convRot.bytes))"),
+      ("companions", companions, notDownloaded, "Download \(bytes(published - companionBytes))", notDownloaded,
+       "Download \(bytes(convRot.bytes))"),
+      ("ConvRot only", [(convRot.path, convRot.bytes)], notDownloaded, "Download \(bytes(published))", noCopy,
+       "Download \(bytes(companionBytes))"),
+      ("ConvRot and companions", companions + [(convRot.path, convRot.bytes)], notDownloaded,
+       "Download \(bytes(published - companionBytes))", noCopy, "Make 8-bit Copy (\(bytes(copy)))"),
+      ("a short ConvRot file and companions", companions + [(convRot.path, 10)], notDownloaded,
+       "Download \(bytes(published - companionBytes))", notDownloaded, "Download \(bytes(convRot.bytes))"),
+      ("the published files", Files.required.map { ($0.path, $0.bytes) }, "", "Upscale", noCopy,
+       "Make 8-bit Copy (\(bytes(copy)))"),
+      ("a stopped copy", companions + [(convRot.path, convRot.bytes), (Files.eightBitName + ".part", part)], notDownloaded,
+       "Download \(bytes(published - companionBytes))", noCopy, "Make 8-bit Copy (\(bytes(copy - part)))"),
+      ("the 8-bit copy only", [(Files.eightBitName, copy)], notDownloaded, "Download \(bytes(published))", "",
+       "Download \(bytes(companionBytes))"),
+      ("the 8-bit copy and companions", companions + [(Files.eightBitName, copy)], notDownloaded,
+       "Download \(bytes(published - companionBytes))", "", "Upscale"),
+    ]
+    let saved = Files.folderForChecks
+    defer {
+      Files.folderForChecks = saved
+      KandinskyImageSRDownload.shared.refresh()
+    }
+    Files.folderForChecks = root
+    let download = KandinskyImageSRDownload.shared
+    var failed = false
+    for (name, files, fullSuffix, fullTitle, eightSuffix, eightTitle) in states {
+      do {
+        try? manager.removeItem(at: root)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        for (path, size) in files { try sparse(path, size) }
+      } catch {
+        log("FAIL \(name): couldn't lay out the files: \(error.localizedDescription)")
+        failed = true
+        continue
+      }
+      download.refresh()
+      let shown = UpscaleWeights.allCases.map { weights in
+        (ImageUpscaleSheet.kandinskyLabel(weights, download),
+         ImageUpscaleSheet.kandinskyTitle(ImageUpscaleSheet.kandinskyAction(weights, download), download))
+      }
+      let expected = [
+        ("Kandinsky ImageSR 2.0" + fullSuffix, fullTitle), ("Kandinsky ImageSR 2.0 8-bit" + eightSuffix, eightTitle),
+      ]
+      for (ours, theirs) in zip(shown, expected) {
+        let ok = ours == theirs
+        if !ok { failed = true }
+        log(
+          "\(ok ? "PASS" : "FAIL") \(name): \"\(ours.0)\" -> \"\(ours.1)\""
+            + (ok ? "" : " (expected \"\(theirs.0)\" -> \"\(theirs.1)\")"))
+      }
+    }
+    try? manager.removeItem(at: root)
+    return failed
   }
 }
 
