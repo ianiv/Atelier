@@ -23,7 +23,11 @@
     ///
     ///   Atelier --kandinsky-video-check --reference DUMPS --weights WEIGHTS [--stage geometry|upscaler|dit|kvae-encode|kvae-decode|all]
     ///           [--case E,F] [--attention-workaround on|off] [--kvae-precision encoder16|encoder32,decoder16|decoder32]
-    ///           [--verbose] [--quit]
+    ///           [--eight-bit COPY] [--verbose] [--quit]
+    ///
+    /// `--eight-bit COPY` (a folder `--make-8bit` wrote): `--stage dit` reads the DiT from the 8-bit
+    /// copy (x0 then under 1.5e-2, as accepted for ImageSR's); `--stage all` runs Full and then the
+    /// copy, judging the copy above 40 dB against the official run and reporting it against Full.
     ///
     /// `--stage geometry`: each case's padding, base, tile grid and output size against its
     /// manifest; the ×2.25 bilinear pre-upscale (exact bytes) and the padded pixels against the
@@ -60,7 +64,8 @@
     /// first and last frames:
     ///
     ///   Atelier --kandinsky-video-check --input FILE --weights WEIGHTS [--frames 145] [--start 0] [--scale 2|4|2.25]
-    ///           [--source-size WxH] [--encoder-segment 4…120] [--seed N] [--break-first-decode] [--out DIR] [--quit]
+    ///           [--source-size WxH] [--encoder-segment 4…120] [--seed N] [--break-first-decode] [--eight-bit COPY]
+    ///           [--out DIR] [--quit]
     ///
     /// `--break-first-decode` treats the first decoded tile as broken, so the decoder's float32
     /// fallback runs (the run then continues in float32).
@@ -74,7 +79,14 @@
     /// apart), printing seconds per call and peak memory. Take timings on a Release build:
     ///
     ///   Atelier --kandinsky-video-check --bench --weights WEIGHTS [--frames 121] [--latent 32x48] [--repeats 3]
-    ///           [--attention-workaround on|off] [--quit]
+    ///           [--attention-workaround on|off] [--eight-bit COPY] [--quit]
+    ///
+    /// Makes the 8-bit copy (`KandinskyVSRQuantizer`) of WEIGHTS (only read) in DIR, a temporary
+    /// folder, with the configs copied beside it, then checks what it holds (every tensor the
+    /// networks run, exactly the DiT's block matrices 8-bit SH, nothing else) and that WEIGHTS is
+    /// untouched; `--stop-after N` stops after N tensors (run again to resume):
+    ///
+    ///   Atelier --kandinsky-video-check --make-8bit --weights WEIGHTS --into DIR [--stop-after N] [--quit]
     ///
     /// Never touches the models folder.
     static func kandinskyVideoCheck() {
@@ -93,6 +105,18 @@
       }
       let attentionWorkaround = value("--attention-workaround").map { $0 != "off" }
         ?? KandinskyVSRTransformer.attentionWorkaroundByDefault
+      // `--eight-bit DIR`: the 8-bit copy in DIR (a folder `--make-8bit` wrote).
+      let eightBit = value("--eight-bit").map { URL(fileURLWithPath: $0, isDirectory: true) }
+      if args.contains("--make-8bit") {
+        guard let weights = value("--weights"), let into = value("--into") else {
+          log("FAIL --kandinsky-video-check --make-8bit: pass --weights DIR (only read) and --into DIR (a temporary folder)")
+          return finish()
+        }
+        requireScratch([into], for: "--kandinsky-video-check --make-8bit")
+        return makeVideoEightBit(
+          from: URL(fileURLWithPath: weights, isDirectory: true), into: URL(fileURLWithPath: into, isDirectory: true),
+          stopAfter: value("--stop-after").flatMap(Int.init), log: log, finish: finish)
+      }
       if args.contains("--bench") {
         guard let weights = value("--weights") else {
           log("FAIL --kandinsky-video-check --bench: pass --weights DIR (the published files, only read)")
@@ -139,7 +163,8 @@
         DispatchQueue.global(qos: .userInitiated).async {
           do {
             try KandinskyVSRReferenceCheck.bench(
-              files: KandinskyVSRFiles(root: root, weights: .full), frames: frames, height: latent[0], width: latent[1],
+              files: eightBit.map { KandinskyVSRFiles(root: $0, weights: .eightBit) } ?? KandinskyVSRFiles(root: root, weights: .full),
+              frames: frames, height: latent[0], width: latent[1],
               repeats: repeats, attentionWorkaround: attentionWorkaround, log: log)
           } catch {
             log("FAIL \(error.localizedDescription)")
@@ -167,7 +192,7 @@
           default: .two
           }
         return kandinskyVideoRun(
-          files: KandinskyVSRFiles(root: root, weights: .full), input: input, frames: value("--frames").flatMap(Int.init) ?? 145,
+          files: eightBit.map { KandinskyVSRFiles(root: $0, weights: .eightBit) } ?? KandinskyVSRFiles(root: root, weights: .full), input: input, frames: value("--frames").flatMap(Int.init) ?? 145,
           start: value("--start").flatMap(Int.init) ?? 0, scale: scale,
           sourceSize: value("--source-size")?.split(separator: "x").compactMap { Int($0) },
           encoderSegment: value("--encoder-segment").flatMap(Int.init), seed: value("--seed").flatMap(UInt64.init) ?? 0,
@@ -186,7 +211,7 @@
         var check = KandinskyVSRReferenceCheck(
           files: KandinskyVSRFiles(root: root, weights: .full), directory: URL(fileURLWithPath: reference, isDirectory: true),
           stage: value("--stage") ?? "geometry", cases: value("--case")?.split(separator: ",").map(String.init),
-          attentionWorkaround: attentionWorkaround, verbose: args.contains("--verbose"), log: log)
+          attentionWorkaround: attentionWorkaround, eightBit: eightBit, verbose: args.contains("--verbose"), log: log)
         let precision = value("--kvae-precision") ?? ""
         if precision.contains("encoder16") { check.encoderInHalf = true }
         if precision.contains("encoder32") { check.encoderInHalf = false }
@@ -215,6 +240,103 @@
         }
       }
       downloadVideoCompanions(into: URL(fileURLWithPath: into, isDirectory: true), log: log, finish: finish)
+    }
+
+    /// `--make-8bit`: the 8-bit copy of the published networks in `weights` (only read) into `root`, a
+    /// temporary folder, with the configs copied beside it so the folder counts as installed 8-bit.
+    /// `--stop-after N` stops after N tensors (run again to resume).
+    nonisolated static func makeVideoEightBit(
+      from weights: URL, into root: URL, stopAfter: Int?, log: @escaping @Sendable (String) -> Void,
+      finish: @escaping @Sendable () -> Void
+    ) {
+      DispatchQueue.global(qos: .userInitiated).async {
+        defer { finish() }
+        var failed = false
+        func check(_ ok: Bool, _ message: String) {
+          if !ok { failed = true }
+          log((ok ? "PASS " : "FAIL ") + message)
+        }
+        do {
+          guard KandinskyVSRFiles.missing(.full, in: weights) == nil else {
+            log("FAIL \(weights.path) doesn't hold the published Kandinsky VSR files")
+            return
+          }
+          let manager = FileManager.default
+          for file in KandinskyVSRFiles.companions {
+            let link = root.appending(path: file.path)
+            try manager.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !manager.fileExists(atPath: link.path) { try manager.copyItem(at: weights.appending(path: file.path), to: link) }
+          }
+          let sourceBytes = KandinskyVSRQuantizer.sourceBytes(weights)
+          let destination = root.appending(path: KandinskyVSRFiles.eightBitName)
+          let part = destination.path + ".part"
+          var already = 0
+          if manager.fileExists(atPath: part) {
+            DynamicGraph().openStore(part, flags: .readOnly) { already = $0.keys.count }
+          }
+          log("making the 8-bit copy in \(root.path)" + (already > 0 ? ", resuming a .part with \(already) entries" : ""))
+          let started = Date()
+          var asked = 0
+          var reported = -1
+          let done = try KandinskyVSRQuantizer.quantize(
+            from: weights, into: destination,
+            progress: { fraction in
+              let percent = Int(fraction * 100)
+              if percent / 10 > reported / 10 {
+                reported = percent
+                log("copy \(percent)%")
+              }
+            },
+            shouldContinue: {
+              asked += 1
+              return stopAfter.map { asked <= $0 } ?? true
+            })
+          let seconds = Date().timeIntervalSince(started)
+          guard done else {
+            check(manager.fileExists(atPath: part), String(format: "stopped after %d tensors in %.1fs, the .part kept", stopAfter ?? 0, seconds))
+            check(!manager.fileExists(atPath: destination.path), "no finished copy yet")
+            return
+          }
+          let bytes = ((try? manager.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? nil) ?? 0
+          log(String(format: "copy written in %.1fs: %lld bytes (the published networks: %lld)", seconds, bytes, sourceBytes))
+          check(!manager.fileExists(atPath: part), "the .part was renamed into place")
+          let names = try KandinskyVSRQuantizer.open(weights).map(\.name)
+          var missing: [String] = []
+          var wrongKind: [String] = []
+          var notRotated: [String] = []
+          var extra: [String] = []
+          DynamicGraph().openStore(destination.path, flags: .readOnly) { store in
+            let keys = Set(store.keys)
+            for name in names {
+              guard keys.contains(name) else {
+                missing.append(name)
+                continue
+              }
+              guard let codec = store.codec(for: name) else { continue }
+              let eightBit = codec.contains(.i8x)
+              if eightBit != KandinskyVSRQuantizer.isEightBit(name) { wrongKind.append(name) }
+              guard eightBit else { continue }
+              autoreleasepool {
+                if KandinskyImageSRQuantizer.storedInt8(name, in: store)?.rotated != true { notRotated.append(name) }
+              }
+            }
+            extra = keys.subtracting(names).subtracting([KandinskyVSRQuantizer.sourceKey]).sorted()
+          }
+          let eightBitCount = names.filter(KandinskyVSRQuantizer.isEightBit).count
+          check(missing.isEmpty, "every tensor the networks run is in the copy (\(names.count)); missing \(missing.prefix(3))")
+          check(eightBitCount == 6 * KandinskyVSRConfig.layers && wrongKind.isEmpty, "exactly the DiT's \(eightBitCount) block matrices are 8-bit; wrong: \(wrongKind.prefix(3))")
+          check(notRotated.isEmpty, "the 8-bit matrices are 8-bit SH (rotated by H256); not: \(notRotated.prefix(3))")
+          check(extra.isEmpty, "nothing else is in the copy; extra: \(extra.prefix(3))")
+          check(
+            !names.contains { $0.hasPrefix("_models.0.input_proj.") || $0.contains("mid_output_head") },
+            "the upscaler's unused ×4 trunk copy and training heads are left out")
+          check(KandinskyVSRQuantizer.sourceBytes(weights) == sourceBytes, "the published networks are untouched (\(sourceBytes) bytes)")
+          check(KandinskyVSRFiles.missing(.eightBit, in: root) == nil, "\(root.path) counts as installed 8-bit")
+          log(failed ? "FAIL --kandinsky-video-check --make-8bit" : "PASS --kandinsky-video-check --make-8bit")
+        } catch {
+          log("FAIL \(error.localizedDescription)")
+        }
+      }
     }
 
     /// `--input`: a real clip through `KandinskyVSRUpscaler`, timed, with the crossfades' seam check.
@@ -435,6 +557,8 @@
     var cases: [String]?
     /// MFA attention's Neural Accelerator path off (`ReCaVSRConfig.withAttentionWorkaround`).
     var attentionWorkaround: Bool
+    /// The 8-bit copy's folder: `--stage dit` reads the DiT from it, `--stage all` runs it too.
+    var eightBit: URL?
     /// Whether the KVAE's encoder and decoder convolutions run in half precision.
     var encoderInHalf = KandinskyVSRKVAE.encoderInHalfByDefault
     var decoderInHalf = KandinskyVSRKVAE.decoderInHalfByDefault
@@ -668,7 +792,8 @@
       let c = Self.compare(ours, theirs)
       let key = name.hasPrefix("call0_block") || name.hasPrefix("call1_block") ? String(name.dropFirst(6)) : name
       if c.relative > (results.worst[key]?.0 ?? -1) { results.worst[key] = (c.relative, "\(label).\(name)") }
-      let judged = Self.threshold(name)
+      // 8-bit SH's DiT: 1.5e-2 (as accepted for ImageSR's).
+      let judged = Self.threshold(name).map { eightBit != nil && $0 < 1.5e-2 ? 1.5e-2 : $0 }
       let bad = c.nonFinite > 0 || (judged.map { !(c.relative < $0) } ?? false)
       if bad { results.failed = true }
       if verbose || bad || judged != nil {
@@ -760,9 +885,10 @@
         for (shape, tiles) in shapes.sorted(by: { $0.key.reduce(1, *) < $1.key.reduce(1, *) }) {
           try ReCaVSRConfig.withAttentionWorkaround(attentionWorkaround) {
             let loadStarted = Date()
-            let transformer = try KandinskyVSRTransformer(
-              graph: graph, source: ReCaVSRCheckpoint(files.transformer, label: "Kandinsky VSR"), frames: shape[0],
-              height: shape[1], width: shape[2], inspect: true)
+            let transformer = try Self.withDiTWeights(files: files, eightBit: eightBit, graph: graph) { source in
+              try KandinskyVSRTransformer(
+                graph: graph, source: source, frames: shape[0], height: shape[1], width: shape[2], inspect: true)
+            }
             log(
               String(
                 format: "DiT %d×%d×%d (%d tokens) loaded in %.1fs, memory %.1f GB, attention workaround %@", shape[0], shape[1],
@@ -848,9 +974,11 @@
       try graph.withNoGrad {
         try ReCaVSRConfig.withAttentionWorkaround(attentionWorkaround) {
           let loadStarted = Date()
-          let transformer = try KandinskyVSRTransformer(
-            graph: graph, source: ReCaVSRCheckpoint(files.transformer, label: "Kandinsky VSR"), frames: latentFrames,
-            height: height, width: width)
+          let transformer = try withDiTWeights(
+            files: files, eightBit: files.weights == .eightBit ? files.root : nil, graph: graph
+          ) { source in
+            try KandinskyVSRTransformer(graph: graph, source: source, frames: latentFrames, height: height, width: width)
+          }
           let memory = Automation.footprint()
           log(
             String(
@@ -1223,31 +1351,44 @@
           eps[tile] = Self.floats(
             try ReCaVSRCheckpoint(directory.appending(path: "\(name)/math/tile_\(tile).safetensors"), label: "reference").tensor("eps"))
         }
-        // The checks feed the dumped noise, so the seed doesn't matter here.
-        var upscaler = KandinskyVSRUpscaler(files: files, width: W, height: H, scale: scale, seed: 0)
-        upscaler.attentionWorkaround = attentionWorkaround
-        var ours: [UInt8] = []
-        var timings: [String: Double] = [:]
-        let started = Date()
         let frame = H * W * 3
-        try upscaler.run(
-          count: T, frame: { i in (Array(source[(i * frame)..<((i + 1) * frame)]), W, H) }, progress: { _, _, _ in },
-          shouldContinue: { true }, noise: { _, tile in eps[tile] }, inspect: { _, bytes, _ in ours += bytes },
-          timing: { timings[$0, default: 0] += $1 }, output: { _ in })
-        log(
-          String(
-            format: "%@: %d frames %dx%d at %.2fx in %.1fs (%@)", name, T, W, H, scale.factor, Date().timeIntervalSince(started),
-            timings.sorted { $0.key < $1.key }.map { String(format: "%@ %.1fs", $0.key, $0.value) }.joined(separator: ", ")))
+        func upscale(_ files: KandinskyVSRFiles) throws -> [UInt8] {
+          // The checks feed the dumped noise, so the seed doesn't matter here.
+          var upscaler = KandinskyVSRUpscaler(files: files, width: W, height: H, scale: scale, seed: 0)
+          upscaler.attentionWorkaround = attentionWorkaround
+          var ours: [UInt8] = []
+          var timings: [String: Double] = [:]
+          let started = Date()
+          try upscaler.run(
+            count: T, frame: { i in (Array(source[(i * frame)..<((i + 1) * frame)]), W, H) }, progress: { _, _, _ in },
+            shouldContinue: { true }, noise: { _, tile in eps[tile] }, inspect: { _, bytes, _ in ours += bytes },
+            timing: { timings[$0, default: 0] += $1 }, output: { _ in })
+          log(
+            String(
+              format: "%@ (%@): %d frames %dx%d at %.2fx in %.1fs (%@)", name, files.weights.rawValue, T, W, H, scale.factor,
+              Date().timeIntervalSince(started),
+              timings.sorted { $0.key < $1.key }.map { String(format: "%@ %.1fs", $0.key, $0.value) }.joined(separator: ", ")))
+          return ours
+        }
+        let full = try upscale(files)
+        let eightBitBytes = try eightBit.map { try upscale(KandinskyVSRFiles(root: $0, weights: .eightBit)) }
         for reference in ["math", "official"] {
           let theirs = try ReCaVSRReferenceCheck.bytes(directory.appending(path: "\(name)/\(reference)/video.safetensors"), name: "video_u8")
-          guard theirs.count == ours.count else {
-            log("FAIL \(name): \(ours.count) bytes, \(reference) video_u8 \(theirs.count)")
-            results.failed = true
-            continue
+          for (label, ours, minimum) in [("", full, 38.0)] + (eightBitBytes.map { [("8-bit ", $0, reference == "official" ? 40.0 : 38.0)] } ?? []) {
+            guard theirs.count == ours.count else {
+              log("FAIL \(name): \(ours.count) bytes, \(reference) video_u8 \(theirs.count)")
+              results.failed = true
+              continue
+            }
+            record(
+              psnr: KandinskyImageSRReferenceCheck.psnr(ours.map(Float.init), theirs.map(Float.init), peak: 255),
+              kind: "\(label)video vs \(reference)", label: name, minimum: minimum, into: results)
           }
+        }
+        if let eightBitBytes, eightBitBytes.count == full.count {
           record(
-            psnr: KandinskyImageSRReferenceCheck.psnr(ours.map(Float.init), theirs.map(Float.init), peak: 255),
-            kind: "video vs \(reference)", label: name, minimum: 38, into: results)
+            psnr: KandinskyImageSRReferenceCheck.psnr(eightBitBytes.map(Float.init), full.map(Float.init), peak: 255),
+            kind: "8-bit video vs Full", label: name, minimum: 32, into: results)
         }
       }
     }
@@ -1292,6 +1433,18 @@
           previous = warm
         }
       }
+    }
+
+    /// The DiT's weights: the published checkpoint in `files`, or the 8-bit copy in `eightBit`.
+    static func withDiTWeights<R>(
+      files: KandinskyVSRFiles, eightBit: URL?, graph: DynamicGraph, _ body: (KandinskyWeightSource) throws -> R
+    ) throws -> R {
+      guard let eightBit else { return try body(ReCaVSRCheckpoint(files.transformer, label: "Kandinsky VSR")) }
+      var result: Result<R, Error> = .failure(KandinskyVSRFiles.Failure.missingEightBit)
+      graph.openStore(eightBit.appending(path: KandinskyVSRFiles.eightBitName).path, flags: .readOnly) { store in
+        result = Result { try body(KandinskyVSRQuantizedSource(store: store)) }
+      }
+      return try result.get()
     }
   }
 #endif

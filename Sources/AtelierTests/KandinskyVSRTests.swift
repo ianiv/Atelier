@@ -1,5 +1,6 @@
 @testable import Atelier
 import Foundation
+@preconcurrency import NNC
 import Testing
 
 /// Kandinsky VSR 2.0's geometry, windows and π-Flow against the reference
@@ -401,5 +402,153 @@ struct KandinskyVSRTests {
     // 2 windows of 9 tiles: an encode each, then the DiT and the decoder for every tile.
     let units = KandinskyVSRUpscaler.work(frames: 145, width: 768, height: 512, scale: .two)
     #expect(units == 2 * (1 + 9 * (KandinskyVSRUpscaler.ditUnits + KandinskyVSRUpscaler.decodeUnits)))
+  }
+}
+
+// MARK: - 8-bit copy
+
+extension KandinskyVSRTests {
+  @Test func theCopyQuantizesOnlyTheDiTBlockMatrices() {
+    typealias Q = KandinskyVSRQuantizer
+    let block = "visual_transformer_blocks.3."
+    for matrix in Q.matrices {
+      #expect(Q.isEightBit(block + matrix + ".weight"))
+      #expect(!Q.isFloat32(block + matrix + ".weight"))
+      #expect(!Q.isEightBit(block + matrix + ".bias"))
+    }
+    #expect(Q.matrices.count == 6)
+    // What the DiT runs in float32 stays float32; the KVAE's and the upscaler's go to half precision.
+    for name in [
+      "time_embeddings.in_layer.weight", "pooled_bias", block + "visual_modulation.out_layer.weight",
+      block + "self_attention.query_norm.weight", "visual_embeddings.in_layer.weight", "out_layer.out_layer.weight",
+    ] {
+      #expect(Q.isFloat32(name))
+      #expect(!Q.isEightBit(name))
+    }
+    #expect(!Q.isFloat32("_models.1.mid_input_proj.weight"))
+    #expect(!Q.isEightBit("_models.1.mid_input_proj.weight"))
+    // The upscaler: ×2's own layers and ×4's trunk, without `_models.0`'s copy of it or the heads.
+    for name in ["_models.0.mid_input_proj.weight", "_models.0.x2_branch.0.weight", "_models.1.mid_input_proj.weight",
+                 "_models.1.blocks.4.conv1.weight"]
+    {
+      #expect(Q.isUsedUpscalerTensor(name))
+    }
+    for name in ["_models.0.blocks.4.conv1.weight", "_models.0.mid_output_head.weight", "_models.1.mid_output_head.weight"] {
+      #expect(!Q.isUsedUpscalerTensor(name))
+    }
+  }
+
+  /// A safetensors file of `tensors` (name, dtype, shape, raw bytes).
+  private static func safetensors(_ tensors: [(String, String, [Int], Data)]) -> Data {
+    var header: [String: Any] = [:]
+    var body = Data()
+    for (name, dtype, shape, bytes) in tensors {
+      header[name] = ["dtype": dtype, "shape": shape, "data_offsets": [body.count, body.count + bytes.count]]
+      body.append(bytes)
+    }
+    var json = try! JSONSerialization.data(withJSONObject: header, options: [.sortedKeys])
+    while json.count % 8 != 0 { json.append(0x20) }
+    var length = UInt64(json.count).littleEndian
+    return Data(bytes: &length, count: 8) + json + body
+  }
+
+  /// Small published networks in `root`: a DiT block matrix, its bias and a float32 table; the
+  /// upscaler's used and unused tensors; a KVAE convolution in F32.
+  private static func writeNetworks(in root: URL) throws -> (matrix: String, values: [Float]) {
+    var state: UInt64 = 5
+    func values(_ count: Int) -> [Float] {
+      (0..<count).map { _ in
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return Float(Int(state >> 40) % 2001 - 1000) * 1e-4
+      }
+    }
+    func bf16(_ values: [Float]) -> Data { values.map { UInt16($0.bitPattern >> 16) }.withUnsafeBytes { Data($0) } }
+    let matrix = "visual_transformer_blocks.0.self_attention.to_query.weight"
+    let weights = values(8 * 512).map { Float(bitPattern: $0.bitPattern & 0xFFFF_0000) }
+    let files = KandinskyVSRFiles(root: root, weights: .full)
+    let networks: [(URL, [(String, String, [Int], Data)])] = [
+      (files.transformer, [
+        (matrix, "BF16", [8, 512], bf16(weights)),
+        ("visual_transformer_blocks.0.self_attention.to_query.bias", "BF16", [8], bf16(values(8))),
+        ("time_embeddings.in_layer.weight", "F32", [4, 4], values(16).withUnsafeBytes { Data($0) }),
+      ]),
+      (files.latentUpscaler, [
+        ("_models.0.mid_input_proj.weight", "BF16", [4, 4], bf16(values(16))),
+        ("_models.0.blocks.0.conv1.weight", "BF16", [4, 4], bf16(values(16))),
+        ("_models.1.blocks.0.conv1.weight", "BF16", [4, 4], bf16(values(16))),
+        ("_models.1.mid_output_head.weight", "BF16", [4, 4], bf16(values(16))),
+      ]),
+      (files.vae, [("encoder.conv_in.weight", "F32", [4, 2, 3, 3, 3], values(216).withUnsafeBytes { Data($0) })]),
+    ]
+    for (url, tensors) in networks {
+      try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try safetensors(tensors).write(to: url)
+    }
+    return (matrix, weights)
+  }
+
+  /// The copy holds what the networks run, each as it's stored; a stopped copy resumes, and a
+  /// .part from other weights or another format starts over.
+  @Test func theCopyResumesAndRestarts() throws {
+    typealias Q = KandinskyVSRQuantizer
+    try withTestFolder { root in
+      let (matrix, weights) = try Self.writeNetworks(in: root)
+      let destination = root.appending(path: KandinskyVSRFiles.eightBitName)
+      let part = destination.path + ".part"
+      let expected = [
+        matrix, "visual_transformer_blocks.0.self_attention.to_query.bias", "time_embeddings.in_layer.weight",
+        "_models.0.mid_input_proj.weight", "_models.1.blocks.0.conv1.weight", "encoder.conv_in.weight",
+      ]
+      #expect(Set(try Q.open(root).map(\.name)) == Set(expected))
+      // Stopped after two tensors: the .part keeps them, nothing is in place.
+      var asked = 0
+      #expect(try !Q.quantize(from: root, into: destination, progress: { _ in }, shouldContinue: { asked += 1; return asked <= 2 }))
+      #expect(!FileManager.default.fileExists(atPath: destination.path))
+      #expect(try Q.firstMissing(Array(expected.prefix(2)), in: part) == nil)
+      #expect(try Q.firstMissing(expected, in: part) != nil)
+      // Resumed: the rest is written and the .part renamed into place.
+      var written: [Double] = []
+      #expect(try Q.quantize(from: root, into: destination, progress: { written.append($0) }, shouldContinue: { true }))
+      #expect(written.last == 1)
+      #expect(!FileManager.default.fileExists(atPath: part))
+      #expect(try Q.firstMissing(expected, in: destination.path) == nil)
+      let graph = DynamicGraph()
+      graph.openStore(destination.path, flags: .readOnly) { store in
+        #expect(Set(store.keys) == Set(expected + [Q.sourceKey]))
+        #expect(KandinskyImageSRQuantizer.storedInt8(matrix, in: store)?.rotated == true)
+        #expect(store.read("time_embeddings.in_layer.weight", kind: .CPU)?.dataType == .Float32)
+        #expect(store.read("encoder.conv_in.weight", kind: .CPU)?.dataType == .Float16)
+        // 8-bit SH reads back close to the weights.
+        if let read = store.read(matrix, kind: .CPU, codec: [.ezm7, .i8x]) {
+          let back = Tensor<Float>(from: read)
+          var worst: Float = 0
+          for i in 0..<8 { for j in 0..<512 { worst = max(worst, abs(back[i, j] - weights[i * 512 + j])) } }
+          #expect(worst < 2e-3)
+        } else {
+          Issue.record("no \(matrix)")
+        }
+      }
+      // A .part from other weights or from an older format starts over: its stray entry goes.
+      let bytes = Q.sourceBytes(root)
+      for marker in [
+        Q.marker(sourceBytes: bytes + 1), Tensor<Int32>([Int32(bytes >> 31), Int32(bytes & 0x7fff_ffff), 0], .CPU, .C(3)),
+      ] {
+        try FileManager.default.removeItem(at: destination)
+        try graph.openStore(part) { store in
+          try store.write(Q.sourceKey, tensor: marker, strict: true)
+          try store.write("stray", tensor: Tensor<Float>([1], .CPU, .C(1)), strict: true)
+        }.get()
+        #expect(try Q.quantize(from: root, into: destination, progress: { _ in }, shouldContinue: { true }))
+        graph.openStore(destination.path, flags: .readOnly) { #expect(!$0.keys.contains("stray")) }
+      }
+      // One with this format's marker resumes, keeping what it holds.
+      try FileManager.default.removeItem(at: destination)
+      try graph.openStore(part) { store in
+        try store.write(Q.sourceKey, tensor: Q.marker(sourceBytes: bytes), strict: true)
+        try store.write("stray", tensor: Tensor<Float>([1], .CPU, .C(1)), strict: true)
+      }.get()
+      #expect(try Q.quantize(from: root, into: destination, progress: { _ in }, shouldContinue: { true }))
+      graph.openStore(destination.path, flags: .readOnly) { #expect($0.keys.contains("stray")) }
+    }
   }
 }

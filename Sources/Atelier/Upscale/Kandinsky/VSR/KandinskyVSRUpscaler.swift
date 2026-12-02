@@ -209,24 +209,41 @@ nonisolated struct KandinskyVSRUpscaler {
     }
   }
 
+  /// Runs `body` with the weights a network is read from: the published checkpoint at `url`, or
+  /// for 8-bit the 8-bit copy (`KandinskyVSRQuantizer`), open while `body` loads.
+  func withWeights<R>(
+    graph: DynamicGraph, _ url: URL, label: String, _ body: (KandinskyWeightSource) throws -> R
+  ) throws -> R {
+    guard files.weights == .eightBit else { return try body(ReCaVSRCheckpoint(url, label: label)) }
+    var result: Result<R, Error> = .failure(KandinskyVSRFiles.Failure.missingEightBit)
+    graph.openStore(files.eightBit.path, flags: .readOnly) { store in
+      result = Result { try body(KandinskyVSRQuantizedSource(store: store)) }
+    }
+    return try result.get()
+  }
+
   /// The encoder for this job's padded frames, taking `segment` frames per call after the first.
   func loadEncoder(graph: DynamicGraph, segment: Int) throws -> KandinskyVSRKVAE.Stream {
     let g = geometry
-    return try KandinskyVSRKVAE.encoder(
-      graph: graph, source: ReCaVSRCheckpoint(files.vae, label: "Kandinsky VSR KVAE"), height: g.padded.height,
-      width: g.padded.width, half: encoderInHalf, segment: segment)
+    return try withWeights(graph: graph, files.vae, label: "Kandinsky VSR KVAE") { source in
+      try KandinskyVSRKVAE.encoder(
+        graph: graph, source: source, height: g.padded.height, width: g.padded.width, half: encoderInHalf, segment: segment)
+    }
   }
 
   /// The latent upscaler for the scale and the DiT, for windows of `latentFrames` latents.
   func loadDenoiser(graph: DynamicGraph, latentFrames: Int, workaround: Bool) throws -> Denoiser {
     let g = geometry
-    let upscaler = try KandinskyVSRLatentUpscaler(
-      graph: graph, source: ReCaVSRCheckpoint(files.latentUpscaler, label: "Kandinsky VSR latent upscaler"), scale: scale.tiling,
-      frames: latentFrames, height: g.latentTile.height, width: g.latentTile.width)
-    let transformer = try ReCaVSRConfig.withAttentionWorkaround(workaround) {
-      try KandinskyVSRTransformer(
-        graph: graph, source: ReCaVSRCheckpoint(files.transformer, label: "Kandinsky VSR"), frames: latentFrames,
-        height: g.latentBase.height, width: g.latentBase.width)
+    let upscaler = try withWeights(graph: graph, files.latentUpscaler, label: "Kandinsky VSR latent upscaler") { source in
+      try KandinskyVSRLatentUpscaler(
+        graph: graph, source: source, scale: scale.tiling, frames: latentFrames, height: g.latentTile.height,
+        width: g.latentTile.width)
+    }
+    let transformer = try withWeights(graph: graph, files.transformer, label: "Kandinsky VSR") { source in
+      try ReCaVSRConfig.withAttentionWorkaround(workaround) {
+        try KandinskyVSRTransformer(
+          graph: graph, source: source, frames: latentFrames, height: g.latentBase.height, width: g.latentBase.width)
+      }
     }
     return Denoiser(upscaler: upscaler, transformer: transformer)
   }
@@ -234,9 +251,10 @@ nonisolated struct KandinskyVSRUpscaler {
   /// The decoder for this job's tiles.
   func loadDecoder(graph: DynamicGraph, half: Bool) throws -> KandinskyVSRKVAE.Decoder {
     let g = geometry
-    return try KandinskyVSRKVAE.decoder(
-      graph: graph, source: ReCaVSRCheckpoint(files.vae, label: "Kandinsky VSR KVAE"), height: g.latentBase.height,
-      width: g.latentBase.width, half: half)
+    return try withWeights(graph: graph, files.vae, label: "Kandinsky VSR KVAE") { source in
+      try KandinskyVSRKVAE.decoder(
+        graph: graph, source: source, height: g.latentBase.height, width: g.latentBase.width, half: half)
+    }
   }
 
   /// The encoder's segment length for a window of `frames` (`1 + 4k`) frames: the longest multiple

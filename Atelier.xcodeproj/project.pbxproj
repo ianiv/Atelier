@@ -380,6 +380,7 @@
 		2A8692B7A591E6066FABBA6A /* KandinskyVSRLatentUpscaler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 093E6D6728D9FC0F8A35397B /* KandinskyVSRLatentUpscaler.swift */; };
 		59789577F9A986E35918BEDB /* KandinskyVSRKVAE.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBE9FB4E5596F900D4887F69 /* KandinskyVSRKVAE.swift */; };
 		EF6DDEDAAE2A8F5E618C86A8 /* KandinskyVSRUpscaler.swift in Sources */ = {isa = PBXBuildFile; fileRef = D0123232900623B1934C7128 /* KandinskyVSRUpscaler.swift */; };
+		729341A08F285F17B6EDAA1B /* KandinskyVSRQuantizer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03AFF067D6DAB9B663F7BD95 /* KandinskyVSRQuantizer.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -783,6 +784,7 @@
 		093E6D6728D9FC0F8A35397B /* KandinskyVSRLatentUpscaler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KandinskyVSRLatentUpscaler.swift; sourceTree = "<group>"; };
 		CBE9FB4E5596F900D4887F69 /* KandinskyVSRKVAE.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KandinskyVSRKVAE.swift; sourceTree = "<group>"; };
 		D0123232900623B1934C7128 /* KandinskyVSRUpscaler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KandinskyVSRUpscaler.swift; sourceTree = "<group>"; };
+		03AFF067D6DAB9B663F7BD95 /* KandinskyVSRQuantizer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KandinskyVSRQuantizer.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -1313,6 +1315,7 @@
 		3181B542A8BF594B7739D8AC /* VSR */ = {
 			isa = PBXGroup;
 			children = (
+				03AFF067D6DAB9B663F7BD95 /* KandinskyVSRQuantizer.swift */,
 				D0123232900623B1934C7128 /* KandinskyVSRUpscaler.swift */,
 				CBE9FB4E5596F900D4887F69 /* KandinskyVSRKVAE.swift */,
 				093E6D6728D9FC0F8A35397B /* KandinskyVSRLatentUpscaler.swift */,
@@ -1640,6 +1643,7 @@
 				9F7235B7EFB444178C2B17B8 /* KandinskyDiT.swift in Sources */,
 				3E56CDA0237541DCA2584CB0 /* KandinskyImageSRTransformer.swift in Sources */,
 				D7036F6E5B154DC5B09F40BF /* KandinskyImageSRUpscaler.swift in Sources */,
+				729341A08F285F17B6EDAA1B /* KandinskyVSRQuantizer.swift in Sources */,
 				EF6DDEDAAE2A8F5E618C86A8 /* KandinskyVSRUpscaler.swift in Sources */,
 				59789577F9A986E35918BEDB /* KandinskyVSRKVAE.swift in Sources */,
 				2A8692B7A591E6066FABBA6A /* KandinskyVSRLatentUpscaler.swift in Sources */,
