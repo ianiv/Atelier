@@ -51,6 +51,22 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
   /// 2048×2048 passes 37 GB. Larger than its video limit, which is about time per frame.
   static let flashVSRPixelLimit = 1920 * 1920
 
+  /// Kandinsky ImageSR's largest result, in pixels (provisional): 8192 × 8192 on a Mac, 4096 × 4096
+  /// on iPad. Memory doesn't grow with the size, as it runs one 1024-pixel tile at a time (a
+  /// 15.5–16 GB peak at full precision, 7.9 GB of it weights), except for the float32 accumulator
+  /// on the CPU (16 bytes a pixel: 1 GB at 8192²); time does. Measured on a 48 GB M5 Max
+  /// (2026-12-01, `--kandinsky-image-check --input`, Release): 3.7 s a tile warm, 4.5–5 s for the
+  /// first, 3–5 s to load; 1024² at 4× and 2048² at 2× (25 tiles each) about 1.6 minutes, 1920 ×
+  /// 1080 at 1× (6 tiles) 23 s. So 8192² (121 tiles at any scale) takes about 8 minutes. iPads are
+  /// expected to be about ten times slower a tile.
+  static let kandinskyImagePixelLimit: Int = {
+    #if os(macOS)
+      8192 * 8192
+    #else
+      4096 * 4096
+    #endif
+  }()
+
   /// The upscaler's limit on its result and the grid its sizes keep to; nil when it has no limit
   /// or, for Apple's, only takes fixed scales.
   var sizeLimit: (pixels: Int, grid: Int, description: String)? {

@@ -300,6 +300,7 @@
 		A1F7D2D96F8D4A07AD93EA06 /* KandinskyImageSRVAE.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECE2011E9E694F12BF2169D4 /* KandinskyImageSRVAE.swift */; };
 		9F7235B7EFB444178C2B17B8 /* KandinskyDiT.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EC955BED8E645D3BBD4F6EF /* KandinskyDiT.swift */; };
 		3E56CDA0237541DCA2584CB0 /* KandinskyImageSRTransformer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CA38EF3597C4F51848BE72E /* KandinskyImageSRTransformer.swift */; };
+		D7036F6E5B154DC5B09F40BF /* KandinskyImageSRUpscaler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 53B759C6AB564E67BBB8F131 /* KandinskyImageSRUpscaler.swift */; };
 		BED99A5C051AA9AF61CD72F2 /* AutomationKandinskyImage.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCD0E3B144D0F2E36A4FDB7F /* AutomationKandinskyImage.swift */; };
 		F00D50607CEEC5541A227E76 /* KandinskyImageSRTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10158CE78C6EDDC463DEC36B /* KandinskyImageSRTests.swift */; };
 		3B39EB61034D8D57DC9373DD /* ReCaVSRDownload.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2732EB193DD8D208A0C54CC /* ReCaVSRDownload.swift */; };
@@ -690,6 +691,7 @@
 		ECE2011E9E694F12BF2169D4 /* KandinskyImageSRVAE.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KandinskyImageSRVAE.swift; sourceTree = "<group>"; };
 		0EC955BED8E645D3BBD4F6EF /* KandinskyDiT.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KandinskyDiT.swift; sourceTree = "<group>"; };
 		8CA38EF3597C4F51848BE72E /* KandinskyImageSRTransformer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KandinskyImageSRTransformer.swift; sourceTree = "<group>"; };
+		53B759C6AB564E67BBB8F131 /* KandinskyImageSRUpscaler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KandinskyImageSRUpscaler.swift; sourceTree = "<group>"; };
 		BCD0E3B144D0F2E36A4FDB7F /* AutomationKandinskyImage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationKandinskyImage.swift; sourceTree = "<group>"; };
 		10158CE78C6EDDC463DEC36B /* KandinskyImageSRTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KandinskyImageSRTests.swift; sourceTree = "<group>"; };
 		B2732EB193DD8D208A0C54CC /* ReCaVSRDownload.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReCaVSRDownload.swift; sourceTree = "<group>"; };
@@ -1291,6 +1293,7 @@
 				ECE2011E9E694F12BF2169D4 /* KandinskyImageSRVAE.swift */,
 				0EC955BED8E645D3BBD4F6EF /* KandinskyDiT.swift */,
 				8CA38EF3597C4F51848BE72E /* KandinskyImageSRTransformer.swift */,
+				53B759C6AB564E67BBB8F131 /* KandinskyImageSRUpscaler.swift */,
 			);
 			path = Kandinsky;
 			sourceTree = "<group>";
@@ -1592,6 +1595,7 @@
 				A1F7D2D96F8D4A07AD93EA06 /* KandinskyImageSRVAE.swift in Sources */,
 				9F7235B7EFB444178C2B17B8 /* KandinskyDiT.swift in Sources */,
 				3E56CDA0237541DCA2584CB0 /* KandinskyImageSRTransformer.swift in Sources */,
+				D7036F6E5B154DC5B09F40BF /* KandinskyImageSRUpscaler.swift in Sources */,
 				FDD55D34BA326FA4A99271BF /* FlashVSRDownload.swift in Sources */,
 				81757968C9588EE3EE6A6ECA /* FlashVSRSourceProjection.swift in Sources */,
 				399404404C42798FDF78F390 /* FlashVSRTinyDecoder.swift in Sources */,
