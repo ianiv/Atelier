@@ -51,14 +51,19 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
   /// 2048×2048 passes 37 GB. Larger than its video limit, which is about time per frame.
   static let flashVSRPixelLimit = 1920 * 1920
 
-  /// Kandinsky ImageSR's largest result, in pixels (provisional): 8192 × 8192 on a Mac, 4096 × 4096
-  /// on iPad. Memory doesn't grow with the size, as it runs one 1024-pixel tile at a time (a
-  /// 15.5–16 GB peak at full precision, 7.9 GB of it weights), except for the float32 accumulator
-  /// on the CPU (16 bytes a pixel: 1 GB at 8192²); time does. Measured on a 48 GB M5 Max
-  /// (2026-12-01, `--kandinsky-image-check --input`, Release): 3.7 s a tile warm, 4.5–5 s for the
-  /// first, 3–5 s to load; 1024² at 4× and 2048² at 2× (25 tiles each) about 1.6 minutes, 1920 ×
-  /// 1080 at 1× (6 tiles) 23 s. So 8192² (121 tiles at any scale) takes about 8 minutes. iPads are
-  /// expected to be about ten times slower a tile.
+  /// Kandinsky ImageSR's largest result, in pixels, counted on the padded source (a side shorter
+  /// than a source tile is padded up to one), which is what sets the work: 8192 × 8192 on a Mac,
+  /// 4096 × 4096 on iPad. It runs a 1024-pixel tile at a time in three passes, each network
+  /// loaded for its own (`KandinskyImageSRUpscaler`), so the GPU's memory doesn't grow with the
+  /// size; the CPU's does, by about 22 bytes a result pixel (the float32 accumulator and weights,
+  /// then the half-precision result): about 1.5 GB at 8192², 0.4 GB at 4096². Time grows with the
+  /// tiles: 121 at 8192², whatever the scale. Measured on a 48 GB M5 Max (2026-12-01,
+  /// `--kandinsky-image-check --input`, Release, 1024² at 4×, 25 tiles): peak memory 9.4 GB at
+  /// full precision (7.9 GB of it the DiT's weights; 16.2 GB before the passes were split) and
+  /// 5.6 GB with the 8-bit copy, where the VAE's passes (about 5 GB each) are the peak; about 2 s
+  /// a tile in all (0.35 s encoding, 1.15 s the DiT, 0.35 s decoding), so about 50 seconds for
+  /// 1024² at 4× and about 4 minutes for 8192². iPads are expected to be several times slower a
+  /// tile, and to need the 8-bit copy: 5.6 GB fits the larger iPads' memory limit, 9.4 GB doesn't.
   static let kandinskyImagePixelLimit: Int = {
     #if os(macOS)
       8192 * 8192

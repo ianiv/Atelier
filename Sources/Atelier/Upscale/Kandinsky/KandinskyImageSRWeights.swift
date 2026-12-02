@@ -103,10 +103,10 @@ nonisolated struct KandinskyImageSRFiles {
   /// The companions' size together, for messages.
   static var companionBytes: Int64 { companions.reduce(0) { $0 + $1.bytes } }
 
-  /// Whether `file` is in `root` at its full size.
+  /// Whether `file` is in `root` at its full size (a link counts as the file it points to).
   static func present(_ file: (path: String, bytes: Int64), in root: URL) -> Bool {
     let size = (try? FileManager.default.attributesOfItem(
-      atPath: root.appending(path: file.path).path)[.size] as? Int64) ?? nil
+      atPath: root.appending(path: file.path).resolvingSymlinksInPath().path)[.size] as? Int64) ?? nil
     return size == file.bytes
   }
 

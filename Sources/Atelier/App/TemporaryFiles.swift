@@ -88,11 +88,14 @@ nonisolated enum TemporaryFiles {
     removeEngineFolders(in: temporary, olderThan: 60 * 60)
   }
 
-  /// Every area but Shares emptied; shares outlive a relaunch until `shareLifetime` is up, as a
-  /// share target (an AirDrop waiting to be accepted, an unsent Mail message) may still read one.
+  /// Every area but Shares and Weights emptied; shares outlive a relaunch until `shareLifetime` is
+  /// up, as a share target (an AirDrop waiting to be accepted, an unsent Mail message) may still
+  /// read one. Converted weights go once they're an hour old: another copy of the app (a scripted
+  /// run beside the open app) may be reading one it has just written.
   static func sweepAreasAtLaunch(in root: URL = root) {
-    sweep(Area.allCases.filter { $0 != .shares }, in: root)
+    sweep(Area.allCases.filter { $0 != .shares && $0 != .weights }, in: root)
     sweep([.shares], in: root, olderThan: shareLifetime)
+    sweep([.weights], in: root, olderThan: 60 * 60)
   }
 
   /// What nothing needs once the app is gone. Dragged files stay until the next launch, as the

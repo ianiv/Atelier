@@ -221,11 +221,4 @@ final nonisolated class KandinskyImageSRTransformer {
     return outputs[0].reshaped(format: .NHWC, shape: [grid, grid, C, 2, 2]).permuted(0, 3, 1, 4, 2).copied()
       .reshaped(.NHWC(1, side, side, C))
   }
-
-  /// Throws when `tensor` has an infinity or a NaN: the half-precision matrices overflowed.
-  static func checkFinite(_ tensor: DynamicGraph.Tensor<Float>) throws {
-    let values = tensor.rawValue.toCPU()
-    let finite = values.withUnsafeBytes { raw in raw.bindMemory(to: Float.self).allSatisfy(\.isFinite) }
-    if !finite { throw Failure.nonFinite }
-  }
 }

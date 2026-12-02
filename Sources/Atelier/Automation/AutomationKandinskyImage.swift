@@ -30,21 +30,34 @@
     /// (> 40 dB).
     ///
     /// `--stage dit`: the RoPE table, the baked conditioning, then the DiT on the dumped latents:
-    /// the patch embedding and every dumped block's stream (block 0's insides too) under 5e-3, x0
-    /// under 1e-2, no inf or NaN. `--attention-workaround off` keeps MFA's Neural Accelerator path
-    /// (`ReCaVSRConfig.withAttentionWorkaround`, on by default). On an M5 Max (2026-12-01) that path
-    /// gave no zeros or NaN here, but about 3× the error (worst block 6.4e-3, v 9.3e-3, x0 2.5e-3
-    /// against 3.0e-3, 3.2e-3 and 7.2e-4 with the workaround), past the 5e-3 per-block bound.
+    /// the patch embedding and every dumped block's stream (block 0's insides too) under 5e-3 with
+    /// `--attention-workaround on` (MFA's Neural Accelerator path off,
+    /// `ReCaVSRConfig.withAttentionWorkaround`), under 1e-2 on the app's default fast path, which
+    /// on an M5 Max (2026-12-01) gave about 3× the error (worst block 6.4e-3, v 9.3e-3, x0 2.5e-3
+    /// against 3.0e-3, 3.2e-3 and 7.2e-4); x0 under 1e-2 either way, no inf or NaN.
     ///
     /// `--stage all`: the whole upscaler (`KandinskyImageSRUpscaler`) on each case's input file,
-    /// its finished image above 40 dB against the math reference's and 35 dB against the official
-    /// bf16 run's, as floats and as the truncated bytes the reference saves.
+    /// its finished image above 45 dB against the math reference's and 35 dB against the official
+    /// bf16 run's, as floats and as the truncated bytes the reference saves. With `--eight-bit DIR`
+    /// (a folder `--make-8bit` wrote), each case again with the 8-bit copy, above 32 dB against
+    /// the full-precision result and 35 dB against the official run. `--inject-nonfinite N,…`
+    /// takes those tiles' velocities as broken on their first try, so the fallback to the
+    /// Neural Accelerators off has to happen and the results must still pass.
     ///
-    /// Upscales one image, printing seconds per tile (the first, cold, apart) and peak memory, and
-    /// with `--out DIR` (a temporary folder) writes the result there as a PNG:
+    /// Upscales one image, printing seconds per tile for each pass (the first, cold, apart) and
+    /// peak memory, and with `--out DIR` (a temporary folder) writes the result there as a PNG.
+    /// `--eight-bit DIR` runs the 8-bit copy in DIR (a folder `--make-8bit` wrote):
     ///
-    ///   Atelier --kandinsky-image-check --input FILE --weights WEIGHTS [--scale 1|2|4] [--creativity 0…8]
-    ///           [--out DIR] [--attention-workaround on|off] [--quit]
+    ///   Atelier --kandinsky-image-check --input FILE --weights WEIGHTS [--eight-bit DIR] [--scale 1|2|4]
+    ///           [--creativity 0…8] [--out DIR] [--attention-workaround on|off] [--inject-nonfinite N,…] [--quit]
+    ///
+    /// Makes the 8-bit copy of WEIGHTS' transformer in DIR, a temporary folder (anything else is
+    /// refused, nothing changed), with links to WEIGHTS' configs and VAE so DIR is an installed
+    /// 8-bit folder; WEIGHTS is only read. `--stop-after N` stops after N tensors, leaving the
+    /// `.part`; run again without it to see it resume (it reports how many tensors were already
+    /// written). Checks the copy's size, its tensors and that DIR then counts as installed 8-bit:
+    ///
+    ///   Atelier --kandinsky-image-check --make-8bit --weights WEIGHTS --into DIR [--stop-after N] [--quit]
     ///
     /// Never touches the models folder.
     static func kandinskyImageCheck() {
@@ -61,14 +74,31 @@
       let finish: @Sendable () -> Void = {
         if args.contains("--quit") { Task { @MainActor in AppLifecycle.quit() } }
       }
+      let attentionWorkaround = value("--attention-workaround").map { $0 != "off" }
+        ?? KandinskyImageSRUpscaler.attentionWorkaroundByDefault
+      let inject = Set((value("--inject-nonfinite") ?? "").split(separator: ",").compactMap { Int($0) })
+      let eightBit = value("--eight-bit").map { URL(fileURLWithPath: $0, isDirectory: true) }
+      if args.contains("--make-8bit") {
+        guard let weights = value("--weights"), let into = value("--into") else {
+          log("FAIL --kandinsky-image-check --make-8bit: pass --weights DIR (only read) and --into DIR (a temporary folder)")
+          return finish()
+        }
+        requireScratch([into], for: "--kandinsky-image-check --make-8bit")
+        return makeEightBit(
+          from: KandinskyImageSRFiles(root: URL(fileURLWithPath: weights, isDirectory: true), weights: .full),
+          into: URL(fileURLWithPath: into, isDirectory: true), stopAfter: value("--stop-after").flatMap(Int.init),
+          log: log, finish: finish)
+      }
       if let input = value("--input") {
         guard let weights = value("--weights") else {
           log("FAIL --kandinsky-image-check --input: pass --weights DIR (the published files, only read)")
           return finish()
         }
-        let files = KandinskyImageSRFiles(root: URL(fileURLWithPath: weights, isDirectory: true), weights: .full)
-        guard KandinskyImageSRFiles.missing(.full, in: files.root) == nil else {
-          log("FAIL \(weights) doesn't hold the published Kandinsky ImageSR files")
+        let files =
+          eightBit.map { KandinskyImageSRFiles(root: $0, weights: .eightBit) }
+            ?? KandinskyImageSRFiles(root: URL(fileURLWithPath: weights, isDirectory: true), weights: .full)
+        if let failure = KandinskyImageSRFiles.missing(files.weights, in: files.root) {
+          log("FAIL \(files.root.path): \(failure.localizedDescription)")
           return finish()
         }
         let out = value("--out")
@@ -76,9 +106,7 @@
         return kandinskyImageRun(
           files: files, input: input, scale: value("--scale").flatMap(Int.init) ?? 2,
           creativity: value("--creativity").flatMap(Int.init) ?? KandinskyImageSRConfig.defaultCreativity, out: out,
-          attentionWorkaround: value("--attention-workaround").map { $0 != "off" }
-            ?? KandinskyImageSRUpscaler.attentionWorkaroundByDefault,
-          log: log, finish: finish)
+          attentionWorkaround: attentionWorkaround, inject: inject, log: log, finish: finish)
       }
       if let reference = value("--reference") {
         guard let weights = value("--weights") else {
@@ -98,8 +126,8 @@
             : precision.contains("encoder32") ? true : KandinskyImageSRVAE.defaultEncoderInFloat32,
           decoderInFloat32: precision.contains("decoder16") ? false
             : precision.contains("decoder32") ? true : KandinskyImageSRVAE.defaultDecoderInFloat32,
-          attentionWorkaround: value("--attention-workaround").map { $0 != "off" }
-            ?? KandinskyImageSRUpscaler.attentionWorkaroundByDefault, verbose: args.contains("--verbose"), log: log)
+          attentionWorkaround: attentionWorkaround, eightBit: eightBit, inject: inject, verbose: args.contains("--verbose"),
+          log: log)
         DispatchQueue.global(qos: .userInitiated).async {
           do {
             try check.run()
@@ -125,10 +153,11 @@
       downloadCompanions(into: URL(fileURLWithPath: into, isDirectory: true), log: log, finish: finish)
     }
 
-    /// `--input`: one real image through `KandinskyImageSRUpscaler`, timed, written to `out`.
+    /// `--input`: one real image through `KandinskyImageSRUpscaler` as the app runs it (each
+    /// network loaded for its pass), timed per pass, written to `out`.
     nonisolated static func kandinskyImageRun(
       files: KandinskyImageSRFiles, input: String, scale: Int, creativity: Int, out: String?, attentionWorkaround: Bool,
-      log: @escaping @Sendable (String) -> Void, finish: @escaping @Sendable () -> Void
+      inject: Set<Int>, log: @escaping @Sendable (String) -> Void, finish: @escaping @Sendable () -> Void
     ) {
       DispatchQueue.global(qos: .userInitiated).async {
         defer { finish() }
@@ -138,48 +167,64 @@
             return
           }
           let tiles = KandinskyImageSRTiling.tiles(width: image.width, height: image.height, scale: scale).count
-          log("\(image.width)x\(image.height) at \(scale)x, creativity \(creativity): \(tiles) tiles -> \(image.width * scale)x\(image.height * scale)")
-          let loadStarted = Date()
-          let models = try KandinskyImageSRUpscaler.load(files, attentionWorkaround: attentionWorkaround)
-          let memory = footprint()
           log(
-            String(
-              format: "loaded in %.1fs, memory %.1f GB (peak %.1f GB)", Date().timeIntervalSince(loadStarted),
-              Double(memory.now) / 1e9, Double(memory.peak) / 1e9))
+            "\(image.width)x\(image.height) at \(scale)x, creativity \(creativity), \(files.weights.rawValue), attention workaround \(attentionWorkaround ? "on" : "off"): \(tiles) tiles -> \(image.width * scale)x\(image.height * scale)")
           var upscaler = KandinskyImageSRUpscaler(files: files, scale: scale, creativity: creativity)
           upscaler.attentionWorkaround = attentionWorkaround
+          upscaler.injectNonFinite = inject
+          var passStarted = Date()
           var tileStarted = Date()
-          var seconds: [Double] = []
+          var seconds: [KandinskyImageSRUpscaler.Phase: [Double]] = [:]
+          var phase = KandinskyImageSRUpscaler.Phase.loading
+          var fallbacks: [String] = []
           let started = Date()
+          func memory() -> String {
+            let memory = footprint()
+            return String(format: "memory %.1f GB (peak %.1f GB)", Double(memory.now) / 1e9, Double(memory.peak) / 1e9)
+          }
           let output = try upscaler.run(
-            image: image, models: models,
-            progress: { phase, done, total in
-              guard phase == .upscaling else { return }
-              if done > 0 {
-                seconds.append(Date().timeIntervalSince(tileStarted))
-                let memory = footprint()
-                log(
-                  String(
-                    format: "tile %d/%d in %.2fs, memory %.1f GB (peak %.1f GB)", done, total, seconds.last!,
-                    Double(memory.now) / 1e9, Double(memory.peak) / 1e9))
+            image: image,
+            progress: { now, done, total in
+              if now != phase {
+                log(String(format: "%@ took %.1fs, %@", "\(phase)", Date().timeIntervalSince(passStarted), memory()))
+                phase = now
+                passStarted = Date()
+              } else if done > 0 {
+                seconds[now, default: []].append(Date().timeIntervalSince(tileStarted))
+                if now == .upscaling || done == total {
+                  log(String(format: "%@ tile %d/%d in %.2fs, %@", "\(now)", done, total, seconds[now]!.last!, memory()))
+                }
               }
               tileStarted = Date()
-            }, shouldContinue: { true })
+            }, shouldContinue: { true },
+            fallback: { tile, what in
+              fallbacks.append("tile \(tile) \(what)")
+              log("fallback: tile \(tile)'s \(what) was broken; attention workaround on from here")
+            })
+          log(String(format: "%@ took %.1fs, %@", "\(phase)", Date().timeIntervalSince(passStarted), memory()))
           let total = Date().timeIntervalSince(started)
-          let warm = Array(seconds.dropFirst()).sorted()
-          let mean = warm.isEmpty ? 0 : warm.reduce(0, +) / Double(warm.count)
-          let median = warm.isEmpty ? 0 : warm[warm.count / 2]
+          func summary(_ phase: KandinskyImageSRUpscaler.Phase) -> String {
+            let all = seconds[phase] ?? []
+            let warm = Array(all.dropFirst()).sorted()
+            let mean = warm.isEmpty ? (all.first ?? 0) : warm.reduce(0, +) / Double(warm.count)
+            return String(format: "%@ %.2fs a tile (first %.2fs)", "\(phase)", mean, all.first ?? 0)
+          }
+          let finite = KandinskyImageSRUpscaler.isFinite(Tensor<Float>(from: output))
+          let injected = inject.isEmpty || !fallbacks.isEmpty
           log(
             String(
-              format: "PASS %d tiles in %.1fs after loading: first (cold) %.2fs, then %.2fs a tile (warm mean; median %.2fs); peak memory %.1f GB",
-              seconds.count, total, seconds.first ?? 0, mean, median, Double(peakFootprint()) / 1e9))
+              format: "%@ %d tiles in %.1fs including loading: %@, %@, %@; %.2fs a tile in all; fallbacks %d; peak memory %.2f GB",
+              finite && injected ? "PASS" : "FAIL", tiles, total, summary(.encoding), summary(.upscaling),
+              summary(.decoding), total / Double(max(tiles, 1)), fallbacks.count, Double(peakFootprint()) / 1e9))
+          if !finite { log("FAIL the result isn't finite") }
+          if !injected { log("FAIL --inject-nonfinite didn't make the run fall back") }
           guard let out else { return }
           guard let result = ImageTensor.cgImage(from: output) else {
             log("FAIL couldn't make the image")
             return
           }
           let url = URL(fileURLWithPath: out, isDirectory: true).appending(
-            path: "kandinsky-\(scale)x-c\(creativity)-\(result.width)x\(result.height).png")
+            path: "kandinsky-\(files.weights.rawValue)-\(scale)x-c\(creativity)-\(result.width)x\(result.height).png")
           try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
           guard let destination = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
             log("FAIL couldn't write \(url.path)")
@@ -187,6 +232,90 @@
           }
           CGImageDestinationAddImage(destination, result, nil)
           log(CGImageDestinationFinalize(destination) ? "wrote \(url.path)" : "FAIL couldn't write \(url.path)")
+        } catch {
+          log("FAIL \(error.localizedDescription)")
+        }
+      }
+    }
+
+    /// `--make-8bit`: the 8-bit copy of `files`' transformer written into `root`, a temporary
+    /// folder, with links to `files`' configs and VAE so `root` is an installed 8-bit folder.
+    nonisolated static func makeEightBit(
+      from files: KandinskyImageSRFiles, into root: URL, stopAfter: Int?, log: @escaping @Sendable (String) -> Void,
+      finish: @escaping @Sendable () -> Void
+    ) {
+      DispatchQueue.global(qos: .userInitiated).async {
+        defer { finish() }
+        var failed = false
+        func check(_ ok: Bool, _ message: String) {
+          if !ok { failed = true }
+          log((ok ? "PASS " : "FAIL ") + message)
+        }
+        do {
+          guard KandinskyImageSRFiles.missing(.full, in: files.root) == nil else {
+            log("FAIL \(files.root.path) doesn't hold the published Kandinsky ImageSR files")
+            return
+          }
+          let manager = FileManager.default
+          for file in KandinskyImageSRFiles.companions {
+            let link = root.appending(path: file.path)
+            try manager.createDirectory(at: link.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if (try? manager.destinationOfSymbolicLink(atPath: link.path)) == nil {
+              try manager.createSymbolicLink(at: link, withDestinationURL: files.root.appending(path: file.path))
+            }
+          }
+          let destination = root.appending(path: KandinskyImageSRFiles.eightBitName)
+          let part = destination.path + ".part"
+          var already = 0
+          if manager.fileExists(atPath: part) {
+            DynamicGraph().openStore(part, flags: .readOnly) { already = $0.keys.count }
+          }
+          log("making the 8-bit copy in \(root.path)" + (already > 0 ? ", resuming a .part with \(already) entries" : ""))
+          let started = Date()
+          var asked = 0
+          var reported = -1
+          let done = try KandinskyImageSRQuantizer.quantize(
+            from: files, into: destination,
+            progress: { fraction in
+              let percent = Int(fraction * 100)
+              if percent / 10 > reported / 10 {
+                reported = percent
+                log("copy \(percent)%")
+              }
+            },
+            shouldContinue: {
+              asked += 1
+              return stopAfter.map { asked <= $0 } ?? true
+            })
+          let seconds = Date().timeIntervalSince(started)
+          guard done else {
+            check(manager.fileExists(atPath: part), String(format: "stopped after %d tensors in %.1fs, the .part kept", stopAfter ?? 0, seconds))
+            check(!manager.fileExists(atPath: destination.path), "no finished copy yet")
+            return
+          }
+          let bytes = ((try? manager.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? nil) ?? 0
+          log(String(format: "copy written in %.1fs: %lld bytes", seconds, bytes))
+          check(abs(bytes - KandinskyImageSRQuantizer.expectedBytes) < 150_000_000, "the copy is about 4.0 GB (\(bytes) bytes)")
+          check(!manager.fileExists(atPath: part), "the .part was renamed into place")
+          let source = try ReCaVSRCheckpoint(files.transformer, label: "Kandinsky ImageSR")
+          var missing: [String] = []
+          var wrongKind: [String] = []
+          DynamicGraph().openStore(destination.path, flags: .readOnly) { store in
+            let keys = Set(store.keys)
+            for name in source.names {
+              guard keys.contains(name) else {
+                missing.append(name)
+                continue
+              }
+              guard let codec = store.codec(for: name) else { continue }
+              let eightBit = codec.contains(.i8x)
+              if eightBit != KandinskyImageSRQuantizer.isEightBit(name) { wrongKind.append(name) }
+            }
+          }
+          check(missing.isEmpty, "every published tensor is in the copy (\(source.names.count)); missing \(missing.prefix(3))")
+          check(wrongKind.isEmpty, "exactly the 300 block matrices are 8-bit; wrong: \(wrongKind.prefix(3))")
+          check(KandinskyImageSRFiles.missing(.eightBit, in: root) == nil, "\(root.path) counts as installed 8-bit")
+          log(failed ? "FAIL --kandinsky-image-check --make-8bit" : "PASS --kandinsky-image-check --make-8bit")
         } catch {
           log("FAIL \(error.localizedDescription)")
         }
@@ -249,6 +378,10 @@
     var decoderInFloat32: Bool
     /// MFA attention's Neural Accelerator path off (`ReCaVSRConfig.withAttentionWorkaround`).
     var attentionWorkaround: Bool
+    /// A folder with an 8-bit copy (`--make-8bit`), which `--stage all` runs too.
+    var eightBit: URL?
+    /// Tiles whose velocity `--stage all` takes as broken on the first try.
+    var inject: Set<Int>
     var verbose: Bool
     var log: @Sendable (String) -> Void
 
@@ -275,18 +408,25 @@
       var tiles: [Tile]
     }
 
-    /// Relative L2 each compared tensor must stay under, by name.
-    static func threshold(_ name: String) -> Float {
+    /// Relative L2 each compared tensor must stay under, by name: 5e-3 for the DiT's insides with
+    /// the Neural Accelerator path off, 1e-2 on it (the app's fast path; see `kandinskyImageCheck`).
+    func threshold(_ name: String) -> Float {
       switch name {
       case "x0": 1e-2
       // Reported, not judged: x0 (from v) and the decoded tile's PSNR are.
       case "decoded_raw", "v": 1
-      default: 5e-3
+      case "vae_mean", "lq": 5e-3
+      default: attentionWorkaround ? 5e-3 : 1e-2
       }
     }
 
-    /// Decoded tiles and final images against the math reference, in dB over 0…1.
+    /// Decoded tiles against the math reference, in dB over 0…1.
     static let minimumPSNR = 40.0
+    /// Finished images against the math reference, the official bf16 run, and (8-bit) the
+    /// full-precision result.
+    static let minimumImagePSNR = 45.0
+    static let minimumOfficialPSNR = 35.0
+    static let minimumEightBitPSNR = 32.0
 
     /// Worst relative L2 per tensor name, lowest PSNR per kind, and whether anything failed.
     final class Results {
@@ -340,7 +480,7 @@
       }
       let c = Self.compare(ours, theirs)
       if c.relative > (results.worst[name]?.0 ?? -1) { results.worst[name] = (c.relative, label) }
-      let bad = c.nonFinite > 0 || !(c.relative < Self.threshold(name))
+      let bad = c.nonFinite > 0 || !(c.relative < threshold(name))
       if bad { results.failed = true }
       if verbose || bad {
         log(
@@ -356,6 +496,19 @@
       let bad = !(psnr > minimum)
       if bad { results.failed = true }
       log(String(format: "%@ %@ %@ PSNR %.2f dB (needs > %.0f)", bad ? "BAD" : "ok ", label, kind, psnr, minimum))
+    }
+
+    /// Logs and records that `ours` is within `maxAbs` of `theirs` everywhere, value for value.
+    func record(maxAbs limit: Float, _ what: String, ours: [Float], theirs: [Float], into results: Results) {
+      guard ours.count == theirs.count else {
+        log("FAIL \(what): \(ours.count) values, reference \(theirs.count)")
+        results.failed = true
+        return
+      }
+      let c = Self.compare(ours, theirs)
+      let bad = c.nonFinite > 0 || !(c.maxAbs <= limit)
+      if bad { results.failed = true }
+      log(String(format: "%@ %@ max abs %.3g (needs <= %.0e)", bad ? "BAD" : "ok ", what, c.maxAbs, limit))
     }
 
     static func floats(_ tensor: Tensor<Float>) -> [Float] {
@@ -395,12 +548,14 @@
           let loadStarted = Date()
           let vae = try KandinskyImageSRVAE(
             graph: graph, vae: files.vae, encoderInFloat32: encoderInFloat32, decoderInFloat32: decoderInFloat32)
+          let encoder = try vae.encoder()
+          let decoder = try vae.decoder()
           log(
             String(
               format: "VAE loaded in %.2fs (encoder %@, decoder %@)", Date().timeIntervalSince(loadStarted),
               encoderInFloat32 ? "float32" : "half", decoderInFloat32 ? "float32" : "half"))
           for name in names {
-            try checkVAE(case: name, vae: vae, graph: graph, results: results)
+            try checkVAE(case: name, encoder: encoder, decoder: decoder, graph: graph, results: results)
           }
         case "dit":
           try ReCaVSRConfig.withAttentionWorkaround(attentionWorkaround) {
@@ -417,11 +572,23 @@
             }
           }
         case "all":
-          let loadStarted = Date()
-          let models = try KandinskyImageSRUpscaler.load(files, attentionWorkaround: attentionWorkaround)
-          log(String(format: "loaded in %.1fs, attention workaround %@", Date().timeIntervalSince(loadStarted), attentionWorkaround ? "on" : "off"))
-          for name in names {
-            try checkAll(case: name, models: models, attentionWorkaround: attentionWorkaround, results: results)
+          var full: [String: [Float]] = [:]
+          do {
+            let loadStarted = Date()
+            let models = try KandinskyImageSRUpscaler.load(files)
+            log(String(format: "loaded in %.1fs, attention workaround %@", Date().timeIntervalSince(loadStarted), attentionWorkaround ? "on" : "off"))
+            for name in names {
+              full[name] = try checkAll(case: name, files: files, models: models, results: results)
+            }
+          }
+          if let eightBit {
+            let eightBitFiles = KandinskyImageSRFiles(root: eightBit, weights: .eightBit)
+            let loadStarted = Date()
+            let models = try KandinskyImageSRUpscaler.load(eightBitFiles)
+            log(String(format: "8-bit loaded in %.1fs from %@", Date().timeIntervalSince(loadStarted), eightBit.path))
+            for name in names {
+              try checkAll(case: name, files: eightBitFiles, models: models, fullPrecision: full[name], results: results)
+            }
           }
         default:
           log("FAIL unknown --stage \(stage)")
@@ -443,7 +610,10 @@
     }
 
     /// The tile preparation, the encoder and the decoder against case `name`'s math dumps.
-    func checkVAE(case name: String, vae: KandinskyImageSRVAE, graph: DynamicGraph, results: Results) throws {
+    func checkVAE(
+      case name: String, encoder: KandinskyImageSRVAE.Encoding, decoder: KandinskyImageSRVAE.Decoding,
+      graph: DynamicGraph, results: Results
+    ) throws {
       let manifest = try manifest(name)
       for tile in manifest.tiles {
         let label = "\(name).t\(tile.tile)"
@@ -460,14 +630,11 @@
             Self.floats(crop), channels: 3, width: side, height: side, outputWidth: size, outputHeight: size)
         for i in prepared.indices { prepared[i] = min(max(prepared[i], 0), 1) }
         let pixels = try dump.tensor("tile_pixels")
-        let preparation = Self.compare(prepared, Self.floats(pixels))
-        let badPreparation = !(preparation.maxAbs <= 1e-5)
-        if badPreparation { results.failed = true }
-        log(String(format: "%@ %@ bicubic tile max abs %.3g (needs <= 1e-5)", badPreparation ? "BAD" : "ok ", label, preparation.maxAbs))
+        record(maxAbs: 1e-5, "\(label) bicubic tile", ours: prepared, theirs: Self.floats(pixels), into: results)
 
         let started = Date()
         let input = 2 * Self.channelsLast(pixels, graph: graph) - 1
-        let mean = vae.mean(input)
+        let mean = encoder.mean(input)
         record(
           "vae_mean", label: label, ours: Self.channelsFirst(mean), theirs: Self.floats(try dump.tensor("vae_mean")),
           into: results)
@@ -475,7 +642,7 @@
           "lq", label: label, ours: Self.channelsFirst(KandinskyImageSRConfig.vaeScale * mean),
           theirs: Self.floats(try dump.tensor("lq")), into: results)
         let encoded = Date()
-        let raw = vae.decode(Self.channelsLast(try dump.tensor("x0"), graph: graph))
+        let raw = decoder.decode(Self.channelsLast(try dump.tensor("x0"), graph: graph))
         let ours = Self.channelsFirst(raw)
         record("decoded_raw", label: label, ours: ours, theirs: Self.floats(try dump.tensor("decoded_raw")), into: results)
         let decoded = ours.map { (min(max($0, -1), 1) + 1) / 2 }
@@ -500,10 +667,7 @@
       let cosines = stride(from: 0, to: table.count, by: 2).map { table[$0] }
       let sines = stride(from: 1, to: table.count, by: 2).map { table[$0] }
       for (name, ours) in [("rope_cos", cosines), ("rope_sin", sines)] {
-        let c = Self.compare(ours, Self.floats(try dump.tensor(name)))
-        let bad = !(c.maxAbs <= 1e-5)
-        if bad { results.failed = true }
-        log(String(format: "%@ %@ max abs %.3g (needs <= 1e-5)", bad ? "BAD" : "ok ", name, c.maxAbs))
+        record(maxAbs: 1e-5, name, ours: ours, theirs: Self.floats(try dump.tensor(name)), into: results)
       }
     }
 
@@ -555,42 +719,58 @@
       return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 
-    /// The whole upscaler on case `name`'s input file against both references' final images:
-    /// above 40 dB against the math reference and 35 dB against the official bf16 run, as floats
-    /// and as the truncated bytes the reference saves.
+    /// The whole upscaler on case `name`'s input file (with `files`' weights) against both
+    /// references' final images: above 45 dB against the math reference and 35 dB against the
+    /// official bf16 run, as floats and as the truncated bytes the reference saves; with
+    /// `fullPrecision` (the full-precision result, for an 8-bit run) above 32 dB against that too.
+    /// Returns the finished image, channels first.
+    @discardableResult
     func checkAll(
-      case name: String, models: KandinskyImageSRUpscaler.Models, attentionWorkaround: Bool, results: Results
-    ) throws {
+      case name: String, files: KandinskyImageSRFiles, models: KandinskyImageSRUpscaler.Models,
+      fullPrecision: [Float]? = nil, results: Results
+    ) throws -> [Float]? {
       let manifest = try manifest(name)
+      let label = files.weights == .eightBit ? "\(name) 8-bit" : name
       let input = directory.deletingLastPathComponent().appending(path: "inputs/\(manifest.input)")
       guard let image = Self.image(at: input) else {
         log("FAIL \(name): can't read \(input.path)")
         results.failed = true
-        return
+        return nil
       }
       // The pixels as the upscaler reads them, against the reference's.
       let math = try ReCaVSRCheckpoint(directory.appending(path: "\(name)/math/image.safetensors"), label: "reference")
       if let rgb = FlashVSRImages.rgb(image) {
         let ours = (0..<3).flatMap { c in (0..<(rgb.width * rgb.height)).map { Float(rgb.pixels[$0 * 3 + c]) / 255 } }
-        let c = Self.compare(ours, Self.floats(try math.tensor("source")))
-        let bad = !(c.maxAbs <= 1e-6)
-        if bad { results.failed = true }
-        log(String(format: "%@ %@ source pixels max abs %.3g", bad ? "BAD" : "ok ", name, c.maxAbs))
+        record(maxAbs: 1e-6, "\(name) source pixels", ours: ours, theirs: Self.floats(try math.tensor("source")), into: results)
       }
       guard KandinskyImageSRConfig.timestep(scale: manifest.scale, creativity: manifest.creativity) == manifest.timestep else {
         log("FAIL \(name): creativity \(manifest.creativity) at \(manifest.scale)x isn't timestep \(manifest.timestep)")
         results.failed = true
-        return
+        return nil
       }
       var upscaler = KandinskyImageSRUpscaler(files: files, scale: manifest.scale, creativity: manifest.creativity)
       upscaler.attentionWorkaround = attentionWorkaround
+      upscaler.injectNonFinite = inject
       var finished: Tensor<Float>?
+      var fallbacks = 0
       let started = Date()
       _ = try upscaler.run(
         image: image, models: models, progress: { _, _, _ in }, shouldContinue: { true },
+        fallback: { tile, what in
+          fallbacks += 1
+          log("\(label): fallback at tile \(tile)'s \(what)")
+        },
         inspect: { tap, tensor in if tap == "image" { finished = tensor } })
-      log(String(format: "%@ %d tiles in %.1fs", name, manifest.tiles.count, Date().timeIntervalSince(started)))
-      guard let finished else { throw CancellationError() }
+      log(String(format: "%@ %d tiles in %.1fs", label, manifest.tiles.count, Date().timeIntervalSince(started)))
+      if inject.contains(where: { $0 < manifest.tiles.count }), fallbacks == 0 {
+        log("FAIL \(label): --inject-nonfinite didn't make the run fall back")
+        results.failed = true
+      }
+      guard let finished else {
+        log("FAIL \(label): the upscaler didn't hand out its finished image")
+        results.failed = true
+        return nil
+      }
       // Ours NHWC → the dumps' NCHW.
       let hw = manifest.out_hw[0] * manifest.out_hw[1]
       let values = Self.floats(finished)
@@ -598,17 +778,27 @@
       let bytes = KandinskyImageSRUpscaler.bytes(finished).map(Float.init)
       let official = try ReCaVSRCheckpoint(
         directory.appending(path: "\(name)/official/image.safetensors"), label: "reference")
-      for (reference, dump, minimum) in [("math", math, Self.minimumPSNR), ("official", official, 35.0)] {
+      var references = [("official", official, Self.minimumOfficialPSNR)]
+      if fullPrecision == nil { references.insert(("math", math, Self.minimumImagePSNR), at: 0) }
+      for (reference, dump, minimum) in references {
         record(
-          psnr: Self.psnr(ours, Self.floats(try dump.tensor("image"))), kind: "image vs \(reference)", label: name,
+          psnr: Self.psnr(ours, Self.floats(try dump.tensor("image"))), kind: "image vs \(reference)", label: label,
           minimum: minimum, into: results)
         let theirs = try ReCaVSRReferenceCheck.bytes(
           directory.appending(path: "\(name)/\(reference)/image.safetensors"), name: "image_u8"
         ).map(Float.init)
         record(
-          psnr: Self.psnr(bytes, theirs, peak: 255), kind: "u8 vs \(reference)", label: name, minimum: minimum,
+          psnr: Self.psnr(bytes, theirs, peak: 255), kind: "u8 vs \(reference)", label: label, minimum: minimum,
           into: results)
       }
+      if let fullPrecision {
+        record(
+          psnr: Self.psnr(ours, fullPrecision), kind: "8-bit vs full", label: label, minimum: Self.minimumEightBitPSNR,
+          into: results)
+        // Reported, not judged: how far 8-bit is from the float32 reference.
+        log(String(format: "    %@ image vs math PSNR %.2f dB", label, Self.psnr(ours, Self.floats(try math.tensor("image")))))
+      }
+      return ours
     }
   }
 #endif

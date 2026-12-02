@@ -56,10 +56,14 @@ struct ShareTests {
       touch(root.appending(path: "Shares/old"), age: 2 * TemporaryFiles.shareLifetime)
       touch(root.appending(path: "Drags/recent"))
       touch(root.appending(path: "Exports/recent"))
+      touch(root.appending(path: "Weights/recent"), age: 10 * 60)
+      touch(root.appending(path: "Weights/old"), age: 2 * 60 * 60)
       TemporaryFiles.sweepAreasAtLaunch(in: root)
       #expect(names(root.appending(path: "Shares")) == ["recent"])
       #expect(names(root.appending(path: "Drags")).isEmpty)
       #expect(names(root.appending(path: "Exports")).isEmpty)
+      // Another copy of the app may be reading a store it converted moments ago.
+      #expect(names(root.appending(path: "Weights")) == ["recent"])
     }
   }
 }

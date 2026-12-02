@@ -1,5 +1,6 @@
 @testable import Atelier
 import Foundation
+@preconcurrency import NNC
 import Testing
 
 /// Kandinsky ImageSR 2.0's tables, tiling and resize against the reference
@@ -301,6 +302,52 @@ struct KandinskyImageSRTests {
     #expect(ReCaVSRFiles.Weights.eightBit == UpscaleWeights.eightBit)
     let data = try JSONEncoder().encode([UpscaleWeights.eightBit])
     #expect(String(decoding: data, as: UTF8.self) == "[\"eightBit\"]")
+  }
+
+  // MARK: - 8-bit copy and the attention fallback
+
+  @Test func theCopyQuantizesOnlyTheBlockMatrices() {
+    let block = "visual_transformer_blocks.7."
+    for matrix in ["self_attention.to_query", "self_attention.to_key", "self_attention.to_value", "self_attention.out_layer",
+                   "feed_forward.in_layer", "feed_forward.out_layer"]
+    {
+      #expect(KandinskyImageSRQuantizer.isEightBit(block + matrix + ".weight"))
+      #expect(!KandinskyImageSRQuantizer.isFloat32(block + matrix + ".weight"))
+    }
+    for name in [
+      block + "self_attention.to_query.bias", block + "self_attention.query_norm.weight",
+      block + "visual_modulation_table", "visual_embeddings.in_layer.weight", "out_layer.out_layer.weight",
+    ] {
+      #expect(!KandinskyImageSRQuantizer.isEightBit(name))
+    }
+    // What the DiT runs in float32 stays float32; the matrices' biases go to half precision.
+    for name in [
+      block + "visual_modulation_table", block + "xattn_bias_table", block + "self_attention.key_norm.weight",
+      "time_embed_table", "out_layer.modulation.out_layer.weight", "visual_embeddings.in_layer.bias",
+      "out_layer.out_layer.weight",
+    ] {
+      #expect(KandinskyImageSRQuantizer.isFloat32(name))
+    }
+    #expect(!KandinskyImageSRQuantizer.isFloat32(block + "self_attention.to_query.bias"))
+  }
+
+  @Test func aBrokenVelocityIsCaught() {
+    func tensor(_ values: [Float]) -> Tensor<Float> { Tensor<Float>(values, .CPU, .C(values.count)) }
+    let fine = (0..<1000).map { Float($0 % 7) - 3.5 }
+    #expect(!KandinskyImageSRUpscaler.isBroken(velocity: tensor(fine)))
+    var withNaN = fine
+    withNaN[500] = .nan
+    #expect(KandinskyImageSRUpscaler.isBroken(velocity: tensor(withNaN)))
+    var withInfinity = fine
+    withInfinity[3] = .infinity
+    #expect(KandinskyImageSRUpscaler.isBroken(velocity: tensor(withInfinity)))
+    // A few exact zeros happen; many are MFA's Neural Accelerator symptom.
+    var someZeros = fine
+    for i in 0..<10 { someZeros[i * 50] = 0 }
+    #expect(!KandinskyImageSRUpscaler.isBroken(velocity: tensor(someZeros)))
+    #expect(KandinskyImageSRUpscaler.isBroken(velocity: tensor([Float](repeating: 0, count: 1000))))
+    #expect(!KandinskyImageSRUpscaler.isFinite(tensor(withNaN)))
+    #expect(KandinskyImageSRUpscaler.isFinite(tensor(fine)))
   }
 }
 

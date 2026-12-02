@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 
 /// Downloads Kandinsky ImageSR 2.0's published files from Hugging Face, at the pinned commit
 /// (`KandinskyImageSRFiles.revision`), into the models folder's "Kandinsky-ImageSR-2.0", one at a
@@ -16,7 +17,7 @@ final class KandinskyImageSRDownload {
   private(set) var isDownloaded = KandinskyImageSRFiles.downloaded
   private(set) var hasEightBitCopy = KandinskyImageSRFiles.hasEightBitCopy(in: KandinskyImageSRFiles.folder)
   private(set) var fraction: Double = 0
-  /// Why the last download didn't finish, until another starts.
+  /// Why the last download or 8-bit copy didn't finish, until another starts.
   private(set) var failure: String?
   private var task: Task<Void, Never>?
 
@@ -37,7 +38,8 @@ final class KandinskyImageSRDownload {
   /// Downloads what `weights` needs: only the configs and the VAE when it's 8-bit and the 8-bit
   /// copy is already there, else every published file, the companions first.
   func start(for weights: UpscaleWeights = .full) {
-    guard task == nil else { return }
+    // The copy reads the transformer a download may be replacing.
+    guard task == nil, copying == nil else { return }
     downloading = true
     fraction = 0
     failure = nil
@@ -59,6 +61,56 @@ final class KandinskyImageSRDownload {
 
   func cancel() {
     task?.cancel()
+  }
+
+  // MARK: - 8-bit copy
+
+  /// The 8-bit copy's progress, 0…1; nil when it isn't being written.
+  private(set) var copying: Double?
+  private let stopCopy = StopFlag()
+
+  private final nonisolated class StopFlag: Sendable {
+    let value = Mutex(false)
+  }
+
+  /// The 8-bit copy's expected size, for the button.
+  static let eightBitBytes = KandinskyImageSRQuantizer.expectedBytes
+
+  /// Writes the 8-bit copy of the DiT beside it (`KandinskyImageSRQuantizer`), resuming one that
+  /// was stopped. Not while files are downloading, which may be the transformer it reads.
+  func makeEightBitCopy() {
+    guard copying == nil, task == nil, let files = KandinskyImageSRFiles.installed(.full) else { return }
+    copying = 0
+    failure = nil
+    stopCopy.value.withLock { $0 = false }
+    let progress: @Sendable (Double) -> Void = { value in
+      Task { @MainActor in
+        guard KandinskyImageSRDownload.shared.copying != nil else { return }
+        KandinskyImageSRDownload.shared.copying = value
+      }
+    }
+    Task {
+      do {
+        let done = try await Self.quantize(files, progress: progress) { [stopCopy] in !stopCopy.value.withLock { $0 } }
+        if done { refresh() }
+      } catch {
+        failure = "Couldn't make Kandinsky ImageSR's 8-bit copy: \(error.localizedDescription)"
+      }
+      copying = nil
+    }
+  }
+
+  /// Stops the copy; what's written is kept, and the next copy resumes it.
+  func cancelEightBitCopy() {
+    stopCopy.value.withLock { $0 = true }
+  }
+
+  @concurrent private nonisolated static func quantize(
+    _ files: KandinskyImageSRFiles, progress: @escaping @Sendable (Double) -> Void,
+    shouldContinue: @escaping @Sendable () -> Bool
+  ) async throws -> Bool {
+    try KandinskyImageSRQuantizer.quantize(
+      from: files, into: files.eightBitTransformer, progress: progress, shouldContinue: shouldContinue)
   }
 
   enum Failure: LocalizedError {
