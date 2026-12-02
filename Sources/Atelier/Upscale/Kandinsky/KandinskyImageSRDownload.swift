@@ -74,7 +74,7 @@ final class KandinskyImageSRDownload {
 
   /// Downloads `files` from the pinned commit into `root`, skipping those already there at full
   /// size, reporting the fraction of their bytes done. Each must arrive at its listed size: the
-  /// commit is pinned, so another size means a broken download, and it's left to be fetched again.
+  /// commit is pinned, so another size means a broken download, which is deleted to be fetched again.
   /// `start` uses it, and the scripted check (into a temporary folder).
   static func download(
     _ files: [(path: String, bytes: Int64)], into root: URL, progress: @escaping @MainActor (Double) -> Void
@@ -91,6 +91,8 @@ final class KandinskyImageSRDownload {
         }
         guard KandinskyImageSRFiles.present(file, in: root) else {
           let size = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int64) ?? nil
+          // Not left behind: a truncated 7.9 GB transformer would only take up the models folder.
+          try? FileManager.default.removeItem(at: destination)
           throw Failure.wrongSize(file.path, size, file.bytes)
         }
       }

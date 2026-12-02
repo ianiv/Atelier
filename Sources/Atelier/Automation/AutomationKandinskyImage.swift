@@ -1,19 +1,35 @@
 #if os(macOS)
+  @preconcurrency import Diffusion
   import Foundation
+  @preconcurrency import NNC
 
   extension Automation {
-    /// Checks Kandinsky ImageSR 2.0's files. For now one mode, which downloads only the small
-    /// files every run reads (the configs and the 168 MB VAE, not the 7.9 GB transformer) from the
-    /// pinned commit into DIR, a temporary folder (anything else is refused, nothing changed),
+    /// Checks Kandinsky ImageSR 2.0. Three modes:
+    ///
+    /// Downloads only the small files every run reads (the configs and the 168 MB VAE, not the
+    /// 7.9 GB transformer) from the pinned commit into DIR, a temporary folder (anything else is
+    /// refused, nothing changed; without `--into`, or without any mode flag, it makes its own),
     /// then checks their sizes, that the configs are the bundle Atelier's constants describe
     /// (`KandinskyImageSRConfig.verify`) and what the folder then counts as installed:
     ///
-    ///   Atelier --kandinsky-image-check --download-companions --into DIR [--quit]
+    ///   Atelier --kandinsky-image-check [--download-companions [--into DIR]] [--quit]
+    ///
+    /// Compares the port with the reference harness's dumps (DUMPS: its `dumps` folder, with a
+    /// `manifest.json` and a folder per case), stage by stage against the float32 `math` reference,
+    /// printing max abs, relative L2 and cosine per tensor and PASS or FAIL against the thresholds.
+    /// WEIGHTS is a folder laid out as the model page publishes it, only read:
+    ///
+    ///   Atelier --kandinsky-image-check --reference DUMPS --weights WEIGHTS [--stage vae] [--case A,B]
+    ///           [--vae-precision encoder16|encoder32,decoder16|decoder32] [--verbose] [--quit]
+    ///
+    /// `--stage vae`: the tile preparation (PyTorch's bicubic on the dumped crop), the encoder's
+    /// mean on the dumped tile pixels (relative L2 < 5e-3) and the decoder on the dumped x0
+    /// (> 40 dB).
     ///
     /// Never touches the models folder.
     static func kandinskyImageCheck() {
       let args = CommandLine.arguments
-      let value: (String) -> String? = { name in
+      let value: @Sendable (String) -> String? = { name in
         guard let index = args.firstIndex(of: name), index + 1 < args.count else { return nil }
         return args[index + 1]
       }
@@ -22,19 +38,57 @@
         print(String(format: "[%7.2fs] ", Date().timeIntervalSince(started)) + message)
         fflush(stdout)
       }
-      func finish() { if args.contains("--quit") { AppLifecycle.quit() } }
-      guard args.contains("--download-companions") else {
-        log("FAIL --kandinsky-image-check: pass --download-companions --into DIR")
-        finish()
+      let finish: @Sendable () -> Void = {
+        if args.contains("--quit") { Task { @MainActor in AppLifecycle.quit() } }
+      }
+      if let reference = value("--reference") {
+        guard let weights = value("--weights") else {
+          log("FAIL --kandinsky-image-check --reference: pass --weights DIR (the published files, only read)")
+          return finish()
+        }
+        let files = KandinskyImageSRFiles(root: URL(fileURLWithPath: weights, isDirectory: true), weights: .full)
+        guard KandinskyImageSRFiles.missing(.full, in: files.root) == nil else {
+          log("FAIL \(weights) doesn't hold the published Kandinsky ImageSR files")
+          return finish()
+        }
+        let precision = value("--vae-precision") ?? ""
+        let check = KandinskyImageSRReferenceCheck(
+          files: files, directory: URL(fileURLWithPath: reference, isDirectory: true),
+          stage: value("--stage") ?? "vae", cases: value("--case")?.split(separator: ",").map(String.init),
+          encoderInFloat32: precision.contains("encoder16") ? false
+            : precision.contains("encoder32") ? true : KandinskyImageSRVAE.defaultEncoderInFloat32,
+          decoderInFloat32: precision.contains("decoder16") ? false
+            : precision.contains("decoder32") ? true : KandinskyImageSRVAE.defaultDecoderInFloat32,
+          verbose: args.contains("--verbose"), log: log)
+        DispatchQueue.global(qos: .userInitiated).async {
+          do {
+            try check.run()
+          } catch {
+            log("FAIL \(error.localizedDescription)")
+          }
+          finish()
+        }
         return
       }
-      guard let into = value("--into") else {
-        log("FAIL --kandinsky-image-check --download-companions: pass --into DIR (a temporary folder)")
-        finish()
-        return
+      let into: String
+      if let folder = value("--into") {
+        requireScratch([folder], for: "--kandinsky-image-check --download-companions")
+        into = folder
+      } else {
+        do {
+          into = try ScratchFolders.make("--kandinsky-image-check").path
+        } catch {
+          log("FAIL --kandinsky-image-check: couldn't make a temporary folder: \(error.localizedDescription)")
+          return finish()
+        }
       }
-      requireScratch([into], for: "--kandinsky-image-check --download-companions")
-      let root = URL(fileURLWithPath: into, isDirectory: true)
+      downloadCompanions(into: URL(fileURLWithPath: into, isDirectory: true), log: log, finish: finish)
+    }
+
+    /// `--download-companions`: the configs and the VAE into `root`, a temporary folder.
+    private static func downloadCompanions(
+      into root: URL, log: @escaping @Sendable (String) -> Void, finish: @escaping @Sendable () -> Void
+    ) {
       Task { @MainActor in
         var failed = false
         @MainActor func check(_ ok: Bool, _ message: String) {
@@ -72,6 +126,236 @@
           log("FAIL couldn't download: \(error.localizedDescription)")
         }
         finish()
+      }
+    }
+  }
+
+  /// The comparison `--kandinsky-image-check --reference` runs, against the harness's float32
+  /// `math` dumps (per-layer tolerances; the bf16 `official` run is only compared end to end).
+  nonisolated struct KandinskyImageSRReferenceCheck {
+    var files: KandinskyImageSRFiles
+    var directory: URL
+    var stage: String
+    var cases: [String]?
+    var encoderInFloat32: Bool
+    var decoderInFloat32: Bool
+    var verbose: Bool
+    var log: @Sendable (String) -> Void
+
+    struct Manifest: Decodable {
+      struct Tile: Decodable {
+        var tile: Int
+        var row: Int
+        var col: Int
+        var top: Int
+        var left: Int
+      }
+
+      var input: String
+      var source_hw: [Int]
+      var padded_hw: [Int]
+      var out_hw: [Int]
+      var lq_tile: Int
+      var scale: Int
+      var creativity: Int
+      var timestep: Double
+      var timestep_index: Int
+      var tops: [Int]
+      var lefts: [Int]
+      var tiles: [Tile]
+    }
+
+    /// Relative L2 each compared tensor must stay under, by name.
+    static func threshold(_ name: String) -> Float {
+      switch name {
+      case "x0": 1e-2
+      // Reported, not judged: the decoded tile's PSNR is.
+      case "decoded_raw": 1
+      default: 5e-3
+      }
+    }
+
+    /// Decoded tiles and final images against the math reference, in dB over 0…1.
+    static let minimumPSNR = 40.0
+
+    /// Worst relative L2 per tensor name, lowest PSNR per kind, and whether anything failed.
+    final class Results {
+      var worst: [String: (Float, String)] = [:]
+      var lowestPSNR: [String: (Double, String)] = [:]
+      var failed = false
+    }
+
+    struct Comparison {
+      var maxAbs: Float
+      var relative: Float
+      var cosine: Double
+      var nonFinite: Int
+    }
+
+    static func compare(_ ours: [Float], _ theirs: [Float]) -> Comparison {
+      var maxAbs: Float = 0, diff = 0.0, norm = 0.0, dot = 0.0, ourNorm = 0.0
+      var nonFinite = 0
+      for i in 0..<min(ours.count, theirs.count) {
+        let a = ours[i], b = theirs[i]
+        if !a.isFinite { nonFinite += 1 }
+        let d = abs(a - b)
+        maxAbs = max(maxAbs, d)
+        diff += Double(d) * Double(d)
+        norm += Double(b) * Double(b)
+        ourNorm += Double(a) * Double(a)
+        dot += Double(a) * Double(b)
+      }
+      return Comparison(
+        maxAbs: maxAbs, relative: Float((diff / max(norm, 1e-30)).squareRoot()),
+        cosine: dot / max((norm * ourNorm).squareRoot(), 1e-30), nonFinite: nonFinite)
+    }
+
+    /// PSNR of `ours` against `theirs`, both over 0…`peak`.
+    static func psnr(_ ours: [Float], _ theirs: [Float], peak: Double = 1) -> Double {
+      guard ours.count == theirs.count, !ours.isEmpty else { return -.infinity }
+      var sum = 0.0
+      for i in 0..<ours.count {
+        let d = Double(ours[i]) - Double(theirs[i])
+        sum += d * d
+      }
+      return 10 * log10(peak * peak / max(sum / Double(ours.count), 1e-20))
+    }
+
+    /// Logs and records one comparison of `name` (the tensor's dump name) for `label`.
+    func record(_ name: String, label: String, ours: [Float], theirs: [Float], into results: Results) {
+      guard ours.count == theirs.count else {
+        log("FAIL \(label).\(name): \(ours.count) values, reference \(theirs.count)")
+        results.failed = true
+        return
+      }
+      let c = Self.compare(ours, theirs)
+      if c.relative > (results.worst[name]?.0 ?? -1) { results.worst[name] = (c.relative, label) }
+      let bad = c.nonFinite > 0 || !(c.relative < Self.threshold(name))
+      if bad { results.failed = true }
+      if verbose || bad {
+        log(
+          String(
+            format: "%@ %@.%@ maxabs %.4g relL2 %.3e cos %.6f%@", bad ? "BAD" : "ok ", label, name, c.maxAbs,
+            c.relative, c.cosine, c.nonFinite > 0 ? " NONFINITE \(c.nonFinite)" : ""))
+      }
+    }
+
+    /// Logs and records a PSNR of `kind` that must stay above `minimum`.
+    func record(psnr: Double, kind: String, label: String, minimum: Double, into results: Results) {
+      if psnr < (results.lowestPSNR[kind]?.0 ?? .infinity) { results.lowestPSNR[kind] = (psnr, label) }
+      let bad = !(psnr > minimum)
+      if bad { results.failed = true }
+      log(String(format: "%@ %@ %@ PSNR %.2f dB (needs > %.0f)", bad ? "BAD" : "ok ", label, kind, psnr, minimum))
+    }
+
+    static func floats(_ tensor: Tensor<Float>) -> [Float] {
+      tensor.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+    }
+
+    /// `tensor` (`[1, H, W, C]` on the GPU) as the dumps hold it, NCHW, on the CPU.
+    static func channelsFirst(_ tensor: DynamicGraph.Tensor<Float>) -> [Float] {
+      let s = tensor.shape
+      return floats(
+        tensor.reshaped(format: .NHWC, shape: [s[1] * s[2], s[3]]).transposed(0, 1).copied().rawValue.toCPU())
+    }
+
+    /// A dumped NCHW `[1, C, H, W]` as `[1, H, W, C]` on the GPU.
+    static func channelsLast(_ tensor: Tensor<Float>, graph: DynamicGraph) -> DynamicGraph.Tensor<Float> {
+      let s = tensor.shape
+      return graph.variable(tensor.toGPU(0)).reshaped(format: .NCHW, shape: [s[1], s[2] * s[3]])
+        .transposed(0, 1).copied().reshaped(.NHWC(1, s[2], s[3], s[1]))
+    }
+
+    func run() throws {
+      struct Index: Decodable { var cases: [String: Ignored] }
+      struct Ignored: Decodable { init(from _: Decoder) throws {} }
+      let index = try JSONDecoder().decode(Index.self, from: Data(contentsOf: directory.appending(path: "manifest.json")))
+      let names = (cases ?? index.cases.keys.sorted()).filter { index.cases[$0] != nil }
+      guard !names.isEmpty else {
+        log("FAIL no cases in \(directory.path)")
+        return
+      }
+      try KandinskyImageSRConfig.verify(in: files.root)
+      let results = Results()
+      let graph = DynamicGraph()
+      log("stage \(stage), cases \(names.joined(separator: ", ")), weights \(files.root.path)")
+      try graph.withNoGrad {
+        switch stage {
+        case "vae":
+          let loadStarted = Date()
+          let vae = try KandinskyImageSRVAE(
+            graph: graph, vae: files.vae, encoderInFloat32: encoderInFloat32, decoderInFloat32: decoderInFloat32)
+          log(
+            String(
+              format: "VAE loaded in %.2fs (encoder %@, decoder %@)", Date().timeIntervalSince(loadStarted),
+              encoderInFloat32 ? "float32" : "half", decoderInFloat32 ? "float32" : "half"))
+          for name in names {
+            try checkVAE(case: name, vae: vae, graph: graph, results: results)
+          }
+        default:
+          log("FAIL unknown --stage \(stage)")
+          results.failed = true
+        }
+      }
+      for (name, value) in results.worst.sorted(by: { $0.key < $1.key }) {
+        log(String(format: "worst %@ relL2 %.3e (%@)", name, value.0, value.1))
+      }
+      for (kind, value) in results.lowestPSNR.sorted(by: { $0.key < $1.key }) {
+        log(String(format: "lowest %@ PSNR %.2f dB (%@)", kind, value.0, value.1))
+      }
+      log(String(format: "peak memory %.2f GB", Double(Automation.peakFootprint()) / 1e9))
+      log(results.failed ? "FAIL --kandinsky-image-check --stage \(stage)" : "PASS --kandinsky-image-check --stage \(stage)")
+    }
+
+    func manifest(_ name: String) throws -> Manifest {
+      try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: directory.appending(path: "\(name)/manifest.json")))
+    }
+
+    /// The tile preparation, the encoder and the decoder against case `name`'s math dumps.
+    func checkVAE(case name: String, vae: KandinskyImageSRVAE, graph: DynamicGraph, results: Results) throws {
+      let manifest = try manifest(name)
+      for tile in manifest.tiles {
+        let label = "\(name).t\(tile.tile)"
+        let dump = try ReCaVSRCheckpoint(
+          directory.appending(path: "\(name)/math/tile_\(tile.tile).safetensors"), label: "reference")
+        // PyTorch's bicubic on the dumped crop, clamped, against the dumped tile pixels.
+        let crop = try dump.tensor("lq_crop")
+        let side = manifest.lq_tile
+        let size = KandinskyImageSRConfig.tileSize
+        var prepared =
+          manifest.scale == 1
+          ? Self.floats(crop)
+          : KandinskyImageSRTiling.bicubicTorch(
+            Self.floats(crop), channels: 3, width: side, height: side, outputWidth: size, outputHeight: size)
+        for i in prepared.indices { prepared[i] = min(max(prepared[i], 0), 1) }
+        let pixels = try dump.tensor("tile_pixels")
+        let preparation = Self.compare(prepared, Self.floats(pixels))
+        let badPreparation = !(preparation.maxAbs <= 1e-5)
+        if badPreparation { results.failed = true }
+        log(String(format: "%@ %@ bicubic tile max abs %.3g (needs <= 1e-5)", badPreparation ? "BAD" : "ok ", label, preparation.maxAbs))
+
+        let started = Date()
+        let input = 2 * Self.channelsLast(pixels, graph: graph) - 1
+        let mean = vae.mean(input)
+        record(
+          "vae_mean", label: label, ours: Self.channelsFirst(mean), theirs: Self.floats(try dump.tensor("vae_mean")),
+          into: results)
+        record(
+          "lq", label: label, ours: Self.channelsFirst(KandinskyImageSRConfig.vaeScale * mean),
+          theirs: Self.floats(try dump.tensor("lq")), into: results)
+        let encoded = Date()
+        let raw = vae.decode(Self.channelsLast(try dump.tensor("x0"), graph: graph))
+        let ours = Self.channelsFirst(raw)
+        record("decoded_raw", label: label, ours: ours, theirs: Self.floats(try dump.tensor("decoded_raw")), into: results)
+        let decoded = ours.map { (min(max($0, -1), 1) + 1) / 2 }
+        record(
+          psnr: Self.psnr(decoded, Self.floats(try dump.tensor("decoded"))), kind: "decoded tile", label: label,
+          minimum: Self.minimumPSNR, into: results)
+        log(
+          String(
+            format: "%@ encode %.2fs, decode %.2fs", label, encoded.timeIntervalSince(started),
+            Date().timeIntervalSince(encoded)))
+        graph.garbageCollect()
       }
     }
   }

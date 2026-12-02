@@ -14,6 +14,9 @@ nonisolated enum TemporaryFiles {
     case quickLook = "QuickLook"
     /// What agents generate when they don't say where to save it.
     case agent = "Agent"
+    /// Weights converted for one load (Kandinsky ImageSR's VAE), read back and removed at once;
+    /// what a crash leaves goes at the next launch.
+    case weights = "Weights"
   }
 
   /// A drag's receiver reads the file when the drag ends; well after that, nothing needs it.
