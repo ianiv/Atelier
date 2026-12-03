@@ -1128,8 +1128,7 @@ nonisolated enum EntryAudio {
     let rate = format.sampleRate
     guard rate.isFinite, rate >= 1_000, rate <= 768_000, file.length > 0,
           Double(file.length) / rate <= Project.maximumEntryAudioSeconds,
-          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length)),
-          (try? file.read(into: buffer)) != nil, let data = buffer.floatChannelData, buffer.frameLength > 0
+          let buffer = AudioClip.readAll(file), let data = buffer.floatChannelData
     else { return nil }
     let channels = min(Int(format.channelCount), 2)
     let count = Int(buffer.frameLength)

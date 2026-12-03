@@ -1,6 +1,7 @@
 @testable import Atelier
 import CoreGraphics
 import Foundation
+@preconcurrency import NNC
 import Testing
 
 /// Changing the moodboard as a whole (`Moodboard.move`, `Moodboard.set`): the order is the order
@@ -103,5 +104,32 @@ struct MoodboardTests {
     // An empty board: the front.
     #expect(Moodboard.insertionIndex(for: .after(nil), board: [image], videos: [], anchors: []) == 0)
     _ = v2
+  }
+
+  /// An audio entry's sound is the whole file, to its last frame, through History and back: a
+  /// Float32 WAV, which one read stops short of, as much as any other.
+  @Test func entryAudioReadsTheWholeFile() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "MoodboardTests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for (channels, count, rate) in [(1, 48_000, 16_000), (2, 96_001, 32_000)] {
+      let values = (0..<(channels * count)).map { Float($0 % 997) / 997 - 0.5 }
+      let source = folder.appending(path: "source-\(channels).wav")
+      try AudioClip.writeWAV(Tensor<Float>(values, .CPU, .WC(channels, count)), sampleRate: rate, to: source)
+      let read = try #require(EntryAudio.samples(of: source))
+      #expect(read.sampleRate == rate)
+      #expect(Array(read.samples.shape) == [channels, count])
+      #expect(read.samples.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) } == values)
+      // As opening the entry brings it back onto the board.
+      let restored = folder.appending(path: "restored-\(channels).wav")
+      try EntryAudio.write(read.samples, sampleRate: read.sampleRate, to: restored)
+      let item = try #require(Moodboard.audioItem(file: restored, name: "voice.wav"))
+      guard case .audio(let audio) = item.kind else {
+        Issue.record("not an audio entry")
+        continue
+      }
+      #expect(audio.duration == Double(count) / Double(rate))
+      #expect(EntryAudio.samples(of: restored).map { Array($0.samples.shape) } == [channels, count])
+    }
   }
 }

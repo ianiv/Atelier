@@ -143,11 +143,7 @@ final class AudioClip {
 
   /// The file's loudness in `bins` bins, 0 to 1 (the moodboard's audio entries draw it too).
   nonisolated static func waveform(of file: AVAudioFile, bins: Int) -> [Float] {
-    let format = file.processingFormat
-    let frames = AVAudioFrameCount(file.length)
-    guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
-          (try? file.read(into: buffer)) != nil, let channel = buffer.floatChannelData?[0]
-    else { return [] }
+    guard let buffer = readAll(file), let channel = buffer.floatChannelData?[0] else { return [] }
     let count = Int(buffer.frameLength)
     let perBin = max(count / bins, 1)
     var levels = (0..<bins).map { bin -> Float in
@@ -160,6 +156,30 @@ final class AudioClip {
     let top = levels.max() ?? 1
     if top > 0 { levels = levels.map { $0 / top } }
     return levels
+  }
+
+  /// All of `file` from its start, in its processing format; nil when it won't read or has no
+  /// frames. One `read(into:)` may stop short of the end (a Float32 WAV, read with no conversion,
+  /// stops at a multiple of 1,024 frames), so it reads on until the end or a read that brings none.
+  nonisolated static func readAll(_ file: AVAudioFile) -> AVAudioPCMBuffer? {
+    let format = file.processingFormat
+    guard file.length > 0, file.length <= AVAudioFramePosition(AVAudioFrameCount.max),
+          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length)),
+          let data = buffer.floatChannelData
+    else { return nil }
+    file.framePosition = 0
+    guard (try? file.read(into: buffer)) != nil else { return nil }
+    while buffer.frameLength < buffer.frameCapacity {
+      let start = Int(buffer.frameLength)
+      guard let rest = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: buffer.frameCapacity - buffer.frameLength),
+            (try? file.read(into: rest)) != nil, rest.frameLength > 0, let read = rest.floatChannelData
+      else { break }
+      for channel in 0..<Int(format.channelCount) {
+        (data[channel] + start).update(from: read[channel], count: Int(rest.frameLength))
+      }
+      buffer.frameLength += rest.frameLength
+    }
+    return buffer.frameLength > 0 ? buffer : nil
   }
 
   /// 32-bit float WAV, the samples as they are.
