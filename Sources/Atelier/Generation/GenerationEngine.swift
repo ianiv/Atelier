@@ -287,6 +287,11 @@ actor GenerationEngine {
       models: [request.model] + (request.configuration.refinerModel.map { [$0] } ?? []),
       loras: request.configuration.loras.compactMap(\.file)))
     let pipeline = try await pipeline(for: request.model)
+    // A LoRA listed for both MiniMax H3 Image and H3 video has one version in the engine's table;
+    // it's pointed at this run's model's before the engine filters LoRAs by version. Runs here on
+    // whichever device does the job, from that device's custom_lora.json.
+    let (model, refiner, loras) = (request.model, request.configuration.refinerModel, request.configuration.loras.compactMap(\.file))
+    await MainActor.run { LoRAVersions.prepare(model: model, refiner: refiner, loras: loras) }
     await applyPerformanceSettings(using: pipeline)
     await dropCachedModelsIfInputsChanged(request)
     await Self.logWeightsCache("before", request.model)

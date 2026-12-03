@@ -105,7 +105,7 @@ final class CreateModel {
     return loras.compactMap { file in
       guard seen.insert(file).inserted, let lora = catalog.first(where: { $0.file == file }) else { return nil }
       let words = TriggerWords.words(fromPrefix: lora.prefix)
-      return words.isEmpty ? nil : TriggerWords.Source(file: file, words: words, applies: compatible.contains(lora.family))
+      return words.isEmpty ? nil : TriggerWords.Source(file: file, words: words, applies: lora.fits(compatible))
     }
   }
 
@@ -228,8 +228,11 @@ final class CreateModel {
         MediaGenerationResolvedModel(file: $0.file, name: $0.name, description: "", version: $0.version, isDownloaded: true)
       },
       loras: catalog.loras.map {
-        // Only its name, family and weight are read here: it lives on the server.
-        ModelLibrary.LoRA(name: $0.name, file: $0.file, prefix: $0.prefix, version: $0.version, size: 1, registry: URL(filePath: "/"), weight: $0.weight)
+        // Only its name, families and weight are read here: it lives on the server. The other
+        // versions it's for come from the server, so they're checked as a file's would be.
+        ModelLibrary.LoRA(
+          name: $0.name, file: $0.file, prefix: $0.prefix, version: $0.version, size: 1, registry: URL(filePath: "/"), weight: $0.weight,
+          alsoVersions: LoRAVersions.alsoVersions(primary: $0.version, raw: $0.alsoVersions))
       },
       files: catalog.files, upscalers: catalog.upscalers, features: catalog.features)
     reconcileModel()
