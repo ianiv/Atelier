@@ -10,7 +10,7 @@ extension Automation {
   ///
   ///   Atelier --upscale-check --project NAME [--method flashVSR|recaVSR|kandinskyVSR|system] [--scale 2|2.25|4]
   ///           [--variant turbo|base] [--weights full|eightBit] [--clip ID] [--frames N] [--export DIR]
-  ///           [--kandinsky-vsr-folder DIR] [--input-clip FILE [--start N] [--source-size WxH]]
+  ///           [--kandinsky-vsr-folder DIR] [--input-clip FILE [--start N] [--source-size WxH]] [--recheck-sizes]
   ///           [--export-clip ID|latest] [--image] [--upscaler FILE] [--seedvr FILE] [--limit-pixels N]
   ///           [--kandinsky full|eightBit --kandinsky-folder DIR [--creativity N]] [--input-image FILE]
   ///           [--image-sheet-shots DIR --input-image FILE [--kandinsky-folder DIR]] [--upscale-sheet-shots DIR] [--quit]
@@ -35,6 +35,9 @@ extension Automation {
   /// folders are refused. `--input-clip FILE` first puts `--frames` frames of FILE (from `--start`,
   /// at `--source-size` when given) into the project as a clip of its own, and upscales that: the
   /// project must be a scratch one, named `kvsr-…`, which is deleted when the check ends.
+  /// `--recheck-sizes` then checks that the result's exact size goes on (it's off the 64-pixel grid
+  /// at ×2.25): History records it, a Fast upscale of it starts from it, and a timeline starting
+  /// with it takes it and exports at it.
   ///
   /// `--kandinsky-vsr-states DIR` does for Kandinsky VSR what `--kandinsky-states` does for
   /// ImageSR: lays out its files in each state the video upscale controls tell apart and checks
@@ -334,10 +337,13 @@ extension Automation {
       // What the Queue's progress counted: the largest total and the steps seen.
       var totalSteps = 0
       var stepsSeen = Set<Int>()
+      // How often it went back to Preparing once a step was counted (a network loading).
+      var preparingAgain = 0
       while model.queue.recent.count == before || !model.queue.isEmpty {
         if case .running(let text) = model.phase, text != lastPhase {
           lastPhase = text
           log(text)
+          if text == "Preparing…", stepsSeen.contains(where: { $0 > 0 }) { preparingAgain += 1 }
         }
         if model.totalSteps > 0 {
           totalSteps = max(totalSteps, model.totalSteps)
@@ -377,6 +383,45 @@ extension Automation {
           frames: out.frames.count, width: source.sidecar.width, height: source.sidecar.height, scale: kandinskyScale)
         let ok = totalSteps == units && stepsSeen.count > 2
         log("\(ok ? "PASS" : "FAIL") the Queue counted \(totalSteps) units (expected \(units)), \(stepsSeen.count) distinct steps seen")
+        log("\(preparingAgain == 0 ? "PASS" : "FAIL") it stayed upscaling once started (back to Preparing \(preparingAgain) times)")
+      }
+      // `--recheck-sizes`: the result's own size goes on: History records it exactly, a Fast
+      // upscale of it starts from it, and a timeline starting with it takes it.
+      if args.contains("--recheck-sizes") {
+        let recorded = (result.sidecar.width, result.sidecar.height)
+        log("\(recorded == (expected.width, expected.height) ? "PASS" : "FAIL") History records the result at \(recorded.0)x\(recorded.1) (its frames \(expected.width)x\(expected.height))")
+        if let fast = ClipUpscale.offeredScales(width: expected.width, height: expected.height, method: .system).first {
+          let again = model.queue.recent.count
+          await model.upscale(result, method: .system, scale: fast)
+          while model.queue.recent.count == again || !model.queue.isEmpty {
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          let wanted = ClipUpscale.outputSize(width: expected.width, height: expected.height, scale: fast, method: .system)
+          if case .finished(let id) = model.queue.recent.first?.status, let second = model.history.item(tensorId: id),
+             let frame = await model.history.image(tensorId: id, in: model.history.project.name)
+          {
+            let ok = frame.width == wanted.width && frame.height == wanted.height
+              && second.sidecar.width == wanted.width && second.sidecar.height == wanted.height
+            log("\(ok ? "PASS" : "FAIL") a Fast \(ClipUpscale.label(fast)) upscale of it makes \(frame.width)x\(frame.height), recorded \(second.sidecar.width)x\(second.sidecar.height) (expected \(wanted.width)x\(wanted.height))")
+          } else {
+            log("FAIL the Fast upscale of it: \(model.queue.recent.first.map { "\($0.status)" } ?? "no job")")
+          }
+        } else {
+          log("SKIP Apple Super Resolution offers no scale at \(expected.width)x\(expected.height) here")
+        }
+        do {
+          let composition = try await TimelineComposition.make(clip: result, history: model.history)
+          let url = FileManager.default.temporaryDirectory.appending(path: "atelier-recheck-\(UUID().uuidString).mp4")
+          defer { try? FileManager.default.removeItem(at: url) }
+          try await composition.export(to: url, codec: .current, title: "Check") { _ in }
+          let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first
+          let size = try await track?.load(.naturalSize) ?? .zero
+          let ok = composition.width == expected.width && composition.height == expected.height
+            && Int(size.width) == expected.width && Int(size.height) == expected.height
+          log("\(ok ? "PASS" : "FAIL") a timeline starting with it is \(composition.width)x\(composition.height) and exports at \(Int(size.width))x\(Int(size.height))")
+        } catch {
+          log("FAIL a timeline starting with it: \(error.localizedDescription)")
+        }
       }
       if let directory = value("--export") {
         let url = URL(fileURLWithPath: directory).appendingPathComponent(

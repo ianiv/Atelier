@@ -15,11 +15,12 @@ struct UpscaleSheet: View {
   @AppStorage("upscaleReCaVSRWeights") private var weights = ReCaVSRFiles.Weights.full
 
   var body: some View {
-    let sidecar = item.sidecar
+    // The frames' size: an imported video's own, a generated one's exact size (`ProjectMapping.size`).
+    let size = CreateModel.clipSize(of: item)
     let controls = UpscaleControls(
-      width: sidecar.width, height: sidecar.height,
+      width: size.width, height: size.height,
       method: Binding(get: { method }, set: { if let new = $0 { method = new } }), scale: $scale,
-      variant: $variant, weights: $weights, server: create.runTargetUpscalers)
+      variant: $variant, weights: $weights, heldFrames: item.clip?.frameCount, server: create.runTargetUpscalers)
     VStack(alignment: .leading, spacing: 12) {
       Text("Upscale Video").font(.headline)
       controls
@@ -418,6 +419,9 @@ struct UpscaleControls: View {
   @Binding var weights: ReCaVSRFiles.Weights
   /// A None choice before Quality and Fast, for exporting as it is.
   let offersNone: Bool
+  /// The clip's frames, for an upscale into History, which holds them all (Kandinsky VSR's
+  /// memory grows with them); nil for an export, which streams.
+  let heldFrames: Int?
   /// Where it would run, when that's a server: what it has decides, not what's on this device.
   let server: (name: String, upscalers: RemoteUpscalers)?
   private var download = FlashVSRDownload.shared
@@ -430,8 +434,9 @@ struct UpscaleControls: View {
   init(
     width: Int, height: Int, method: Binding<ClipUpscale.Method?>, scale: Binding<Double>,
     variant: Binding<FlashVSRFiles.Variant>, weights: Binding<ReCaVSRFiles.Weights>, offersNone: Bool = false,
-    server: (name: String, upscalers: RemoteUpscalers)? = nil
+    heldFrames: Int? = nil, server: (name: String, upscalers: RemoteUpscalers)? = nil
   ) {
+    self.heldFrames = heldFrames
     self.server = server
     self.width = width
     self.height = height
@@ -449,6 +454,12 @@ struct UpscaleControls: View {
     if server != nil, method == .system {
       let here = ClipUpscale.offeredScales(width: width, height: height, method: .system)
       return here.isEmpty ? ClipUpscale.scales.map(Double.init) : here
+    }
+    // Kandinsky VSR's limit is the memory of the Mac that runs it: a server's own, or none when
+    // it doesn't say (it checks when the job arrives).
+    if let server, method == .kandinskyVSR {
+      return ClipUpscale.offeredScales(
+        width: width, height: height, method: .kandinskyVSR, kandinskyLimit: server.upscalers.kandinskyVSRPixelLimit ?? .max)
     }
     return method.map { ClipUpscale.offeredScales(width: width, height: height, method: $0) } ?? []
   }
@@ -487,13 +498,13 @@ struct UpscaleControls: View {
         guard (server.upscalers.kandinskyVSR ?? []).contains(weights) else {
           return "\(server.name) doesn't have Kandinsky VSR \(weights.title). Set it up there."
         }
-        return scales.contains(scale) ? nil : "That's too large for Kandinsky VSR."
+        return scales.contains(scale) ? nil : "That's too large for Kandinsky VSR on \(server.name)."
       }
     }
     let kandinsky = kandinsky
     return ClipUpscale.problem(
       width: width, height: height, scale: scale, method: method, variant: variant, weights: weights,
-      kandinskyMissing: { kandinsky.missing[$0] })
+      frames: heldFrames, kandinskyMissing: { kandinsky.missing[$0] })
   }
 
   /// The caption under the method picker.

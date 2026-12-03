@@ -68,10 +68,11 @@ nonisolated struct KandinskyVSRQuantizedSource: KandinskyWeightSource {
 /// to be there before the finished file is renamed into place.
 nonisolated enum KandinskyVSRQuantizer {
   enum Failure: LocalizedError {
-    case incomplete(String), outOfRange(String)
+    case incomplete(String), outOfRange(String), sharedName(String)
 
     var errorDescription: String? {
       switch self {
+      case .sharedName(let name): "Two of Kandinsky VSR's networks have a tensor named \(name); the copy keeps one name each."
       case .incomplete(let name): "The 8-bit copy came out without \(name). Make it again."
       case .outOfRange(let name): "Kandinsky VSR's \(name) doesn't fit half precision."
       }
@@ -118,7 +119,8 @@ nonisolated enum KandinskyVSRQuantizer {
   }
 
   /// The tensors the copy holds from each published file in `root`, in order (DiT, upscaler, KVAE),
-  /// with a reader for each in float32.
+  /// with a reader for each in float32. The copy keeps them under their own names in one store, so
+  /// a name two of them share stops it (`sharedName`) rather than one silently standing for both.
   static func open(_ root: URL) throws -> [(name: String, read: () throws -> Tensor<Float>)] {
     let files = KandinskyVSRFiles(root: root, weights: .full)
     var entries: [(name: String, read: () throws -> Tensor<Float>)] = []
@@ -132,6 +134,8 @@ nonisolated enum KandinskyVSRQuantizer {
       let checkpoint = try ReCaVSRCheckpoint(url, label: label)
       entries += checkpoint.names.filter(keep).map { name in (name, { try checkpoint.tensor(name) }) }
     }
+    var seen = Set<String>()
+    for entry in entries where !seen.insert(entry.name).inserted { throw Failure.sharedName(entry.name) }
     return entries
   }
 

@@ -672,7 +672,7 @@ actor GenerationEngine {
       // its size is checked against this Mac's memory.
       if let problem = ClipUpscale.problem(
         width: first.width, height: first.height, scale: upscale.factor, method: .kandinskyVSR,
-        weights: upscale.weights ?? .full)
+        weights: upscale.weights ?? .full, frames: frames.count)
       {
         throw KandinskyVSRUpscaler.Failure.cantRun(problem)
       }
@@ -682,12 +682,16 @@ actor GenerationEngine {
         scale: scale, seed: UInt64(request.seed))
       return try await onEngineQueue { shouldContinue in
         var tensors: [Tensor<FloatType>] = []
+        // Once it's started, a network loading for the next pass doesn't send the Queue back to
+        // Preparing: it stays upscaling at the units done.
+        var started = false
         try upscaler.run(
           count: frames.count, frame: { FlashVSRImages.rgb(frames[$0]) },
           // Every unit of its work (each window's encode, each tile's DiT and decode), weighted by
           // time, so the Queue's time left follows it.
           progress: { phase, done, total in
-            progress(.state(phase == .loading ? .preparing : .generating(step: done, totalSteps: total)))
+            if phase == .upscaling { started = true }
+            progress(.state(started ? .generating(step: done, totalSteps: total) : .preparing))
           },
           shouldContinue: shouldContinue
         ) { tensors.append($0) }

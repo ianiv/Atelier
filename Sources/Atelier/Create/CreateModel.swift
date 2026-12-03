@@ -3142,8 +3142,8 @@ final class CreateModel {
       return
     }
     SettingsRegistry.apply(dump: sidecar.configuration, to: &configuration)
-    let size = ClipUpscale.outputSize(
-      width: sidecar.width, height: sidecar.height, scale: scale, method: method)
+    let source = Self.clipSize(of: item)
+    let size = ClipUpscale.outputSize(width: source.width, height: source.height, scale: scale, method: method)
     configuration.width = size.width
     configuration.height = size.height
     var request = GenerationEngine.Request(

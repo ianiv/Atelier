@@ -340,6 +340,11 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
   /// doesn't run (an iPad): the paired Mac checks against its own when the job gets there.
   static let kandinskyVSRPixelLimit: Int =
     KandinskyVSRFiles.runsHere ? KandinskyVSRUpscaler.outputPixelLimit() : .max
+
+  /// The memory Kandinsky VSR may use on this Mac (`KandinskyVSRUpscaler.memoryBudget`), looked up
+  /// once; unlimited where it doesn't run.
+  static let kandinskyVSRMemoryBudget: Double =
+    KandinskyVSRFiles.runsHere ? KandinskyVSRUpscaler.memoryBudget : .infinity
   /// FlashVSR+'s largest output, in pixels per frame: 1920×1152. Its wide layers' attention grows
   /// with the square of the size, so past this it takes minutes a frame.
   static let flashVSRPixelLimit = 1920 * 1152
@@ -368,8 +373,11 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
 
   /// The scales `method` can upscale a `width`×`height` clip by: what Apple's model supports on
   /// this device, or those of FlashVSR+, ReCaVSR and Kandinsky VSR (with its ×2.25) that fit
-  /// their output limit.
-  static func offeredScales(width: Int, height: Int, method: Method) -> [Double] {
+  /// their output limit. `kandinskyLimit` is the Mac's that runs it: this one's, or a server's
+  /// (`RemoteUpscalers.kandinskyVSRPixelLimit`).
+  static func offeredScales(
+    width: Int, height: Int, method: Method, kandinskyLimit: Int = kandinskyVSRPixelLimit
+  ) -> [Double] {
     let candidates: [Double]
     let limit: Int
     switch method {
@@ -380,7 +388,7 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
     case .recaVSR:
       (candidates, limit) = (scales.map(Double.init), recaVSRPixelLimit)
     case .kandinskyVSR:
-      (candidates, limit) = (pickerFactors, kandinskyVSRPixelLimit)
+      (candidates, limit) = (pickerFactors, kandinskyLimit)
     }
     return candidates.filter { scale in
       let size = outputSize(width: width, height: height, scale: scale, method: method)
@@ -388,12 +396,14 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
     }
   }
 
-  /// Why `method` can't upscale a `width`×`height` clip by `scale`; nil when it can.
+  /// Why `method` can't upscale a `width`×`height` clip by `scale` on this device; nil when it can.
   /// `kandinskyMissing` says what Kandinsky VSR's files still need for each weights, so a view
-  /// can pass what its downloader last looked at instead of reading the disk.
+  /// can pass what its downloader last looked at instead of reading the disk. `frames`, for a clip
+  /// upscale into History (which holds the whole clip), checks Kandinsky VSR's memory for its
+  /// length too; an export streams, and passes nil.
   static func problem(
     width: Int, height: Int, scale: Double, method: Method, variant: FlashVSRFiles.Variant = .turbo,
-    weights: ReCaVSRFiles.Weights = .full,
+    weights: ReCaVSRFiles.Weights = .full, frames: Int? = nil,
     kandinskyMissing: (UpscaleWeights) -> KandinskyVSRFiles.Failure? = {
       KandinskyVSRFiles.runsHere ? KandinskyVSRFiles.missing($0, in: KandinskyVSRFiles.folder) : .notOnThisDevice
     }
@@ -446,6 +456,14 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
         let most = "On this Mac, Kandinsky VSR makes videos up to about \(megapixels) megapixels a frame"
         return offeredScales(width: width, height: height, method: method).isEmpty
           ? "\(most), so this one is too large to upscale." : "\(most); pick a smaller scale."
+      }
+      if let frames, let kandinsky = kandinskyScale(scale),
+         !KandinskyVSRUpscaler.fits(
+           width: width, height: height, scale: kandinsky, frames: frames, holdsClip: true, budget: kandinskyVSRMemoryBudget)
+      {
+        let most = KandinskyVSRUpscaler.clipFrameLimit(
+          width: width, height: height, scale: kandinsky, budget: kandinskyVSRMemoryBudget)
+        return "Upscale… holds the whole clip in memory, and on this Mac Kandinsky VSR fits about \(most) frames at this size. Export Video… upscales it to a file without that limit."
       }
     }
     return nil

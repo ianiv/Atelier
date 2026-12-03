@@ -683,6 +683,20 @@ extension Automation {
     let onServer = await wait({ model.serverCatalog != nil && !model.isLoadingModel }, 120)
     let offered = model.runTargetUpscalers?.upscalers.kandinskyVSR ?? []
     check(onServer && offered == installed, "the server's catalog lists Kandinsky VSR \(offered.map(\.title))")
+    let limit = model.runTargetUpscalers?.upscalers.kandinskyVSRPixelLimit
+    check(limit == ClipUpscale.kandinskyVSRPixelLimit, "and its own size limit (\(limit.map(String.init) ?? "none") pixels a frame)")
+    // The controls follow the server's limit, not this Mac's: a tiny one refuses, none allows.
+    if let upscalers = model.runTargetUpscalers?.upscalers {
+      func problem(limit: Int?) -> String? {
+        var advertised = upscalers
+        advertised.kandinskyVSRPixelLimit = limit
+        return UpscaleControls(
+          width: 1920, height: 1080, method: .constant(.kandinskyVSR), scale: .constant(4), variant: .constant(.turbo),
+          weights: .constant(weights), server: ("Server", advertised)
+        ).problem
+      }
+      check(problem(limit: 1_000_000) != nil && problem(limit: nil) == nil, "the controls take the server's limit, or none from an older server")
+    }
     // What the controls make of it: the server's weights run, others are refused by name.
     func controlsProblem(_ weights: UpscaleWeights, scale: Double) -> String? {
       UpscaleControls(

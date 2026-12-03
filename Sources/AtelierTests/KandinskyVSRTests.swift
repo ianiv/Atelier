@@ -585,7 +585,7 @@ extension KandinskyVSRTests {
     // A server from before it sends no Kandinsky VSR.
     let upscalers = try JSONDecoder().decode(
       RemoteUpscalers.self, from: Data(#"{"flashVSR":["turbo"],"superResolution":true}"#.utf8))
-    #expect(upscalers.kandinskyVSR == nil)
+    #expect(upscalers.kandinskyVSR == nil && upscalers.kandinskyVSRPixelLimit == nil)
     // A scale saved as a whole number by an earlier build reads back as the same factor.
     let defaults = try #require(UserDefaults(suiteName: "atelier-tests-\(UUID().uuidString)"))
     defaults.set(4, forKey: "upscaleScale")
@@ -614,7 +614,7 @@ extension KandinskyVSRTests {
     #expect(C.offeredScales(width: 320, height: 240, method: .kandinskyVSR) == [2, 2.25, 4])
   }
 
-  @Test func scaleSegmentsAlwaysShowTwoAndAQuarter() {
+  @MainActor @Test func scaleSegmentsAlwaysShowTwoAndAQuarter() {
     #expect(UpscaleControls.segments(offered: [2, 4]) == [2, 2.25, 4])
     #expect(UpscaleControls.segments(offered: [2]) == [2, 2.25])
     #expect(UpscaleControls.segments(offered: []) == [2, 2.25, 4])
@@ -629,5 +629,61 @@ extension KandinskyVSRTests {
     #expect(
       upscale.estimatedSeconds(frames: 145, width: 400, height: 228)
         == KandinskyVSRUpscaler.estimatedSeconds(width: 400, height: 228, scale: .twoAndAQuarter, frames: 145))
+  }
+}
+
+// MARK: - Review fixes
+
+extension KandinskyVSRTests {
+  /// A server's own limit decides, not this Mac's: a small Mac can send a large job to a large
+  /// server, and a server that doesn't say sets none (it checks when the job arrives).
+  @MainActor @Test func aServersLimitIsItsOwn() {
+    func problem(limit: Int?, scale: Double = 4) -> String? {
+      UpscaleControls(
+        width: 1920, height: 1080, method: .constant(.kandinskyVSR), scale: .constant(scale), variant: .constant(.turbo),
+        weights: .constant(.full),
+        server: ("Big Mac", RemoteUpscalers(kandinskyVSR: [.full], kandinskyVSRPixelLimit: limit))
+      ).problem
+    }
+    #expect(problem(limit: nil) == nil)
+    #expect(problem(limit: 40_000_000) == nil)
+    #expect(problem(limit: 1_000_000) == "That's too large for Kandinsky VSR on Big Mac.")
+    // Offered as the server's limit allows, whatever this Mac's is.
+    #expect(ClipUpscale.offeredScales(width: 1920, height: 1080, method: .kandinskyVSR, kandinskyLimit: .max) == [2, 2.25, 4])
+    #expect(ClipUpscale.offeredScales(width: 1920, height: 1080, method: .kandinskyVSR, kandinskyLimit: 9_000_000) == [2])
+  }
+
+  /// An upscale into History holds the whole clip: a long one is refused by its length, with the
+  /// way out; an export (no frames given) isn't.
+  @Test func aLongClipIsRefusedByLength() {
+    typealias U = KandinskyVSRUpscaler
+    let short = U.estimatedMemory(width: 768, height: 512, scale: .two, frames: 121)
+    let held = U.estimatedMemory(width: 768, height: 512, scale: .two, frames: 121, holdsClip: true)
+    #expect(abs(held.peak - short.peak - 121 * (768 * 512 * 4 + 1536 * 1024 * 6)) < 1)
+    let budget = 36e9
+    let most = U.clipFrameLimit(width: 768, height: 512, scale: .two, budget: budget)
+    #expect(most > 300 && most < 2000)
+    #expect(U.fits(width: 768, height: 512, scale: .two, frames: most, holdsClip: true, budget: budget))
+    #expect(!U.fits(width: 768, height: 512, scale: .two, frames: most + 1, holdsClip: true, budget: budget))
+    let long = ClipUpscale.problem(
+      width: 768, height: 512, scale: 2, method: .kandinskyVSR, frames: 100_000, kandinskyMissing: { _ in nil })
+    #expect(long?.contains("Export Video…") == true)
+    #expect(ClipUpscale.problem(width: 768, height: 512, scale: 2, method: .kandinskyVSR, kandinskyMissing: { _ in nil }) == nil)
+  }
+
+  /// Two networks sharing a tensor name stop the copy instead of one silently standing for both.
+  @Test func theCopyRefusesASharedName() throws {
+    try withTestFolder { root in
+      let (matrix, _) = try Self.writeNetworks(in: root)
+      let vae = KandinskyVSRFiles(root: root, weights: .full).vae
+      let bf16 = [Float](repeating: 0.5, count: 8 * 512).map { UInt16($0.bitPattern >> 16) }.withUnsafeBytes { Data($0) }
+      try Self.safetensors([(matrix, "BF16", [8, 512], bf16)]).write(to: vae)
+      do {
+        _ = try KandinskyVSRQuantizer.open(root)
+        Issue.record("a shared name was taken")
+      } catch {
+        #expect(error.localizedDescription.contains(matrix))
+      }
+    }
   }
 }

@@ -174,7 +174,7 @@ Models/
     kandinsky_vsr_i8x.ckpt                              (9.9 GB, written by Make 8-bit Copy)
 ```
 
-History lists a video's size in steps of 64 pixels, as the Draw Things project format stores it, so a result whose size isn't a multiple of 64 (a 2.25× upscale to 864×576, say) is listed a little smaller (832×576). Its frames, and the files Export Video… writes, are the full size.
+The Draw Things project format keeps sizes in steps of 64 pixels, so a result whose size isn't a multiple of 64 (a 2.25× upscale to 864×576, say) has its exact size kept beside it, and History, later upscales and timelines use that. Videos made at such a size by Atelier versions before Kandinsky VSR are listed a little smaller (832×576), and Upscale… and new timelines start from that listed size for them.
 
 Kandinsky 6.0 VSR 2.0, its KVAE video autoencoder and its latent upscalers are by Kandinsky Lab, MIT (see **Settings ▸ About**).
 

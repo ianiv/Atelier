@@ -66,6 +66,10 @@ nonisolated struct RemoteUpscalers: Codable, Hashable, Sendable {
   var recaVSR: [ReCaVSRFiles.Weights]?
   /// The Kandinsky VSR weights it has. Optional: older servers don't send it.
   var kandinskyVSR: [UpscaleWeights]?
+  /// The most output pixels a frame Kandinsky VSR makes there, from its memory
+  /// (`ClipUpscale.kandinskyVSRPixelLimit`). Optional: older servers don't send it, and a client
+  /// then sets no limit (the server checks its own when the job arrives).
+  var kandinskyVSRPixelLimit: Int?
 }
 
 nonisolated struct RemoteLoRAInfo: Codable, Hashable, Sendable {

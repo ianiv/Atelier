@@ -106,20 +106,26 @@ nonisolated struct KandinskyVSRUpscaler {
   ///   the window, and its weights) during the decode pass, the overlap's bytes (RGB of the cropped
   ///   output for each frame a later window still covers) and the source frames the next window
   ///   reads (padded RGB).
+  /// - A clip upscale into History (`holdsClip`) holds the whole clip throughout: every source frame
+  ///   (`GenerationEngine.upscale` takes them as images, 4 bytes a pixel) and every result frame
+  ///   (half-precision RGB tensors, 6 bytes a pixel) until it's saved. An export streams instead.
   struct MemoryEstimate: Equatable {
     var encodePass: Double
     var ditPass: Double
     var decodePass: Double
     var accumulator: Double
     var overlap: Double
+    var clip: Double = 0
     /// The largest of the passes, each with what lives alongside it, plus `safetyMargin`.
     var peak: Double {
-      max(encodePass + overlap, ditPass + overlap, decodePass + accumulator + overlap) + KandinskyVSRUpscaler.safetyMargin
+      max(encodePass + overlap, ditPass + overlap, decodePass + accumulator + overlap) + clip
+        + KandinskyVSRUpscaler.safetyMargin
     }
   }
 
   static func estimatedMemory(
-    width: Int, height: Int, scale: KandinskyVSRSchedule.Scale, frames: Int, decoderInFloat32: Bool = false
+    width: Int, height: Int, scale: KandinskyVSRSchedule.Scale, frames: Int, decoderInFloat32: Bool = false,
+    holdsClip: Bool = false
   ) -> MemoryEstimate {
     let g = KandinskyVSRSchedule.geometry(width: width, height: height, scale: scale)
     let windows = KandinskyVSRSchedule.windows(frames: frames)
@@ -137,8 +143,10 @@ nonisolated struct KandinskyVSRUpscaler {
     // The most frames two neighbouring windows share.
     let shared = zip(windows, windows.dropFirst()).map { $0.end - $1.start }.max() ?? 0
     let overlap = Double(shared) * (Double(g.output.width * g.output.height * 3) + sourcePixels * 3)
+    let clip = holdsClip ? Double(frames) * (Double(width * height) * 4 + Double(g.output.width * g.output.height) * 6) : 0
     return MemoryEstimate(
-      encodePass: encodePass, ditPass: ditPass, decodePass: decodePass, accumulator: accumulator, overlap: overlap)
+      encodePass: encodePass, ditPass: ditPass, decodePass: decodePass, accumulator: accumulator, overlap: overlap,
+      clip: clip)
   }
 
   /// The decode pass's memory without the accumulator, for base tiles of `basePixels` and windows
@@ -167,11 +175,29 @@ nonisolated struct KandinskyVSRUpscaler {
     return 0.7 * Double(ProcessInfo.processInfo.physicalMemory)
   }
 
-  /// Whether a job fits `budget` (`memoryBudget`).
+  /// Whether a job fits `budget` (`memoryBudget`); `holdsClip` for a clip upscale into History.
   static func fits(
-    width: Int, height: Int, scale: KandinskyVSRSchedule.Scale, frames: Int, budget: Double = memoryBudget
+    width: Int, height: Int, scale: KandinskyVSRSchedule.Scale, frames: Int, holdsClip: Bool = false,
+    budget: Double = memoryBudget
   ) -> Bool {
-    estimatedMemory(width: width, height: height, scale: scale, frames: frames).peak <= budget
+    estimatedMemory(width: width, height: height, scale: scale, frames: frames, holdsClip: holdsClip).peak <= budget
+  }
+
+  /// The most frames a clip upscale into History (`holdsClip`) can have within `budget`; 0 when
+  /// not even a frame fits.
+  static func clipFrameLimit(
+    width: Int, height: Int, scale: KandinskyVSRSchedule.Scale, budget: Double = memoryBudget
+  ) -> Int {
+    var low = 0, high = 100_000
+    while low < high {
+      let middle = (low + high + 1) / 2
+      if fits(width: width, height: height, scale: scale, frames: middle, holdsClip: true, budget: budget) {
+        low = middle
+      } else {
+        high = middle - 1
+      }
+    }
+    return low
   }
 
   /// The most output pixels a frame may have within `budget`, for a clip of full 121-frame windows
