@@ -33,10 +33,26 @@ final class ModelLibrary {
     /// The weight and slider range custom_lora.json gives it, if it gives any (Draw Things' LoRA
     /// Config Editor script sets them, for example).
     var weight: Weight?
+    /// The other `ModelVersion` raw values it's listed for, from Atelier's own custom_lora.json key
+    /// (`LoRAVersions`): MiniMax H3 Image for a "Both" H3 LoRA. Usually none.
+    var alsoVersions: [String] = []
 
     var id: String { file }
     var isDownloaded: Bool { size != nil }
-    var family: String { ModelLibrary.familyName(version) }
+    /// Every version it's for: its own, then `alsoVersions`.
+    var versions: [String] { [version] + alsoVersions }
+    /// The readable family name of each of `versions`, as `loraFamilies(forModel:)` compares them.
+    var families: [String] { versions.map(ModelLibrary.familyName) }
+    /// The family name it shows: "MiniMax H3 Image and Video" for one listed for both.
+    var family: String {
+      alsoVersions.isEmpty ? ModelLibrary.familyName(version) : LoRAVersions.familyName(primary: version, also: alsoVersions)
+    }
+
+    /// Whether the engine applies it with a model whose LoRA families are `compatible`
+    /// (`loraFamilies(forModel:refiner:)`).
+    func fits(_ compatible: Set<String>) -> Bool {
+      families.contains(where: compatible.contains)
+    }
     /// The weight it starts at when added in Create.
     var defaultWeight: Double { weight?.value ?? 1 }
     /// The range of its Weight slider in Create.
@@ -99,6 +115,9 @@ final class ModelLibrary {
     /// The family to import as when the sheet's picker is left on automatic: what the file's header
     /// names, or the user's answer to `h3Question`. Nil leaves it to the engine's detection.
     var version: ModelVersion?
+    /// The user answered Both to `h3Question`: converted as H3 video and also listed for H3 Image
+    /// (`LoRAVersions`).
+    var isBothH3 = false
     var progress: Double?
     /// The staging folder of the link download that made `source` (`LinkDownload.swift`),
     /// deleted once the import succeeds. Nil for a file the person picked, which is never deleted.
@@ -182,7 +201,15 @@ final class ModelLibrary {
   /// A queued LoRA the engine would import as MiniMax H3 whose file doesn't say whether it's for
   /// H3 Image or H3 video, while the import sheet asks (`answerH3Question`).
   private(set) var h3Question: LoRAImport?
-  private var h3Answer: CheckedContinuation<String?, Never>?
+  private var h3Answer: CheckedContinuation<H3Answer?, Never>?
+
+  /// The answers to `h3Question`.
+  nonisolated enum H3Answer: Sendable {
+    case image, video
+    /// Works with both: converted as H3 video and also listed for H3 Image (`LoRAVersions`).
+    case both
+  }
+
   private(set) var importingModels: [ModelImport] = []
   /// 8-bit copies being written, by output file, with their progress.
   private(set) var quantizing: [String: Double] = [:]
@@ -1497,10 +1524,13 @@ final class ModelLibrary {
     try Self.addToCustomJSON(Self.specification(for: file, template: template), in: directory)
   }
 
-  /// Lists a LoRA file already in `directory` under the family its owner says it's for.
-  func registerConverted(loRA file: String, in directory: URL, version: ModelVersion) throws {
+  /// Lists a LoRA file already in `directory` under the family its owner says it's for, and the
+  /// other versions it's also for (`LoRAVersions`; only allowed ones are written).
+  func registerConverted(loRA file: String, in directory: URL, version: ModelVersion, alsoVersions: [String] = []) throws {
     let name = (file as NSString).deletingPathExtension
-    try register(LoRAZoo.Specification(name: name, file: file, prefix: "", version: version, isLoHa: false), in: directory)
+    try register(
+      LoRAZoo.Specification(name: name, file: file, prefix: "", version: version, isLoHa: false),
+      alsoVersions: LoRAVersions.alsoVersions(primary: version.rawValue, raw: alsoVersions), in: directory)
   }
 
   /// `template` as the entry for `file`, without what describes only the template's own model.
@@ -1605,16 +1635,15 @@ final class ModelLibrary {
     var seen = Set<String>()
     var loras: [LoRA] = []
     for directory in directories {
-      for specification in readLoRASpecifications(in: directory)
-        where seen.insert(specification.file).inserted
-      {
+      for entry in readLoRAEntries(in: directory) where seen.insert(entry.specification.file).inserted {
+        let specification = entry.specification
         let folder = folder(of: specification.file, in: directories)
         loras.append(
           LoRA(
             name: specification.name, file: specification.file, prefix: specification.prefix,
             version: specification.version.rawValue,
             size: folder.flatMap { size(of: specification.file, inFolder: $0) }, registry: directory,
-            folder: folder, weight: Weight(specification.weight)))
+            folder: folder, weight: Weight(specification.weight), alsoVersions: entry.also))
       }
     }
     let sorted = linkingLoRACopies(loras).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -1655,6 +1684,11 @@ final class ModelLibrary {
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
   }()
 
+  /// `families` plus Both for MiniMax H3 (`LoRAVersions.bothChoice`), for a LoRA's family.
+  static let loraFamilyChoices: [(version: String, name: String)] =
+    (families + [(LoRAVersions.bothChoice, LoRAVersions.familyName(primary: LoRAVersions.h3Both.primary, also: LoRAVersions.h3Both.also))])
+      .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+
   /// Queues LoRA files for import (shown in the import sheet until confirmed).
   func prepareImport(_ urls: [URL], ownedFolder: URL? = nil) {
     let accepted = urls.filter { Self.loraExtensions.contains($0.pathExtension.lowercased()) }
@@ -1691,36 +1725,43 @@ final class ModelLibrary {
   /// engine, so it can be used right away. `version` nil means detect it from the weights, after
   /// the files' headers are read: a family a header names is used, and when `asksH3`, each file the
   /// engine would call MiniMax H3 without saying which is asked about (`h3Question`) before any
-  /// file is converted. A file whose question is dismissed isn't imported.
+  /// file is converted. A file whose question is dismissed isn't imported. `version`
+  /// `LoRAVersions.bothChoice` imports every file as MiniMax H3 video also listed for H3 Image.
   func runImports(version: String?, asksH3: Bool = true) {
     guard importTask == nil, canRunImports else { return }
     errorMessage = nil
-    let forced = version.flatMap(ModelVersion.init(rawValue:))
+    let forcesBoth = version == LoRAVersions.bothChoice
+    let forced = forcesBoth ? ModelVersion(rawValue: LoRAVersions.h3Both.primary) : version.flatMap(ModelVersion.init(rawValue:))
     importTask = Task {
       if forced == nil {
         for item in importing where item.version == nil {
           let id = item.id
           var answer: ModelVersion?
+          var isBoth = false
           switch await Self.loraFamilyHint(of: item.source) {
           case .version(let version):
             answer = version
           case .minimaxH3 where asksH3:
-            answer = await askH3(item)
-            if answer == nil {
+            guard let reply = await askH3(item) else {
               importing.removeAll { $0.id == id }
               continue
             }
+            answer = reply == .image ? .minimaxH3Image : .minimaxH3
+            isBoth = reply == .both
           case .minimaxH3, nil:
             break
           }
-          if let index = importing.firstIndex(where: { $0.id == id }) { importing[index].version = answer }
+          if let index = importing.firstIndex(where: { $0.id == id }) {
+            importing[index].version = answer
+            importing[index].isBothH3 = isBoth
+          }
         }
       }
       var failures: [String] = []
       var linkFolders = Set<URL>()
       while let item = importing.first {
         do {
-          try await importLoRA(item, version: forced ?? item.version)
+          try await importLoRA(item, version: forced ?? item.version, isBothH3: forcesBoth || item.isBothH3)
           if let folder = item.ownedFolder {
             Self.recordImport(of: item.source.lastPathComponent, in: folder)
             linkFolders.insert(folder)
@@ -1745,22 +1786,20 @@ final class ModelLibrary {
     importing.removeAll()
   }
 
-  private func askH3(_ item: LoRAImport) async -> ModelVersion? {
-    // A raw value, since ModelVersion isn't Sendable.
-    let answer: String? = await withCheckedContinuation { continuation in
+  private func askH3(_ item: LoRAImport) async -> H3Answer? {
+    await withCheckedContinuation { continuation in
       h3Answer = continuation
       h3Question = item
     }
-    return answer.flatMap(ModelVersion.init(rawValue:))
   }
 
-  /// The family the user picked for the `h3Question` with `id`, or nil to skip that file. Only the
+  /// What the user picked for the `h3Question` with `id`, or nil to skip that file. Only the
   /// first answer to a question counts, so a late dismissal can't undo a button's answer.
-  func answerH3Question(_ version: ModelVersion?, for id: LoRAImport.ID) {
+  func answerH3Question(_ answer: H3Answer?, for id: LoRAImport.ID) {
     guard h3Question?.id == id, let continuation = h3Answer else { return }
     h3Answer = nil
     h3Question = nil
-    continuation.resume(returning: version?.rawValue)
+    continuation.resume(returning: answer)
   }
 
   /// What a LoRA file's safetensors header says about its family, before the engine converts it.
@@ -1826,7 +1865,8 @@ final class ModelLibrary {
     return (result.0, result.3, converted?.isEdit ?? false)
   }
 
-  private func importLoRA(_ item: LoRAImport, version: ModelVersion?) async throws {
+  /// `isBothH3`: also list it for MiniMax H3 Image (`LoRAVersions`), when it's converted as H3.
+  private func importLoRA(_ item: LoRAImport, version: ModelVersion?, isBothH3: Bool = false) async throws {
     let folder = addFolder
     let stem = item.source.deletingPathExtension().lastPathComponent
     let file = Self.availableLoRAFileName(for: stem, in: directories)
@@ -1854,18 +1894,23 @@ final class ModelLibrary {
     else {
       throw CocoaError(.fileNoSuchFile)
     }
+    // Checked against the allowed sets, so a Both forced onto a file the engine took as another
+    // family lists it for that family only.
+    let also = isBothH3 ? LoRAVersions.alsoVersions(primary: detected.rawValue, raw: LoRAVersions.h3Both.also) : []
     let trimmedName = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
     let name =
       trimmedName.isEmpty
-        ? "\(stem) (\(ModelZoo.humanReadableNameForVersion(detected)))" : trimmedName
+        ? "\(stem) (\(LoRAVersions.familyName(primary: detected.rawValue, also: also)))" : trimmedName
     try register(
       LoRAZoo.Specification(
         name: name, file: file, prefix: item.prefix, version: detected,
-        isLoHa: isLoHa, modifier: isEdit && detected == .mossImage ? .kontext : nil), in: folder)
+        isLoHa: isLoHa, modifier: isEdit && detected == .mossImage ? .kontext : nil),
+      alsoVersions: also, in: folder)
     succeeded = true
   }
 
-  /// Renames a LoRA or changes its trigger words; other fields in custom_lora.json are kept.
+  /// Renames a LoRA or changes its trigger words; other fields in custom_lora.json are kept,
+  /// Atelier's own keys too (`register`).
   func update(_ lora: LoRA, name: String, prefix: String) {
     guard
       var specification = Self.readLoRASpecifications(in: lora.registry).first(where: {
@@ -1890,14 +1935,17 @@ final class ModelLibrary {
 
   /// Writes `specification` to `directory`'s custom_lora.json (sorted by name, as LoRAZoo keeps
   /// it) and reloads the running engine's LoRA table. Written here rather than by LoRAZoo, which
-  /// writes to the first folder that has a custom_lora.json, not necessarily this one.
-  private func register(_ specification: LoRAZoo.Specification, in directory: URL) throws {
+  /// writes to the first folder that has a custom_lora.json, not necessarily this one. Every entry
+  /// keeps the Atelier keys it had (`LoRAVersions.entries`); `alsoVersions`, when given, replaces
+  /// `specification`'s `LoRAVersions.key`.
+  private func register(_ specification: LoRAZoo.Specification, alsoVersions: [String]? = nil, in directory: URL) throws {
     backUpLoRARegistryOnce(in: directory)
     let specifications =
       (Self.readLoRASpecifications(in: directory).filter { $0.file != specification.file }
         + [specification])
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    try Self.writeLoRASpecifications(specifications, in: directory)
+    try Self.writeLoRASpecifications(
+      specifications, setting: alsoVersions.map { (specification.file, $0) }, in: directory)
     Self.loadCustomLoRAs(in: directories)
   }
 
@@ -2059,12 +2107,14 @@ final class ModelLibrary {
 
   /// The LoRA half of `loadCustomSpecifications(in:)`.
   static func loadCustomLoRAs(in directories: [URL]) {
-    let custom = firstOfEachFile(
-      directories.flatMap { readLoRASpecifications(in: $0) }, file: \.file)
+    let entries = firstOfEachFile(
+      directories.flatMap { readLoRAEntries(in: $0) }, file: \.specification.file)
+    let custom = entries.map(\.specification)
     let files = Set(custom.map(\.file))
     LoRAZoo.availableSpecifications =
       LoRAZoo.builtinSpecifications.filter { !files.contains($0.file) } + custom
     LoRAZoo.fallbackMapping = Dictionary(custom.map { ($0.file, $0) }) { first, _ in first }
+    LoRAVersions.load(entries)
   }
 
   /// Keeps the first entry for each file name.
@@ -2090,15 +2140,54 @@ final class ModelLibrary {
     decodeRegistry(LoRAZoo.Specification.self, "custom_lora.json", in: directory)
   }
 
-  /// Same encoding LoRAZoo uses for custom_lora.json.
+  /// A folder's custom_lora.json entries with the other versions each is listed for, read
+  /// leniently as `registeredFiles(in:)` reads its entries: a `LoRAVersions.key` that isn't a list
+  /// of strings, or names versions that can't share a LoRA, counts as none.
+  nonisolated static func readLoRAEntries(in directory: URL) -> [LoRAVersions.Entry] {
+    guard let data = try? Data(contentsOf: directory.appendingPathComponent("custom_lora.json")) else { return [] }
+    return loraEntries(from: data)
+  }
+
+  /// `readLoRAEntries(in:)` for the file's `data`.
+  nonisolated static func loraEntries(from data: Data) -> [LoRAVersions.Entry] {
+    struct AlsoVersions: Decodable {
+      struct Key: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue _: Int) { nil }
+      }
+
+      var versions: [String]?
+      init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        versions = try? container.decodeIfPresent([String].self, forKey: Key(stringValue: LoRAVersions.key))
+      }
+    }
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    guard let specifications = try? decoder.decode([Lenient<LoRAZoo.Specification>].self, from: data) else { return [] }
+    // Read apart, without the snake-case conversion; the same entries in the same order.
+    let extras = (try? JSONDecoder().decode([Lenient<AlsoVersions>].self, from: data)) ?? []
+    return specifications.indices.compactMap { index in
+      guard let specification = specifications[index].value else { return nil }
+      let raw = extras.indices.contains(index) ? extras[index].value?.versions : nil
+      return LoRAVersions.Entry(
+        specification: specification, also: LoRAVersions.alsoVersions(primary: specification.version.rawValue, raw: raw))
+    }
+  }
+
+  /// Writes `specifications` as `directory`'s custom_lora.json, in LoRAZoo's encoding, keeping each
+  /// entry's Atelier keys from the file as it was and applying `setting` (`LoRAVersions.entries`).
+  /// Written as raw JSON for that, like `addToCustomJSON`; LoRAZoo's own writer would drop them.
   private static func writeLoRASpecifications(
-    _ specifications: [LoRAZoo.Specification], in directory: URL
+    _ specifications: [LoRAZoo.Specification], setting: (file: String, also: [String])?, in directory: URL
   ) throws {
-    let encoder = JSONEncoder()
-    encoder.keyEncodingStrategy = .convertToSnakeCase
-    encoder.outputFormatting = .prettyPrinted
-    try encoder.encode(specifications).write(
-      to: directory.appendingPathComponent("custom_lora.json"), options: .atomic)
+    let url = directory.appendingPathComponent("custom_lora.json")
+    let existing = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
+    let entries = try LoRAVersions.entries(specifications, existing: existing, setting: setting)
+    try JSONSerialization.data(withJSONObject: entries, options: [.prettyPrinted, .withoutEscapingSlashes])
+      .write(to: url, options: .atomic)
   }
 }
 

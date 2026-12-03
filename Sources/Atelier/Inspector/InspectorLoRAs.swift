@@ -123,7 +123,7 @@ struct LoRAEditor: View {
               }
             }
             if let lora = model.availableLoRAs(in: library).first(where: { $0.file == item.file }),
-               !compatible.contains(lora.family)
+               !lora.fits(compatible)
             {
               Image(systemName: "exclamationmark.triangle").foregroundStyle(.yellow)
                 .help("Made for \(lora.family), so it's skipped with this model.")
@@ -322,8 +322,8 @@ struct LoRAPicker: View {
           || $0.file.localizedCaseInsensitiveContains(query)
           || $0.prefix.localizedCaseInsensitiveContains(query)
       }
-    let fitting = matching.filter { compatible.contains($0.family) }
-    let others = matching.filter { !compatible.contains($0.family) }
+    let fitting = matching.filter { $0.fits(compatible) }
+    let others = matching.filter { !$0.fits(compatible) }
     VStack(spacing: 0) {
       SearchField(text: $query, prompt: "Search LoRAs").padding(8)
       Divider()

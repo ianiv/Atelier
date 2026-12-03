@@ -977,16 +977,16 @@ enum Automation {
         if let lora = added.first {
           check(lora.isDownloaded, "converted file is in the models folder")
           for candidate in model.models {
-            let fits = ModelLibrary.loraFamilies(forModel: candidate.version).contains(lora.family)
+            let fits = lora.fits(ModelLibrary.loraFamilies(forModel: candidate.version))
             if fits || candidate.file.hasPrefix("moss") || candidate.file.hasPrefix("krea") {
               log("  offered for \(candidate.file) (\(candidate.version ?? "?")): \(fits)")
             }
           }
           let offered = model.models.filter {
-            ModelLibrary.loraFamilies(forModel: $0.version).contains(lora.family)
+            lora.fits(ModelLibrary.loraFamilies(forModel: $0.version))
           }
           check(
-            !offered.isEmpty && offered.allSatisfy { $0.version == lora.family },
+            !offered.isEmpty && offered.allSatisfy { lora.families.contains($0.version ?? "") },
             "offered for \(offered.count) \(lora.family) model(s) and no others")
         }
         await shot("loras.png")
@@ -1564,7 +1564,7 @@ enum Automation {
       do {
         let lorasSetting = SettingsRegistry.byID["loras"]!
         let families = ModelLibrary.loraFamilies(forModel: model.selectedModelInfo?.version, refiner: nil)
-        let usable = library.loras.filter { $0.isDownloaded && families.contains($0.family) }
+        let usable = library.loras.filter { $0.isDownloaded && $0.fits(families) }
         if usable.count < 2 {
           log("SKIP LoRA swap: needs two downloaded LoRAs made for \(modelA) (found \(usable.count))")
         } else {

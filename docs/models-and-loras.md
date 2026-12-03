@@ -114,7 +114,7 @@ Some families can't be imported yet: HiDream O1, Qwen Image 2.1, LTX-2, SeedVR2,
 Atelier only lists a model it can find in a catalog or a `custom.json`, because the file alone doesn't say which family it is. [Import from Draw Things](getting-started.md#import-from-draw-things) lists the other files in a folder, each with one of these reasons:
 
 - **Not converted yet.** The file is an original checkpoint or LoRA, which the engine can't run as it is. **Import as Model…** or **Import as LoRA…** converts a copy, and with two or more such files, buttons above the list import them all at once.
-- **Converted, but not registered.** Draw Things converted the file, but no `custom.json` in the chosen folders lists it. Draw Things usually keeps that list in its Documents folder, even for files on another drive, so add that folder first. If the file still isn't explained, choose its **Model Family**, or use **Set To** above the list to give many files the same family. When you click **Import**, Atelier adds it to the `custom.json` in the file's folder, taking its encoders and default settings from a catalog model of that family.
+- **Converted, but not registered.** Draw Things converted the file, but no `custom.json` in the chosen folders lists it. Draw Things usually keeps that list in its Documents folder, even for files on another drive, so add that folder first. If the file still isn't explained, choose its **Model Family**, or use **Set To** above the list to give many files the same family. For a MiniMax H3 LoRA that works with both H3 Image and H3 video, choose **MiniMax H3 Image and Video** (see [Importing a LoRA](#importing-a-lora)). When you click **Import**, Atelier adds it to the `custom.json` in the file's folder, taking its encoders and default settings from a catalog model of that family.
 
 The file itself doesn't say what it is, so Atelier can't check your choice. If it's wrong, the model won't load or will produce noise. To change it, edit the file's entry in `custom.json`; don't use **Move to Trash**, which also trashes the model file.
 
@@ -135,7 +135,7 @@ While it's being written the copy has a `.partial` name, so it isn't listed or p
 
 ## LoRAs
 
-Click **LoRAs** in the sidebar. **Family** filters the list by the model family each LoRA was made for.
+Click **LoRAs** in the sidebar. **Family** filters the list by the model family each LoRA was made for. A LoRA imported for both MiniMax H3 Image and H3 video is listed under either family.
 
 Converting a LoRA to 8-bit in Draw Things deletes the original file and leaves the copy without its trigger words. Atelier treats the two as one LoRA: it shows the copy, with the original's trigger words if the copy has none, and the original's name if the copy's is only its file name. A yellow warning means a LoRA's file can't be found in any models folder.
 
@@ -146,7 +146,9 @@ Converting a LoRA to 8-bit in Draw Things deletes the original file and leaves t
 3. Optionally change the file's **scale factor**, the number after its trigger words (see below).
 4. Import. The LoRA is converted, saved in the folder chosen in **Add To** and registered in that folder's `custom_lora.json`. It's usable right away; no relaunch needed.
 
-MiniMax H3 Image and MiniMax H3 (video) LoRAs have weights with the same names and shapes, so detection alone can't tell them apart. A LoRA whose file says it was trained on H3 Image (ai-toolkit writes this) imports as MiniMax H3 Image. For any other H3 LoRA, Atelier asks which model it's for when you click **Import**, before anything is converted; **Don't Import** skips that file. Picking a family in **Model family** skips the question.
+MiniMax H3 Image and MiniMax H3 (video) LoRAs have weights with the same names and shapes, so detection alone can't tell them apart. A LoRA whose file says it was trained on H3 Image (ai-toolkit writes this) imports as MiniMax H3 Image. For any other H3 LoRA, Atelier asks which model it's for when you click **Import**, before anything is converted: **MiniMax H3 Image**, **MiniMax H3 (Video)** or **Both**, for a LoRA that works with either; **Don't Import** skips that file. Picking a family in **Model family**, which also offers **MiniMax H3 Image and Video**, skips the question.
+
+A LoRA imported for **Both** shows "MiniMax H3 Image and Video" as its family and is offered in Create for both models; Atelier hands it to the engine as the right one for each generation. It's converted once, as an H3 video LoRA, and Atelier notes the H3 Image half under its own `atelier_also_versions` key in `custom_lora.json`, which Draw Things ignores: there it's an H3 video LoRA. To change which models a LoRA is for, import it again.
 
 #### Scale factor
 

@@ -368,9 +368,10 @@ final class DrawThingsImporter {
   }
 
   /// The families a converted file can be listed under: for a model, those with a catalog model to
-  /// start from; for a LoRA, every family, since it needs nothing else.
+  /// start from; for a LoRA, every family, since it needs nothing else, and Both for MiniMax H3
+  /// (`LoRAVersions.bothChoice`).
   func familyChoices(for file: DrawThingsContents.UnmatchedFile) -> [(version: String, name: String)] {
-    file.isLoRA ? ModelLibrary.families : ModelLibrary.families.filter { templates[$0.version] != nil }
+    file.isLoRA ? ModelLibrary.loraFamilyChoices : ModelLibrary.families.filter { templates[$0.version] != nil }
   }
 
   /// Whether Atelier will be able to read this file after Import, so that listing it means something.
@@ -465,11 +466,13 @@ final class DrawThingsImporter {
     var listed: [String] = []
     var failed: [String] = []
     for file in unmatched where canList(file, create: create) {
-      guard let family = families[file.url], let version = ModelVersion(rawValue: family) else { continue }
+      guard let family = families[file.url] else { continue }
+      let isBoth = file.isLoRA && family == LoRAVersions.bothChoice
+      guard let version = ModelVersion(rawValue: isBoth ? LoRAVersions.h3Both.primary : family) else { continue }
       let folder = file.url.deletingLastPathComponent()
       do {
         if file.isLoRA {
-          try library.registerConverted(loRA: file.name, in: folder, version: version)
+          try library.registerConverted(loRA: file.name, in: folder, version: version, alsoVersions: isBoth ? LoRAVersions.h3Both.also : [])
         } else if let template = templates[family] {
           try library.registerConverted(file: file.name, in: folder, template: template)
         }

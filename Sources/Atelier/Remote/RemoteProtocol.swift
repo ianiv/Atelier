@@ -80,6 +80,9 @@ nonisolated struct RemoteLoRAInfo: Codable, Hashable, Sendable {
   var modifier: String
   /// Its custom_lora.json weight and range; absent from servers before they were sent.
   var weight: ModelLibrary.Weight?
+  /// The other `ModelVersion` raw values it's listed for (`LoRAVersions`); absent from older
+  /// servers, and when there are none.
+  var alsoVersions: [String]?
 }
 
 /// A `GenerationEngine.Request` as it travels: images and audio by SHA-256 of what was uploaded.
