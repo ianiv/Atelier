@@ -673,6 +673,8 @@ struct UpscaleControls: View {
       kandinsky.refresh()
     }
     .onChange(of: method) { offerScale() }
+    // Another server (or this device) offers other scales: Kandinsky VSR's limit is the server's.
+    .onChange(of: server?.upscalers) { offerScale() }
   }
 
   /// Keeps the scale to one the method offers at this size.

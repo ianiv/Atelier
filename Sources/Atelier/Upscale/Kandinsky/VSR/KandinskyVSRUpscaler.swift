@@ -65,6 +65,9 @@ nonisolated struct KandinskyVSRUpscaler {
   var encoderSegmentLimit = 4
   /// For the check: treat the first decoded tile as broken, to run the float32 fallback.
   var breaksFirstDecode = false
+  /// Whether the caller holds the whole clip meanwhile (a clip upscale into History,
+  /// `GenerationEngine.upscale`), which the float32 fallback's memory check counts too.
+  var holdsClip = false
 
   var geometry: KandinskyVSRSchedule.Geometry { KandinskyVSRSchedule.geometry(width: width, height: height, scale: scale) }
 
@@ -552,8 +555,9 @@ nonisolated struct KandinskyVSRUpscaler {
                 // again with the decoder in float32, and the job keeps it.
                 guard decoderHalf else { throw Failure.nonFinite }
                 // The float32 decoder's pass needs more memory: refused rather than swapping.
-                guard Self.estimatedMemory(width: width, height: height, scale: scale, frames: count, decoderInFloat32: true).peak
-                  <= Self.memoryBudget
+                guard Self.estimatedMemory(
+                  width: width, height: height, scale: scale, frames: count, decoderInFloat32: true, holdsClip: holdsClip
+                ).peak <= Self.memoryBudget
                 else { throw Failure.fullPrecisionTooLarge }
                 decoderHalf = false
                 passFinished?("w\(w) decoder falls back to float32")

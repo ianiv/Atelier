@@ -672,14 +672,27 @@ actor GenerationEngine {
       // its size is checked against this Mac's memory.
       if let problem = ClipUpscale.problem(
         width: first.width, height: first.height, scale: upscale.factor, method: .kandinskyVSR,
-        weights: upscale.weights ?? .full, frames: frames.count)
+        weights: upscale.weights ?? .full)
       {
         throw KandinskyVSRUpscaler.Failure.cantRun(problem)
       }
       guard let scale = ClipUpscale.kandinskyScale(upscale.factor) else { throw ProjectError.badImage }
-      let upscaler = KandinskyVSRUpscaler(
+      // Every frame is here at once, as images, and every result until it's handed back: a clip
+      // upscale, or another device's export sent here. Its length is checked too, worded for
+      // either (the sheet already offered Export Video… for a clip too long here).
+      let budget = ClipUpscale.kandinskyVSRMemoryBudget
+      guard KandinskyVSRUpscaler.fits(
+        width: first.width, height: first.height, scale: scale, frames: frames.count, holdsClip: true, budget: budget)
+      else {
+        let most = KandinskyVSRUpscaler.clipFrameLimit(width: first.width, height: first.height, scale: scale, budget: budget)
+        throw KandinskyVSRUpscaler.Failure.cantRun(
+          "This video is too long for Kandinsky VSR on this Mac, which holds all its frames at once: about \(most) frames of this size fit. Upscale a shorter part.")
+      }
+      var job = KandinskyVSRUpscaler(
         files: try KandinskyVSRFiles.forJob(upscale.weights ?? .full), width: first.width, height: first.height,
         scale: scale, seed: UInt64(request.seed))
+      job.holdsClip = true
+      let upscaler = job
       return try await onEngineQueue { shouldContinue in
         var tensors: [Tensor<FloatType>] = []
         // Once it's started, a network loading for the next pass doesn't send the Queue back to
