@@ -1894,8 +1894,8 @@ final class ModelLibrary {
     else {
       throw CocoaError(.fileNoSuchFile)
     }
-    // Checked against the allowed sets, so a Both forced onto a file the engine took as another
-    // family lists it for that family only.
+    // Checked against the allowed sets as every other write is. With Both the importer is forced
+    // to MiniMax H3, so `detected` is H3 here; the check is only defence in depth.
     let also = isBothH3 ? LoRAVersions.alsoVersions(primary: detected.rawValue, raw: LoRAVersions.h3Both.also) : []
     let trimmedName = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
     let name =
@@ -1940,13 +1940,19 @@ final class ModelLibrary {
   /// `specification`'s `LoRAVersions.key`.
   private func register(_ specification: LoRAZoo.Specification, alsoVersions: [String]? = nil, in directory: URL) throws {
     backUpLoRARegistryOnce(in: directory)
+    try Self.writeLoRAEntry(specification, alsoVersions: alsoVersions, in: directory)
+    Self.loadCustomLoRAs(in: directories)
+  }
+
+  /// `register`'s change to the file: `specification` replaces its file's entry in `directory`'s
+  /// custom_lora.json, the entries sorted by name.
+  nonisolated static func writeLoRAEntry(_ specification: LoRAZoo.Specification, alsoVersions: [String]? = nil, in directory: URL) throws {
     let specifications =
-      (Self.readLoRASpecifications(in: directory).filter { $0.file != specification.file }
+      (readLoRASpecifications(in: directory).filter { $0.file != specification.file }
         + [specification])
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    try Self.writeLoRASpecifications(
+    try writeLoRASpecifications(
       specifications, setting: alsoVersions.map { (specification.file, $0) }, in: directory)
-    Self.loadCustomLoRAs(in: directories)
   }
 
   /// Moves the LoRA file to the Trash and removes its custom_lora.json entry. A batch of one
@@ -2180,11 +2186,14 @@ final class ModelLibrary {
   /// Writes `specifications` as `directory`'s custom_lora.json, in LoRAZoo's encoding, keeping each
   /// entry's Atelier keys from the file as it was and applying `setting` (`LoRAVersions.entries`).
   /// Written as raw JSON for that, like `addToCustomJSON`; LoRAZoo's own writer would drop them.
-  private static func writeLoRASpecifications(
+  /// Entries are matched to `specifications` by file name, so an element that isn't an object (which
+  /// the decode skipped too) costs only itself.
+  private nonisolated static func writeLoRASpecifications(
     _ specifications: [LoRAZoo.Specification], setting: (file: String, also: [String])?, in directory: URL
   ) throws {
     let url = directory.appendingPathComponent("custom_lora.json")
-    let existing = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
+    let json = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+    let existing = (json as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
     let entries = try LoRAVersions.entries(specifications, existing: existing, setting: setting)
     try JSONSerialization.data(withJSONObject: entries, options: [.prettyPrinted, .withoutEscapingSlashes])
       .write(to: url, options: .atomic)

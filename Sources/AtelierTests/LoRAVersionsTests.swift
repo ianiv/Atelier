@@ -63,10 +63,14 @@ struct LoRAVersionsTests {
   @Test func prepareSetsAndClearsTheEngineEntry() {
     let file = "lora_versions_test_\(UUID().uuidString)_lora_f16.ckpt"
     let model = "lora_versions_test_\(UUID().uuidString)_f16.ckpt"
+    let other = "lora_versions_test_\(UUID().uuidString)_f16.ckpt"
     ModelZoo.overrideMapping[model] = ModelZoo.Specification(name: "LoRA Versions Test", file: model, prefix: "", version: .minimaxH3Image)
+    ModelZoo.overrideMapping[other] = ModelZoo.Specification(name: "LoRA Versions Other", file: other, prefix: "", version: .flux1)
     defer {
       ModelZoo.overrideMapping[model] = nil
+      ModelZoo.overrideMapping[other] = nil
       LoRAVersions.load([])
+      LoRAVersions.prepare(model: other, refiner: nil, loras: [])
     }
     let specification = LoRAZoo.Specification(name: "Both", file: file, prefix: "word", version: .minimaxH3)
     LoRAVersions.load([LoRAVersions.Entry(specification: specification, also: [h3Image])])
@@ -76,10 +80,13 @@ struct LoRAVersionsTests {
     #expect(LoRAZoo.overrideMapping[file]?.version == .minimaxH3Image)
     #expect(LoRAZoo.overrideMapping[file]?.prefix == "word")
 
-    // A rename while set keeps the run's version with the new details.
+    // A rename while set: the engine's entry is left alone until the next run, which takes the
+    // new details with the run's version.
     var renamed = specification
     renamed.name = "Renamed"
     LoRAVersions.load([LoRAVersions.Entry(specification: renamed, also: [h3Image])])
+    #expect(LoRAZoo.overrideMapping[file]?.name == "Both")
+    LoRAVersions.prepare(model: model, refiner: nil, loras: [file])
     #expect(LoRAZoo.overrideMapping[file]?.name == "Renamed")
     #expect(LoRAZoo.overrideMapping[file]?.version == .minimaxH3Image)
 
@@ -88,11 +95,21 @@ struct LoRAVersionsTests {
     LoRAVersions.prepare(model: model, refiner: nil, loras: [file])
     #expect(LoRAZoo.overrideMapping[file] == nil)
 
-    // Unlisted for H3 Image: an entry set before goes.
+    // A model it doesn't fit with an H3 Image refiner: the refiner's version.
     ModelZoo.overrideMapping[model]?.version = .minimaxH3Image
+    LoRAVersions.prepare(model: other, refiner: model, loras: [file])
+    #expect(LoRAZoo.overrideMapping[file]?.version == .minimaxH3Image)
+    // Neither fits: its own version, so no entry.
+    LoRAVersions.prepare(model: other, refiner: nil, loras: [file])
+    #expect(LoRAZoo.overrideMapping[file] == nil)
+
+    // Unlisted for H3 Image: the entry set before stays through the reread (a run may be reading
+    // it) and goes at the next run's prepare, even one without the LoRA.
     LoRAVersions.prepare(model: model, refiner: nil, loras: [file])
     #expect(LoRAZoo.overrideMapping[file] != nil)
     LoRAVersions.load([LoRAVersions.Entry(specification: specification)])
+    #expect(LoRAZoo.overrideMapping[file] != nil)
+    LoRAVersions.prepare(model: other, refiner: nil, loras: [])
     #expect(LoRAZoo.overrideMapping[file] == nil)
   }
 
@@ -157,6 +174,53 @@ struct LoRAVersionsTests {
     // Read back as written.
     let data = try JSONSerialization.data(withJSONObject: afterRename)
     #expect(ModelLibrary.loraEntries(from: data).map(\.also) == [[h3Image], []])
+  }
+
+  @Test func registeringInAFolderKeepsOtherEntriesKeys() throws {
+    try withTestFolder { folder in
+      let url = folder.appendingPathComponent("custom_lora.json")
+      let json = """
+      [
+        {"name": "Both", "file": "both.ckpt", "prefix": "", "version": "minimax_h3", "atelier_also_versions": ["minimax_h3_image"], "atelier_note": "kept"},
+        "not an entry",
+        {"name": "Video", "file": "video.ckpt", "prefix": "", "version": "minimax_h3"}
+      ]
+      """
+      try Data(json.utf8).write(to: url)
+
+      // A new LoRA listed: the others keep their Atelier keys, the stray element goes.
+      try ModelLibrary.writeLoRAEntry(
+        LoRAZoo.Specification(name: "Added", file: "added.ckpt", prefix: "", version: .minimaxH3), alsoVersions: [h3Image], in: folder)
+      var entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+      #expect(entries.map { $0["file"] as? String } == ["added.ckpt", "both.ckpt", "video.ckpt"])
+      #expect(entries[0][LoRAVersions.key] as? [String] == [h3Image])
+      #expect(entries[1][LoRAVersions.key] as? [String] == [h3Image])
+      #expect(entries[1]["atelier_note"] as? String == "kept")
+      #expect(entries[2][LoRAVersions.key] == nil)
+
+      // A rename (no versions given) keeps its own key.
+      try ModelLibrary.writeLoRAEntry(
+        LoRAZoo.Specification(name: "Zed", file: "both.ckpt", prefix: "word", version: .minimaxH3), in: folder)
+      entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+      #expect(entries.map { $0["file"] as? String } == ["added.ckpt", "video.ckpt", "both.ckpt"])
+      #expect(entries[2][LoRAVersions.key] as? [String] == [h3Image])
+      #expect(entries[2]["atelier_note"] as? String == "kept")
+      #expect(ModelLibrary.readLoRAEntries(in: folder).map(\.also) == [[h3Image], [], [h3Image]])
+    }
+  }
+
+  @Test func aStrayElementCostsOnlyItself() {
+    let json = """
+    [
+      {"name": "Both", "file": "both.ckpt", "prefix": "", "version": "minimax_h3", "atelier_also_versions": ["minimax_h3_image"]},
+      42,
+      ["also", "not"],
+      {"name": "Image", "file": "image.ckpt", "prefix": "", "version": "minimax_h3_image", "atelier_also_versions": ["minimax_h3"]}
+    ]
+    """
+    let entries = ModelLibrary.loraEntries(from: Data(json.utf8))
+    #expect(entries.map(\.specification.file) == ["both.ckpt", "image.ckpt"])
+    #expect(entries.map(\.also) == [[h3Image], [h3]])
   }
 
   // MARK: - Remote

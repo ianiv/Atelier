@@ -12,7 +12,9 @@ import Foundation
 /// converted as H3 video works with both.
 ///
 /// Such a LoRA is listed once, as H3 video, with Atelier's own `atelier_also_versions` key naming
-/// the other version. Draw Things ignores the key and sees an H3 video LoRA. Before each run,
+/// the other version. Draw Things reads it as an H3 video LoRA, and drops the key whenever it
+/// writes the file itself (`LoRAZoo.appendCustomSpecification` encodes only its own fields), after
+/// which the LoRA is listed for H3 video only until it's imported again here. Before each run,
 /// `prepare` points the engine's entry for the LoRA (`LoRAZoo.overrideMapping`, looked up before
 /// custom_lora.json's) at the version of the run's model, so the engine's filter keeps it.
 nonisolated enum LoRAVersions {
@@ -104,24 +106,23 @@ nonisolated enum LoRAVersions {
   /// The version `prepare` set in `LoRAZoo.overrideMapping` for each file it set.
   @MainActor private static var overridden: [String: String] = [:]
 
-  /// Takes the LoRAs `ModelLibrary.loadCustomLoRAs` read. An entry `prepare` set is brought up to
-  /// date (a rename, new trigger words) or, once the LoRA isn't listed for that version, dropped.
+  /// Takes the LoRAs `ModelLibrary.loadCustomLoRAs` read. Only the table changes: that can happen
+  /// during a run (an import, a rename, Refresh), while the engine reads `LoRAZoo.overrideMapping`,
+  /// so the engine's entries are brought up to date by the next `prepare`, between runs.
   @MainActor static func load(_ entries: [Entry]) {
     listed = Dictionary(entries.filter { !$0.also.isEmpty }.map { ($0.specification.file, $0) }) { first, _ in first }
-    for (file, version) in overridden {
-      if let entry = listed[file], entry.also.contains(version) {
-        setOverride(file, version: version, of: entry)
-      } else {
-        setOverride(file, version: nil, of: nil)
-      }
-    }
   }
 
   /// Before a run of `model` with `refiner` and `loras` (files): points the engine's entry for
   /// each of those LoRAs listed for more than one version at the one this run needs
-  /// (`engineVersion`). `LoRAZoo.overrideMapping` is a plain global the engine reads while it
-  /// runs, so it's written here, on the main actor, between runs, and only when a value changes.
+  /// (`engineVersion`), with its details as last read (a rename, new trigger words). An entry set
+  /// for a LoRA no longer listed for that version goes. `LoRAZoo.overrideMapping` is a plain global
+  /// the engine reads while it runs, so only this writes it: on the main actor, in the engine's
+  /// turn before the run, and only when a value changes.
   @MainActor static func prepare(model: String, refiner: String?, loras: [String]) {
+    for (file, version) in overridden where listed[file]?.also.contains(version) != true {
+      setOverride(file, version: nil, of: nil)
+    }
     guard !listed.isEmpty else { return }
     let modelVersion = ModelZoo.versionForModel(model).rawValue
     let refinerVersion = refiner.map { ModelZoo.versionForModel($0).rawValue }
