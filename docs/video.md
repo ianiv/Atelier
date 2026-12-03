@@ -101,7 +101,7 @@ Models that take an audio file show an **Audio** box at the top of the moodboard
 
 LTX and MiniMax H3 make a soundtrack with the video. It's saved with the video, plays with it and is in the files you export. For MiniMax H3 models, **Audio Shift** (next to Shift in the inspector) shifts the soundtrack's noise schedule the way Shift does the video's.
 
-For MiniMax H3 models (including FastH3 and HyperFlow H3), **Sol Attention** (its own section, under TeaCache) switches the model to sparse attention from **Start Step** on. It's much faster on long or large videos, with a small quality cost; **Tau** sets how picky it is about what still gets full attention (higher is faster with more quality cost; lower is closer to full attention). It's off by default, as in Draw Things, and is saved with each video and in presets, so settings imported from Draw Things keep it.
+For MiniMax H3 models (including FastH3 and HyperFlow H3), **Sol Attention** (its own section, under TeaCache) switches the model to sparse attention from **Start Step** on. It's much faster on long or large videos, with a small quality cost; **Tau** sets how picky it is about what still gets full attention (higher is faster with more quality cost; lower is closer to full attention). It's off by default, as in Draw Things, and is saved with each video and in presets, so settings imported from Draw Things keep it. [MiniMax H3 Image](models-and-loras.md#minimax-h3-image) has it too.
 
 ## While it runs
 
@@ -131,6 +131,7 @@ To make a larger, sharper copy of a video, right-click it in History and choose 
 
 - **Quality** uses FlashVSR+, which restores the whole video as one stream, each part with the parts before it in view, so detail stays steady from frame to frame instead of shimmering. Pick **Turbo** (faster) or **Base** (slower, a little more detail). The first time, click **Download FlashVSR+** in the sheet: it downloads about 7 GB per version from Hugging Face into a **FlashVSR+** folder in the models folder. It makes videos up to 1920×1152 and takes a few seconds a frame.
 - **ReCaVSR** restores the video with a large model (built on Wan2.2) a few frames at a time, reusing what it made for the frames before, so it stays steady too. Pick **Full** or **8-bit** weights: 8-bit uses about 3–4 GB less memory and looks nearly the same. The first time, click **Download ReCaVSR** (about 10.8 GB from Hugging Face, into a **ReCaVSR** folder in the models folder); for 8-bit, then click **Make 8-bit Copy**, which writes a 5.7 GB copy beside it in about a minute (stopping it keeps what's written, and the next copy carries on). If you already have an 8-bit copy, **Import 8-bit Copy…** brings it in without the big download (see [Getting ReCaVSR](#getting-recavsr)). It makes videos up to 1920×1088, about 0.6 s a frame at 1280×720 and 1.3 s at 1920×1080 on an M5 Max, and uses a lot of memory: about 23 GB at 720p and 30 GB at 1080p with 8-bit (27 and 33 GB full). It runs on a Mac: on an iPad, choose a paired Mac that has it in **Run on** (see [On another device](#on-another-device)); with the iPad itself as the target, ReCaVSR is shown but can't be picked. It upscales videos, not images.
+- **Kandinsky** uses Kandinsky 6.0 VSR 2.0 (Kandinsky Lab), a video diffusion model that restores and invents detail a tile at a time in two steps, 121 frames at a time with crossfades between them. It's the strongest of the four on soft, low-resolution video, and by far the slowest: about 11–12 minutes for a 5-second clip (120 frames) at 768×512 → 1536×1024 on an M5 Max, and about as long again for every further 4 seconds or so; **Export Video…** shows an estimate. It scales by **2×**, **4×** or **2.25×**; 2.25× is its route from 480p to 1080p (854×480 makes 1920×1088), and only Kandinsky can be set to it. Pick **Full** or **8-bit** weights (see [Getting Kandinsky VSR](#getting-kandinsky-vsr)). It runs on a Mac and needs a lot of memory: about 22 GB at 768×512 → 1536×1024 and an estimated 26 GB at 1280×720 → 2560×1440, so on a Mac with less memory the sheet offers only the scales that fit and says how large it can go. Rarely, a clip overflows its decoder; Atelier then decodes it again at full precision, which needs 31 GB or more, and on a Mac without that much the job stops and says so. On an iPad, choose a paired Mac that has it in **Run on** (see [On another device](#on-another-device)); with the iPad itself as the target, Kandinsky is shown but can't be picked. It upscales videos; for images, use Kandinsky ImageSR in **Upscale Image** ([Creating images](creating-images.md)).
 - **Fast** uses Apple Super Resolution on the Neural Engine and takes seconds. macOS downloads its model the first time you use it. It offers only the scales your device supports (on some Macs, only 4×), for videos up to 1920×1080.
 
 ### Getting FlashVSR+
@@ -173,6 +174,27 @@ If you put `transformer_i8x.ckpt` in the folder yourself and the two small files
 
 ReCaVSR is by Xijun Wang and others at the University of Science and Technology of China, Apache-2.0 (see **Settings ▸ About**).
 
+### Getting Kandinsky VSR
+
+Atelier looks for Kandinsky VSR in a **Kandinsky-VSR-2.0** folder inside your models folder, laid out as its Hugging Face page publishes it. With **Kandinsky** chosen in the Upscale or Export Video sheet:
+
+- **Full** reads the published files: click **Download Kandinsky VSR** (17.5 GB from [Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers](https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers), at a fixed version), with its progress in the sheet. Files already there are skipped, but Cancel stops the file it's on, and that file starts again from the beginning next time; the three large ones are 3.2, 7.0 and 7.3 GB.
+- **8-bit** reads an 8-bit copy of all three networks (9.9 GB) and the small config files, and nothing else. With **8-bit** chosen, **Download Kandinsky VSR** fetches the published files and then makes the copy; if they're already there, click **Make 8-bit Copy**, which writes it beside them (about 20 seconds from a fast internal drive, longer from an external one; **Stop** keeps what's written, and the next copy carries on). Once the copy is made you can delete the three large published files (`transformer/`, `vae/` and `latent_upscaler/diffusion_pytorch_model.safetensors`) if you only use 8-bit; Full then needs them downloaded again. 8-bit looks nearly the same as Full and runs at the same speed; it saves disk space and a little memory.
+
+```
+Models/
+  Kandinsky-VSR-2.0/
+    model_index.json, scheduler/, and a config.json in each folder below (5 KB together)
+    transformer/diffusion_pytorch_model.safetensors     (3.2 GB)
+    vae/diffusion_pytorch_model.safetensors             (7.0 GB)
+    latent_upscaler/diffusion_pytorch_model.safetensors (7.3 GB)
+    kandinsky_vsr_i8x.ckpt                              (9.9 GB, written by Make 8-bit Copy)
+```
+
+The Draw Things project format keeps sizes in steps of 64 pixels, so a result whose size isn't a multiple of 64 (a 2.25× upscale to 864×576, say) has its exact size kept beside it, and History, later upscales and timelines use that. Videos made at such a size by Atelier versions before Kandinsky VSR are listed a little smaller (832×576), and Upscale… and new timelines start from that listed size for them.
+
+Kandinsky 6.0 VSR 2.0, its KVAE video autoencoder and its latent upscalers are by Kandinsky Lab, MIT (see **Settings ▸ About**).
+
 ### When it runs
 
 The upscale runs in the Queue like any other job. The result is a new video after the original, with the same prompt and settings at the new size, and the soundtrack kept.
@@ -183,7 +205,7 @@ The upscale runs in the Queue like any other job. The result is a new video afte
 
 **Export Video…**, on a video in History (its menu or the detail panel) and in the Video Editor, opens one sheet:
 
-- **Upscale**: **None** (as it is), **Quality**, **ReCaVSR** or **Fast**, as above, with Quality's **Turbo** or **Base** and ReCaVSR's **Full** or **8-bit**.
+- **Upscale**: **None** (as it is), **Quality**, **ReCaVSR**, **Kandinsky** or **Fast**, as above, with Quality's **Turbo** or **Base** and ReCaVSR's or Kandinsky's **Full** or **8-bit**.
 - **Scale**: the scales that work for the video (disabled with None). The sheet shows the size it makes and, when upscaling, about how long it takes.
 
 Then you choose where to save it. As it is, it exports right away. Upscaled, it's a job in the [Queue](queue.md#exports): it waits its turn after what's already queued, shows its progress in the status bar and the Queue, and writes the file when it's done. The video in History (or the timeline) is left as it is.
@@ -192,7 +214,7 @@ To upscale a video from outside Atelier, [bring it in](#videos-from-outside) (dr
 
 ## On another device
 
-Videos, upscales and exports can run on a [paired server](remote.md), chosen with **Run on** in the inspector. A video sends its reference images, reference video (its frames, as prepared here) and audio file, and, on a server whose Atelier lists the "ref2va-references" feature, a reference video's own sound and the moodboard's clips and audio files (see [Remote generation](remote.md); with an older server, turn off **Use Clip's Sound** and take them off the moodboard, or run on this device) and brings back every frame, the soundtrack and the frame rate, and is saved like one made here. **Upscale…** uses the server's FlashVSR+, ReCaVSR or Apple Super Resolution rather than this device's: a clip made on that server doesn't need its frames sent back while the server still has them, for up to 7 days. **Export Video…** with an upscale sends the frames there and encodes the file on this device. Upscales and exports aren't picked up again after a quit.
+Videos, upscales and exports can run on a [paired server](remote.md), chosen with **Run on** in the inspector. A video sends its reference images, reference video (its frames, as prepared here) and audio file, and, on a server whose Atelier lists the "ref2va-references" feature, a reference video's own sound and the moodboard's clips and audio files (see [Remote generation](remote.md); with an older server, turn off **Use Clip's Sound** and take them off the moodboard, or run on this device) and brings back every frame, the soundtrack and the frame rate, and is saved like one made here. **Upscale…** uses the server's FlashVSR+, ReCaVSR, Kandinsky VSR or Apple Super Resolution rather than this device's: a clip made on that server doesn't need its frames sent back while the server still has them, for up to 7 days. **Export Video…** with an upscale sends the frames there and encodes the file on this device. Upscales and exports aren't picked up again after a quit.
 
 ## Files
 

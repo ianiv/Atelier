@@ -106,7 +106,7 @@ final class CreateModel {
     return loras.compactMap { file in
       guard seen.insert(file).inserted, let lora = catalog.first(where: { $0.file == file }) else { return nil }
       let words = TriggerWords.words(fromPrefix: lora.prefix)
-      return words.isEmpty ? nil : TriggerWords.Source(file: file, words: words, applies: compatible.contains(lora.family))
+      return words.isEmpty ? nil : TriggerWords.Source(file: file, words: words, applies: lora.fits(compatible))
     }
   }
 
@@ -241,8 +241,11 @@ final class CreateModel {
         MediaGenerationResolvedModel(file: $0.file, name: $0.name, description: "", version: $0.version, isDownloaded: true)
       },
       loras: catalog.loras.map {
-        // Only its name, family and weight are read here: it lives on the server.
-        ModelLibrary.LoRA(name: $0.name, file: $0.file, prefix: $0.prefix, version: $0.version, size: 1, registry: URL(filePath: "/"), weight: $0.weight)
+        // Only its name, families and weight are read here: it lives on the server. The other
+        // versions it's for come from the server, so they're checked as a file's would be.
+        ModelLibrary.LoRA(
+          name: $0.name, file: $0.file, prefix: $0.prefix, version: $0.version, size: 1, registry: URL(filePath: "/"), weight: $0.weight,
+          alsoVersions: LoRAVersions.alsoVersions(primary: $0.version, raw: $0.alsoVersions))
       },
       files: catalog.files, upscalers: catalog.upscalers, features: catalog.features)
     reconcileModel()
@@ -461,7 +464,7 @@ final class CreateModel {
   /// The audio file for video models that take one.
   let audio = AudioClip()
   var canvasMode: CanvasMode = CreateModel.storedCanvasMode {
-    didSet { UserDefaults.standard.set(canvasMode.rawValue, forKey: "canvasMode") }
+    didSet { RunDefaults.set(canvasMode.rawValue, forKey: "canvasMode") }
   }
   private static var storedCanvasMode: CanvasMode {
     UserDefaults.standard.string(forKey: "canvasMode").flatMap(CanvasMode.init(rawValue:)) ?? .generate
@@ -498,7 +501,7 @@ final class CreateModel {
   let autoMask = AutoMaskSession()
   /// The brush's width in frame pixels.
   var brushSize = UserDefaults.standard.object(forKey: "brushSize") as? Double ?? 64 {
-    didSet { UserDefaults.standard.set(brushSize, forKey: "brushSize") }
+    didSet { RunDefaults.set(brushSize, forKey: "brushSize") }
   }
   /// The colours painted on the canvas image (`CanvasPaint`; `CanvasTools.swift` changes them):
   /// a layer of their own, apart from the mask. Each image remembers the last layer it had
@@ -518,15 +521,15 @@ final class CreateModel {
   /// The brush width for colours (Brush and Eraser on the Color layer) in frame pixels, apart from
   /// the mask brush's.
   var paintBrushSize = UserDefaults.standard.object(forKey: "paintBrushSize") as? Double ?? 32 {
-    didSet { UserDefaults.standard.set(paintBrushSize, forKey: "paintBrushSize") }
+    didSet { RunDefaults.set(paintBrushSize, forKey: "paintBrushSize") }
   }
   /// The colour Brush on the Color layer and the fills paint with.
   var paintColor = (UserDefaults.standard.string(forKey: "paintColor")).flatMap(CanvasPaint.Color.init(hex:)) ?? .black {
-    didSet { UserDefaults.standard.set(paintColor.hex, forKey: "paintColor") }
+    didSet { RunDefaults.set(paintColor.hex, forKey: "paintColor") }
   }
   /// The colours painted with last, newest first (`PaintBar`'s swatches), each once.
   var recentPaintColors = CreateModel.storedRecentPaintColors {
-    didSet { UserDefaults.standard.set(recentPaintColors.map(\.hex), forKey: "recentPaintColors") }
+    didSet { RunDefaults.set(recentPaintColors.map(\.hex), forKey: "recentPaintColors") }
   }
   /// The recent colours as stored, each once (`CanvasPaint.Color.matches`).
   private static var storedRecentPaintColors: [CanvasPaint.Color] {
@@ -540,17 +543,17 @@ final class CreateModel {
   }
   /// What Brush and Eraser draw on (the Mask | Color switch), remembered.
   var canvasLayer = UserDefaults.standard.string(forKey: "canvasLayer").flatMap(CanvasLayer.init(rawValue:)) ?? .mask {
-    didSet { UserDefaults.standard.set(canvasLayer.rawValue, forKey: "canvasLayer") }
+    didSet { RunDefaults.set(canvasLayer.rawValue, forKey: "canvasLayer") }
   }
   /// How strongly the mask's red shows over the image (Mask Opacity), for every image. Only what
   /// the canvas shows: the mask a run takes is the same at any opacity.
   var maskOpacity = UserDefaults.standard.object(forKey: "maskOpacity") as? Double ?? 0.5 {
-    didSet { UserDefaults.standard.set(maskOpacity, forKey: "maskOpacity") }
+    didSet { RunDefaults.set(maskOpacity, forKey: "maskOpacity") }
   }
   /// Merge into Image: an Edit run on part of the image, past its edges or with a mask merges
   /// its result back into the whole image (`RefineMerge`) instead of saving the frame alone.
   var mergeIntoImage = UserDefaults.standard.object(forKey: "mergeIntoImage") as? Bool ?? true {
-    didSet { UserDefaults.standard.set(mergeIntoImage, forKey: "mergeIntoImage") }
+    didSet { RunDefaults.set(mergeIntoImage, forKey: "mergeIntoImage") }
   }
   /// The canvas image came from outside the project (drop, paste, Open), not yet saved as a step.
   private var canvasIsImported = false
@@ -2200,7 +2203,7 @@ final class CreateModel {
   }
 
   /// Rereads the models when a models folder has come or gone since the last read.
-  private var isReloadingModels = false
+  private(set) var isReloadingModels = false
   private func checkModelsDirectories() async {
     guard !isReloadingModels else { return }
     let reachable = await reachableModelsDirectories()
@@ -2270,6 +2273,9 @@ final class CreateModel {
     // Assigned after the last await, so callers pick a selection before the model picker redraws.
     self.models = models
     self.modelFiles = modelFiles
+    // At launch, after a folder comes or goes and after an import or copy (`afterChange`): looks
+    // for files an older engine's rewrite broke, reading only new or changed ones.
+    engine.scheduleModelFileScan(directories)
   }
 
   // MARK: - Settings
@@ -3454,10 +3460,10 @@ final class CreateModel {
   }
 
   /// Queues upscaling `item`, a clip, `scale` times with `method` (FlashVSR+ as `variant`, ReCaVSR
-  /// with `weights`). The
-  /// result is a new clip after it, with its model, prompt, seed and settings at the new size.
+  /// and Kandinsky VSR with `weights`; ×2.25 only for Kandinsky VSR). The result is a new clip
+  /// after it, with its model, prompt, seed and settings at the new size.
   func upscale(
-    _ item: HistoryItem, method: ClipUpscale.Method, scale: Int,
+    _ item: HistoryItem, method: ClipUpscale.Method, scale: Double,
     variant: FlashVSRFiles.Variant = .turbo, weights: ReCaVSRFiles.Weights = .full, frameLimit: Int? = nil
   ) async {
     guard item.isVideo else { return }
@@ -3473,17 +3479,19 @@ final class CreateModel {
       return
     }
     SettingsRegistry.apply(dump: sidecar.configuration, to: &configuration)
-    let size = ClipUpscale.outputSize(
-      width: sidecar.width, height: sidecar.height, scale: scale, method: method)
+    let source = Self.clipSize(of: item)
+    let size = ClipUpscale.outputSize(width: source.width, height: source.height, scale: scale, method: method)
     configuration.width = size.width
     configuration.height = size.height
     var request = GenerationEngine.Request(
       model: model, prompt: sidecar.prompt, negativePrompt: sidecar.negativePrompt,
       seed: sidecar.seed, configuration: configuration)
     request.parentTensorId = HistoryStore.tip(of: item)
+    let split = ClipUpscale.split(scale)
     request.upscale = ClipUpscale(
-      method: method, scale: scale, sourceTensorId: item.tensorId, frameLimit: frameLimit,
-      variant: method == .flashVSR ? variant : nil, weights: method == .recaVSR ? weights : nil)
+      method: method, scale: split.scale, sourceTensorId: item.tensorId, frameLimit: frameLimit,
+      variant: method == .flashVSR ? variant : nil,
+      weights: method == .recaVSR || method == .kandinskyVSR ? weights : nil, fractionalScale: split.fractionalScale)
     statusNote = nil
     queue.append([request], currentTensorId: history.currentTensorId, target: target, project: history.project.name)
     runNext()
@@ -3939,6 +3947,13 @@ final class CreateModel {
       let output = try await engine.generate(run, progress: progress)
       guard let frame = output.frames.first else { throw ProjectError.badImage }
       return GenerationEngine.Output(frames: [frame])
+    case .kandinsky:
+      // As for SeedVR2: a queued job may come from a saved queue or a script, and the files may
+      // have gone since.
+      if let problem = upscale.problem(width: image.width, height: image.height) {
+        throw ImageUpscaleError(message: problem)
+      }
+      return try await engine.upscaleImageWithKandinsky(image, upscale: upscale, progress: progress)
     }
   }
 

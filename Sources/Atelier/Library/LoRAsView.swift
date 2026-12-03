@@ -32,7 +32,7 @@ struct LoRAsView: View {
   private var filtered: [ModelLibrary.LoRA] {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     return library.loras.filter { lora in
-      (family == nil || lora.version == family)
+      (family.map { lora.versions.contains($0) } ?? true)
         && (query.isEmpty || lora.name.localizedCaseInsensitiveContains(query)
           || lora.file.localizedCaseInsensitiveContains(query)
           || lora.prefix.localizedCaseInsensitiveContains(query))
@@ -55,7 +55,7 @@ struct LoRAsView: View {
   }
 
   private var families: [String] {
-    Array(Set(library.loras.map(\.version))).sorted {
+    Array(Set(library.loras.flatMap(\.versions))).sorted {
       ModelLibrary.familyName($0).localizedStandardCompare(ModelLibrary.familyName($1))
         == .orderedAscending
     }
@@ -394,7 +394,7 @@ struct LoRAImportSheet: View {
       Picker("Model family", selection: $version) {
         Text("Detect automatically").tag(String?.none)
         Divider()
-        ForEach(ModelLibrary.families, id: \.version) { family in
+        ForEach(ModelLibrary.loraFamilyChoices, id: \.version) { family in
           Text(family.name).tag(Optional(family.version))
         }
       }
@@ -431,17 +431,18 @@ struct LoRAImportSheet: View {
         }),
       titleVisibility: .visible
     ) {
-      Button(ModelZoo.humanReadableNameForVersion(.minimaxH3Image)) { answerH3(.minimaxH3Image) }
-      Button("\(ModelZoo.humanReadableNameForVersion(.minimaxH3)) (Video)") { answerH3(.minimaxH3) }
+      Button(ModelZoo.humanReadableNameForVersion(.minimaxH3Image)) { answerH3(.image) }
+      Button("\(ModelZoo.humanReadableNameForVersion(.minimaxH3)) (Video)") { answerH3(.video) }
+      Button("Both") { answerH3(.both) }
       Button("Don\u{2019}t Import", role: .cancel) { answerH3(nil) }
     } message: {
-      Text("Its weights fit both, and the file doesn\u{2019}t say which model it was trained on. Pick the one it was made for; a LoRA imported as the other won\u{2019}t work.")
+      Text("Its weights fit both, and the file doesn\u{2019}t say which model it was trained on. Pick the one it was made for, or Both if it works with either; a LoRA imported for only one is skipped with the other.")
     }
   }
 
-  private func answerH3(_ version: ModelVersion?) {
+  private func answerH3(_ answer: ModelLibrary.H3Answer?) {
     guard let id = library.h3Question?.id else { return }
-    library.answerH3Question(version, for: id)
+    library.answerH3Question(answer, for: id)
   }
 
   private func row(_ item: ModelLibrary.LoRAImport) -> some View {

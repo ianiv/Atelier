@@ -21,6 +21,9 @@ nonisolated enum ModelDefaults {
     var fps: Int?
     var numFrames: Int?
     var shiftForAudio: Float?
+    /// Sol attention's tau, for models whose best value isn't the engine's 0.5. Sol itself stays
+    /// off until the user turns it on.
+    var solAttentionTau: Float?
     /// A second model that takes over at `refinerStart`, for models distilled as two halves.
     var refiner: (model: String, start: Float)?
     var replacesCatalog = false
@@ -230,10 +233,12 @@ nonisolated enum ModelDefaults {
     // flow models. Shift 1 runs that grid as trained; other values shift it, as Draw Things does
     // (ComfyUI ignores Shift for this model). Tuned for about 2,048 x 2,048 pixels of
     // area; the size popover offers up to 48 megapixels for it (`SizePreset.largeMegapixels`).
+    // Sol attention at tau 1 (from step 2) cut 16 MP sampling by about 18% with a clean image at
+    // 1:1 on an M5 Max; 0.5 saves about half that, and 2 or more breaks the image into blocks.
     Fallback(
       prefix: "", steps: 6, guidanceScale: 1, shift: 1,
       resolutionDependentShift: false, sampler: .dDIMTrailing, size: (2048, 2048),
-      replacesCatalog: true, version: .minimaxH3Image),
+      solAttentionTau: 1, replacesCatalog: true, version: .minimaxH3Image),
     // LongCat-Video Avatar 1.6: 1.5's values, with the OPSD half taking the last four of the
     // eight steps as the official recipe does (`refinerStart(kickInStep: 4, steps: 8, shift: 7)`
     // is about 0.10).
@@ -279,6 +284,7 @@ nonisolated enum ModelDefaults {
     if let fps = fallback.fps { settings.fps = fps }
     if let numFrames = fallback.numFrames { settings.numFrames = numFrames }
     if let shiftForAudio = fallback.shiftForAudio { settings.shiftForAudio = shiftForAudio }
+    if let solAttentionTau = fallback.solAttentionTau { settings.solAttentionTau = solAttentionTau }
     if let refiner = fallback.refiner {
       settings.refinerModel = refiner.model
       settings.refinerStart = refiner.start

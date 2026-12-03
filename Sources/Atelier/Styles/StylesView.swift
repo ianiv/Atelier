@@ -77,6 +77,10 @@ struct StylesView: View {
   private static let gridMinimum: CGFloat = 140
   private static let gridSpacing: CGFloat = 12
   private static let gridPadding: CGFloat = 16
+  /// Room for a scroll bar: `gridWidth` is the scroll view's whole width, but with always-shown
+  /// scroll bars the content is about 15 pt narrower. Cells wider than the content make AppKit
+  /// loop through layout passes and abort.
+  private static let scrollBarRoom: CGFloat = 16
 
   private var filtered: [Style] {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -385,7 +389,8 @@ struct StylesView: View {
           .padding(.bottom, 8)
         }
         .scrollPosition(id: $styles.screenScrolledTo, anchor: .top)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
+        // Whole points, so a fraction of a point of rounding can't start another layout pass.
+        .onGeometryChange(for: CGFloat.self) { $0.size.width.rounded(.down) } action: { gridWidth = $0 }
         // Keep the moved-to style on screen (scrolling only when it's off it).
         .onChange(of: revealed) { _, id in if let id { proxy.scrollTo(id) } }
         .focusable()
@@ -445,17 +450,22 @@ struct StylesView: View {
       }
     }
     .padding(.horizontal, Self.gridPadding)
+    // Its minimum width is 0, so the fixed-width cells can never ask the window for more room.
+    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
   }
+
+  /// The width the grid's cells and gaps share: the scroll view's, less padding and scroll bar room.
+  private var gridRoom: CGFloat { gridWidth - 2 * Self.gridPadding - Self.scrollBarRoom }
 
   /// How many grid cells fit across.
   private var gridColumns: Int {
-    max(1, Int((gridWidth - 2 * Self.gridPadding + Self.gridSpacing) / (Self.gridMinimum + Self.gridSpacing)))
+    max(1, Int((gridRoom + Self.gridSpacing) / (Self.gridMinimum + Self.gridSpacing)))
   }
 
   /// A grid cell's thumbnail size.
   private var gridSide: CGFloat {
     let count = CGFloat(gridColumns)
-    let side = (gridWidth - 2 * Self.gridPadding - Self.gridSpacing * (count - 1)) / count - 12
+    let side = (gridRoom - Self.gridSpacing * (count - 1)) / count - 12
     return max(side.rounded(.down), 64)
   }
 

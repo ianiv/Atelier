@@ -785,7 +785,8 @@ private struct TimelineSettings: View {
   private var sizes: [Size] {
     var seen: [Size] = []
     for segment in layout.segments {
-      let size = Size(width: segment.item.sidecar.width, height: segment.item.sidecar.height)
+      let clip = CreateModel.clipSize(of: segment.item)
+      let size = Size(width: clip.width, height: clip.height)
       if !seen.contains(size) { seen.append(size) }
     }
     return seen
@@ -803,7 +804,7 @@ private struct TimelineSettings: View {
           get: { timeline.width.flatMap { w in timeline.height.map { Size(width: w, height: $0) } } },
           set: { size in change { $0.width = size?.width; $0.height = size?.height } })
       ) {
-        Text("First clip's (\(layout.segments.first.map { "\($0.item.sidecar.width) × \($0.item.sidecar.height)" } ?? "none"))")
+        Text("First clip's (\(layout.segments.first.map { CreateModel.clipSize(of: $0.item) }.map { "\($0.width) × \($0.height)" } ?? "none"))")
           .tag(Size?.none)
         ForEach(sizes, id: \.self) { Text("\($0.width) × \($0.height)").tag(Optional($0)) }
       }

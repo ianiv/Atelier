@@ -128,6 +128,24 @@ actor GenerationEngine {
   /// references, for the models in `versionsWithInputDependentWeights`; see
   /// `dropCachedModelsIfInputsChanged`. Missing means unknown.
   private var cachedWithReferences: [String: Bool] = [:]
+  /// What `EightBitSHRepair` found in each model file, kept across launches (in memory only for
+  /// scripted runs, which keep out of the user's settings).
+  let fileChecks = ModelFileChecks(file: Automation.isRequested ? nil : ModelFileChecks.defaultFile)
+  /// Whether `scanModelFiles` is running, and the folders to scan again once it's done.
+  private var isScanningModelFiles = false
+  private var pendingModelFileScan: [String]?
+  /// Model files a run in this process found sound and loaded, by path, with the file's inode
+  /// then. Neither the scan nor a later run reads them again while that file is there: the engine
+  /// (its pipeline, the weights cache, JIT on-demand reads) may hold them open, and closing another
+  /// SQLite connection to one would drop the locks the engine's own SQLite holds; a change to it
+  /// since is the engine's own (fixed) rewrite, which keeps the inode. A file deleted and made
+  /// again (a reinstall) has a new inode and is read again.
+  private var loadedModelFiles: [String: UInt64] = [:]
+  /// Whether the app is writing model files now (an import, a copy, a download, a move), set by
+  /// the library. The scan asks before each file and leaves the rest for the next list refresh;
+  /// its first look at a file is read-only either way, and a write's journal is never rolled back
+  /// while this says the app is writing.
+  nonisolated let writingModelFiles = Mutex<(@MainActor @Sendable () -> Bool)?>(nil)
 
   private var isRunning = false
   private var waiting: [CheckedContinuation<Void, Never>] = []
@@ -282,7 +300,15 @@ actor GenerationEngine {
     {
       throw MediaGenerationKitError.generationFailed(ModelDefaults.missingFilesMessage(model: specification.name, files: missing))
     }
+    try await checkModelFiles(Self.files(
+      models: [request.model] + (request.configuration.refinerModel.map { [$0] } ?? []),
+      loras: request.configuration.loras.compactMap(\.file)))
     let pipeline = try await pipeline(for: request.model)
+    // A LoRA listed for both MiniMax H3 Image and H3 video has one version in the engine's table;
+    // it's pointed at this run's model's before the engine filters LoRAs by version. Runs here on
+    // whichever device does the job, from that device's custom_lora.json.
+    let (model, refiner, loras) = (request.model, request.configuration.refinerModel, request.configuration.loras.compactMap(\.file))
+    await MainActor.run { LoRAVersions.prepare(model: model, refiner: refiner, loras: loras) }
     await applyPerformanceSettings(using: pipeline)
     await dropCachedModelsIfInputsChanged(request)
     await Self.logWeightsCache("before", request.model)
@@ -317,6 +343,11 @@ actor GenerationEngine {
     }
     pipeline.configuration = request.configuration.base
     pipeline.configuration.seed = request.seed
+    // Sol attention lives with the app's settings; MGK passes it on, and the engine uses it only
+    // for MiniMax H3 Image here (`LocalImageGenerator.sampler`; H3 video runs `generateVideo`).
+    pipeline.configuration.usesSolAttention = request.configuration.usesSolAttention
+    pipeline.configuration.solAttentionStart = request.configuration.solAttentionStart
+    pipeline.configuration.solAttentionTau = request.configuration.solAttentionTau
     pipeline.configuration.batchCount = 1
     pipeline.configuration.batchSize = 1
     // MGK takes encoded images; PNG keeps the canvas's transparency.
@@ -670,6 +701,37 @@ actor GenerationEngine {
     }
   }
 
+  /// Upscales (or at 1× enhances) `image` with Kandinsky ImageSR as `upscale` says, in turn with
+  /// generations on the engine's queue after dropping the engine's cached models, as FlashVSR+
+  /// does. Progress: preparing while loading, encoding the tiles, then a step a tile through the
+  /// DiT, then decoding; Stop cancels between tiles.
+  func upscaleImageWithKandinsky(
+    _ image: CGImage, upscale: ImageUpscale, progress: @escaping @Sendable (Progress) -> Void
+  ) async throws -> Output {
+    guard case .kandinsky(let weights) = upscale.upscaler else { throw ProjectError.badImage }
+    await waitForTurn()
+    defer { endTurn() }
+    try Task.checkCancellation()
+    progress(.state(.preparing))
+    let upscaler = KandinskyImageSRUpscaler(
+      files: try KandinskyImageSRFiles.forJob(weights), scale: upscale.scale,
+      creativity: upscale.creativity ?? KandinskyImageSRConfig.defaultCreativity)
+    return try await onEngineQueue { shouldContinue in
+      let result = try upscaler.run(
+        image: image,
+        progress: { phase, done, total in
+          switch phase {
+          case .loading: progress(.state(.preparing))
+          case .encoding: progress(.state(.encodingInputs))
+          case .upscaling: progress(.state(.generating(step: done, totalSteps: total)))
+          case .decoding: progress(.state(.decoding))
+          }
+        },
+        shouldContinue: shouldContinue)
+      return Output(frames: [result])
+    }
+  }
+
   /// The depth map of `image` at its own size (`DepthMap.rgb`: grey, near white), with the
   /// engine's Depth Anything v2 as Draw Things runs it for a depth control
   /// (`ImageGeneratorUtils.extractDepthMap`, called from `LocalImageGenerator`'s `.depth` hint at
@@ -701,7 +763,8 @@ actor GenerationEngine {
   }
 
   /// Upscales a clip's `frames` as `request.upscale` says, to `request.configuration`'s size
-  /// (FlashVSR+ or ReCaVSR, with the request's seed) or by its scale (Apple Super Resolution).
+  /// (FlashVSR+ or ReCaVSR, with the request's seed) or by its scale (Apple Super Resolution,
+  /// Kandinsky VSR, which seeds each window's tiles from the request's seed).
   func upscale(
     _ request: Request, frames: [CGImage],
     progress: @escaping @Sendable (Progress) -> Void
@@ -759,6 +822,49 @@ actor GenerationEngine {
         ) { tensors.append($0) }
         return Output(frames: tensors)
       }
+    case .kandinskyVSR:
+      // A queued job may come from a saved queue or another device: its files may have gone, and
+      // its size is checked against this Mac's memory.
+      if let problem = ClipUpscale.problem(
+        width: first.width, height: first.height, scale: upscale.factor, method: .kandinskyVSR,
+        weights: upscale.weights ?? .full)
+      {
+        throw KandinskyVSRUpscaler.Failure.cantRun(problem)
+      }
+      guard let scale = ClipUpscale.kandinskyScale(upscale.factor) else { throw ProjectError.badImage }
+      // Every frame is here at once, as images, and every result until it's handed back: a clip
+      // upscale, or another device's export sent here. Its length is checked too, worded for
+      // either (the sheet already offered Export Video… for a clip too long here).
+      let budget = ClipUpscale.kandinskyVSRMemoryBudget
+      guard KandinskyVSRUpscaler.fits(
+        width: first.width, height: first.height, scale: scale, frames: frames.count, holdsClip: true, budget: budget)
+      else {
+        let most = KandinskyVSRUpscaler.clipFrameLimit(width: first.width, height: first.height, scale: scale, budget: budget)
+        throw KandinskyVSRUpscaler.Failure.cantRun(
+          "This video is too long for Kandinsky VSR on this Mac, which holds all its frames at once: about \(most) frames of this size fit. Upscale a shorter part.")
+      }
+      var job = KandinskyVSRUpscaler(
+        files: try KandinskyVSRFiles.forJob(upscale.weights ?? .full), width: first.width, height: first.height,
+        scale: scale, seed: UInt64(request.seed))
+      job.holdsClip = true
+      let upscaler = job
+      return try await onEngineQueue { shouldContinue in
+        var tensors: [Tensor<FloatType>] = []
+        // Once it's started, a network loading for the next pass doesn't send the Queue back to
+        // Preparing: it stays upscaling at the units done.
+        var started = false
+        try upscaler.run(
+          count: frames.count, frame: { FlashVSRImages.rgb(frames[$0]) },
+          // Every unit of its work (each window's encode, each tile's DiT and decode), weighted by
+          // time, so the Queue's time left follows it.
+          progress: { phase, done, total in
+            if phase == .upscaling { started = true }
+            progress(.state(started ? .generating(step: done, totalSteps: total) : .preparing))
+          },
+          shouldContinue: shouldContinue
+        ) { tensors.append($0) }
+        return Output(frames: tensors)
+      }
     }
   }
 
@@ -775,11 +881,10 @@ actor GenerationEngine {
         try await composition.writeWithSystemSuperResolution(to: url, codec: codec, scale: upscale.scale) {
           progress(Double($0) / frames)
         }
-      case .flashVSR, .recaVSR:
+      case .flashVSR, .recaVSR, .kandinskyVSR:
         try await self.onEngineQueue { shouldContinue in
-          try composition.writeStreamed(to: url, codec: codec, upscale: upscale, shouldContinue: shouldContinue) {
-            progress(Double($0) / frames)
-          }
+          try composition.writeStreamed(
+            to: url, codec: codec, upscale: upscale, shouldContinue: shouldContinue, progress: progress)
         }
       }
     }
@@ -1115,6 +1220,7 @@ actor GenerationEngine {
   func checkReflectedFields(model: String, steps: Int) async throws -> [ReflectedField] {
     await waitForTurn()
     defer { endTurn() }
+    try await checkModelFiles(Self.files(models: [model], loras: []))
     var pipeline = try await pipeline(for: model)
     await applyPerformanceSettings(using: pipeline)
     pipeline.configuration.steps = steps
@@ -1239,6 +1345,161 @@ actor GenerationEngine {
     context.interpolationQuality = .medium
     context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
     return context.makeImage()
+  }
+
+  // MARK: - Model file checks
+
+  /// Looks at the model files in `directories` the engine's external-store rewrite may have broken
+  /// before the s4nnc fix (`EightBitSHRepair`), mending those it can, in the background: at launch
+  /// and whenever the models folders or their files change (a folder added, an import, an 8-bit
+  /// copy). Only files without a result at their present size and date are read
+  /// (`ModelFileChecks`), so after the first launch of a version with new rules that's only new or
+  /// changed files. Returns at once.
+  /// Scripted runs (and the unit tests, which run in one) don't scan: the folders a run points at
+  /// may be the person's own, and a run's files are still checked before they load.
+  nonisolated func scheduleModelFileScan(_ directories: [String]) {
+    guard !Automation.isRequested else { return }
+    Task(priority: .background) { await self.scanModelFiles(directories) }
+  }
+
+  private func scanModelFiles(_ directories: [String]) async {
+    guard !isScanningModelFiles else {
+      pendingModelFileScan = directories
+      return
+    }
+    isScanningModelFiles = true
+    defer { isScanningModelFiles = false }
+    var directories = directories
+    while true {
+      let files = await Self.uncheckedModelFiles(in: directories, fileChecks)
+      var unsaved = 0
+      for path in files where !isLoaded(path) {
+        // The importer, copier or downloader that's writing will refresh the lists when it's done,
+        // which schedules the scan again.
+        if await isWritingModelFiles() {
+          if unsaved > 0 { fileChecks.save() }
+          pendingModelFileScan = nil
+          return
+        }
+        // One file at a time, each in the engine's turn so it's never read beside a run that's
+        // loading it (a generation waits at most for one file), with a pause between files so a
+        // folder on a slow drive isn't read back to back with a run's loading.
+        await waitForTurn()
+        if fileChecks.known(path) == nil, !isLoaded(path) {
+          // Not writing as of the check above, so a journal left there is a crash's.
+          let outcome = await Self.repair(path, rollsBackHotJournal: true)
+          if fileChecks.record(outcome, for: path) { unsaved += 1 }
+          // Saved as it goes (a mended or damaged file at once), so a quit loses little.
+          if unsaved >= 20 || outcome != .clean, unsaved > 0 {
+            fileChecks.save()
+            unsaved = 0
+          }
+          if case .unrepairable(let reason) = outcome {
+            Log.library.error("Model file \(path, privacy: .public) is damaged: \(reason, privacy: .public)")
+          }
+        }
+        endTurn()
+        try? await Task.sleep(for: .milliseconds(50))
+      }
+      if unsaved > 0 { fileChecks.save() }
+      guard let next = pendingModelFileScan else { break }
+      pendingModelFileScan = nil
+      directories = next
+    }
+  }
+
+  @concurrent private nonisolated static func uncheckedModelFiles(in directories: [String], _ checks: ModelFileChecks) async -> [String] {
+    checks.unchecked(ModelFileChecks.modelFiles(in: directories))
+  }
+
+  /// `EightBitSHRepair.repairIfNeeded` on a queue of its own, not the actor's thread.
+  /// A scripted run only mends files inside a temporary folder (`ScratchFolders`); others it
+  /// checks without writing.
+  private nonisolated static func repair(_ path: String, rollsBackHotJournal: Bool) async -> EightBitSHRepair.Outcome {
+    let allowsWrites = !Automation.isRequested || ScratchFolders.isTemporary(path)
+    return await withCheckedContinuation { continuation in
+      DispatchQueue.global(qos: .userInitiated).async {
+        continuation.resume(returning: EightBitSHRepair.repairIfNeeded(
+          at: path, allowsWrites: allowsWrites, rollsBackHotJournal: rollsBackHotJournal))
+      }
+    }
+  }
+
+  /// The file's inode, for `loadedModelFiles`.
+  private nonisolated static func inode(_ path: String) -> UInt64? {
+    ((try? FileManager.default.attributesOfItem(atPath: path))?[.systemFileNumber] as? NSNumber)?.uint64Value
+  }
+
+  /// Whether a run in this process loaded `path` as it is now (`loadedModelFiles`).
+  private func isLoaded(_ path: String) -> Bool {
+    guard let loaded = loadedModelFiles[path] else { return false }
+    return Self.inode(path) == loaded
+  }
+
+  /// Whether the library is writing model files now (`writingModelFiles`).
+  private func isWritingModelFiles() async -> Bool {
+    guard let writing = writingModelFiles.withLock({ $0 }) else { return false }
+    return await writing()
+  }
+
+  /// The paths of the files a run of `models` with `loras` loads: each model's own file and the
+  /// files its specification names (text encoders, VAE, refiners' companions), and the LoRAs'.
+  nonisolated static func files(models: [String], loras: [String]) -> [String] {
+    var files = Set(loras)
+    for model in models {
+      files.insert(model)
+      if let specification = ModelZoo.specificationForModel(model) { files.formUnion(ModelLibrary.files(of: specification)) }
+    }
+    return files.sorted().map { ModelZoo.filePathForModelDownloaded($0) }
+  }
+
+  /// Before a run loads `paths`, in its turn: reports a file already found damaged, and checks
+  /// (and mends) any the background scan hasn't reached yet. Files with a result cost two stats.
+  private func checkModelFiles(_ paths: [String]) async throws {
+    var sound: [String] = []
+    for path in paths where !isLoaded(path) {
+      let name = (path as NSString).lastPathComponent
+      switch fileChecks.known(path) {
+      case .sound:
+        sound.append(path)
+        continue
+      case .damaged:
+        throw MediaGenerationKitError.generationFailed(Self.damagedMessage(name))
+      case nil:
+        guard FileManager.default.fileExists(atPath: path) else { continue }
+      }
+      // A journal from an unfinished write is rolled back only when the library isn't writing.
+      let writing = await isWritingModelFiles()
+      let outcome = await Self.repair(path, rollsBackHotJournal: !writing)
+      if fileChecks.record(outcome, for: path) { fileChecks.save() }
+      switch outcome {
+      case .notApplicable, .clean, .repaired:
+        sound.append(path)
+      case .unavailable:
+        break
+      case .busy:
+        throw MediaGenerationKitError.generationFailed(
+          "\(name) is being changed by another app. Try again when it's done.")
+      case .needsRepair:
+        throw MediaGenerationKitError.generationFailed(
+          "\(name) needs repairing, and a scripted run only changes model files inside a temporary folder. Run on a copy there.")
+      case .readOnly:
+        throw MediaGenerationKitError.generationFailed(
+          "\(name) needs repairing after an older Atelier rewrote it, but Atelier can't write to it. Make its drive or file writable and try again.")
+      case .unrepairable:
+        throw MediaGenerationKitError.generationFailed(Self.damagedMessage(name))
+      case .failed(let message):
+        throw MediaGenerationKitError.generationFailed("\(name) couldn't be checked before loading (\(message)). Try again.")
+      }
+    }
+    // Loaded from here on: not read again in this run while they stay the same files.
+    for path in sound {
+      if let inode = Self.inode(path) { loadedModelFiles[path] = inode }
+    }
+  }
+
+  private nonisolated static func damagedMessage(_ name: String) -> String {
+    "\(name) is damaged and can't be repaired. Delete it in Models and install or download it again."
   }
 
   private func pipeline(for model: String) async throws -> MediaGenerationPipeline {

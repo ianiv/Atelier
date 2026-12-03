@@ -33,10 +33,26 @@ final class ModelLibrary {
     /// The weight and slider range custom_lora.json gives it, if it gives any (Draw Things' LoRA
     /// Config Editor script sets them, for example).
     var weight: Weight?
+    /// The other `ModelVersion` raw values it's listed for, from Atelier's own custom_lora.json key
+    /// (`LoRAVersions`): MiniMax H3 Image for a "Both" H3 LoRA. Usually none.
+    var alsoVersions: [String] = []
 
     var id: String { file }
     var isDownloaded: Bool { size != nil }
-    var family: String { ModelLibrary.familyName(version) }
+    /// Every version it's for: its own, then `alsoVersions`.
+    var versions: [String] { [version] + alsoVersions }
+    /// The readable family name of each of `versions`, as `loraFamilies(forModel:)` compares them.
+    var families: [String] { versions.map(ModelLibrary.familyName) }
+    /// The family name it shows: "MiniMax H3 Image and Video" for one listed for both.
+    var family: String {
+      alsoVersions.isEmpty ? ModelLibrary.familyName(version) : LoRAVersions.familyName(primary: version, also: alsoVersions)
+    }
+
+    /// Whether the engine applies it with a model whose LoRA families are `compatible`
+    /// (`loraFamilies(forModel:refiner:)`).
+    func fits(_ compatible: Set<String>) -> Bool {
+      families.contains(where: compatible.contains)
+    }
     /// The weight it starts at when added in Create.
     var defaultWeight: Double { weight?.value ?? 1 }
     /// The range of its Weight slider in Create.
@@ -99,6 +115,9 @@ final class ModelLibrary {
     /// The family to import as when the sheet's picker is left on automatic: what the file's header
     /// names, or the user's answer to `h3Question`. Nil leaves it to the engine's detection.
     var version: ModelVersion?
+    /// The user answered Both to `h3Question`: converted as H3 video and also listed for H3 Image
+    /// (`LoRAVersions`).
+    var isBothH3 = false
     var progress: Double?
     /// The staging folder of the link download that made `source` (`LinkDownload.swift`),
     /// deleted once the import succeeds. Nil for a file the person picked, which is never deleted.
@@ -182,15 +201,22 @@ final class ModelLibrary {
   /// A queued LoRA the engine would import as MiniMax H3 whose file doesn't say whether it's for
   /// H3 Image or H3 video, while the import sheet asks (`answerH3Question`).
   private(set) var h3Question: LoRAImport?
-  private var h3Answer: CheckedContinuation<String?, Never>?
+  private var h3Answer: CheckedContinuation<H3Answer?, Never>?
+
+  /// The answers to `h3Question`.
+  nonisolated enum H3Answer: Sendable {
+    case image, video
+    /// Works with both: converted as H3 video and also listed for H3 Image (`LoRAVersions`).
+    case both
+  }
+
   private(set) var importingModels: [ModelImport] = []
   /// 8-bit copies being written, by output file, with their progress.
   private(set) var quantizing: [String: Double] = [:]
+  /// The staging folder `downloadAndInstallH3Image` is downloading into, for its Cancel.
+  private var h3ImageDownloadFolder: String?
   /// The guided MiniMax H3 Image install (`installH3Image`), for its sheet.
   private(set) var h3ImageInstall = H3ImageInstall()
-  /// A MiniMax H3 Image model and its VAE are both in the models folders. The Models list offers
-  /// the guided install until they are.
-  private(set) var h3ImageInstalled = false
   private(set) var freeSpace: Int64?
   /// The move to another models folder running now (see `ModelMove.swift`); one at a time.
   var moving: MoveProgress?
@@ -226,6 +252,8 @@ final class ModelLibrary {
   init(create: CreateModel) {
     self.create = create
     create.library = self
+    // The engine's background check of model files waits while the app writes them.
+    create.engine.writingModelFiles.withLock { $0 = { [weak self] in self?.isWritingModelFiles ?? false } }
     create.onModelsReloaded = { [weak self] in
       guard let self else { return }
       Task { await self.reloadLoRAs() }
@@ -234,6 +262,13 @@ final class ModelLibrary {
       // asked for, reread it whenever the folders are.
       if catalogRequested { Task { await self.refresh() } }
     }
+  }
+
+  /// Whether model files are being written now: an import, an 8-bit copy, a download, a link
+  /// download, a move or the H3 Image install (`GenerationEngine.writingModelFiles`).
+  var isWritingModelFiles: Bool {
+    importTask != nil || modelImportTask != nil || !quantizing.isEmpty || !downloads.isEmpty
+      || !linkDownloadTasks.isEmpty || moving != nil || h3ImageInstall.isRunning
   }
 
   /// `refresh()` has been called: the catalog is wanted, so folder reloads keep it current.
@@ -305,11 +340,6 @@ final class ModelLibrary {
     self.sizes = sizes
     self.folders = folders
     freeSpace = free
-    h3ImageInstalled =
-      Self.folder(of: H3ImageVAEImporter.file, in: directories) != nil
-        && catalog.contains {
-          $0.isDownloaded && ModelZoo.specificationForModel($0.file)?.version == .minimaxH3Image
-        }
   }
 
   @concurrent private nonisolated static func measure(
@@ -918,8 +948,9 @@ final class ModelLibrary {
 
   /// Whether `model` can get an 8-bit copy in `format`: an imported full-precision MOSS,
   /// MiniMax H3 (video or Image) or LongCat-Video Avatar model without that copy yet. MiniMax H3
-  /// and LongCat only get 8-bit S, the format Draw Things' own files of them use, and MiniMax H3 Image 4-bit S too, for its install. A copy whose file exists but isn't registered was interrupted, and making it
-  /// again resumes it.
+  /// and LongCat only get 8-bit S, the format Draw Things' own files of them use, and MiniMax H3 Image 4-bit S, 6-bit SH and 8-bit SH too, for its install. A copy left
+  /// unfinished (its partial file, or from before those, its file unregistered) was interrupted,
+  /// and making it again resumes it.
   func canMake8BitCopy(_ model: MediaGenerationResolvedModel, _ format: MOSSImporter.EightBit)
     -> Bool
   {
@@ -928,9 +959,27 @@ final class ModelLibrary {
     let supported =
       version == .mossImage
         || ((version == .minimaxH3 || version == .minimaxH3Image || version == .longcatVideoAvatar1_5) && format == .rowwise)
-        || (version == .minimaxH3Image && format == .rowwise4Bit)
+        || (version == .minimaxH3Image && (format == .rowwise4Bit || format == .rowwise6BitHadamard || format == .rowwise8BitHadamard))
     return isCustom(model) && model.isDownloaded && model.file.hasSuffix("_f16.ckpt") && supported
       && quantizing[output] == nil && moving == nil && ModelZoo.specificationForModel(output) == nil
+  }
+
+  /// The formats the MiniMax H3 Image install makes, in the order its sheet offers them.
+  static let h3ImageFormats: [MOSSImporter.EightBit] = [.rowwise8BitHadamard, .rowwise, .rowwise6BitHadamard, .rowwise4Bit]
+
+  /// Whether `model` is an installed MiniMax H3 Image copy (an import, as only its install makes one).
+  func isInstalledH3Image(_ model: MediaGenerationResolvedModel) -> Bool {
+    isCustom(model) && ModelZoo.specificationForModel(model.file)?.version == .minimaxH3Image
+  }
+
+  /// The MiniMax H3 Image copies installed, by format. Each install makes one, so a second
+  /// install from the same download adds another beside it.
+  var installedH3ImageFormats: Set<MOSSImporter.EightBit> {
+    let files = catalog.filter {
+      $0.isDownloaded && isCustom($0)
+        && ModelZoo.specificationForModel($0.file)?.version == .minimaxH3Image
+    }.map(\.file)
+    return Set(Self.h3ImageFormats.filter { format in files.contains { $0.hasSuffix("_" + format.fileSuffix) } })
   }
 
   static func eightBitFile(for file: String, _ format: MOSSImporter.EightBit) -> String {
@@ -940,15 +989,22 @@ final class ModelLibrary {
   @concurrent private nonisolated static func quantize(
     _ source: String, to destination: String, format: MOSSImporter.EightBit, miniMaxH3: Bool,
     longCat: Bool = false, progress: @escaping @Sendable (Float) -> Void
-  ) async {
-    MOSSImporter.quantize(
-      source, to: destination, format: format, miniMaxH3: miniMaxH3, longCat: longCat,
-      progress: progress)
+  ) async -> MOSSImporter.QuantizeError? {
+    do {
+      try MOSSImporter.quantize(
+        source, to: destination, format: format, miniMaxH3: miniMaxH3, longCat: longCat,
+        progress: progress)
+      return nil
+    } catch let error as MOSSImporter.QuantizeError {
+      return error
+    } catch {
+      return .writeFailed("", error.localizedDescription)
+    }
   }
 
   /// Writes `<name>_q8p.ckpt` or `<name>_i8x.ckpt` to `addFolder`, about half the model's size,
   /// and registers it there as "<name> (8-bit)" or "(8-bit S)" with the same specification
-  /// (`<name>_i4x.ckpt` and "(4-bit S)" for 4-bit S).
+  /// (`<name>_i4x.ckpt` and "(4-bit S)" for 4-bit S, `<name>_i6xh.ckpt` and "(6-bit SH)" for 6-bit SH, `<name>_i8xh.ckpt` and "(8-bit SH)" for 8-bit SH).
   func make8BitCopy(_ model: MediaGenerationResolvedModel, _ format: MOSSImporter.EightBit) {
     guard canMake8BitCopy(model, format),
           var specification = ModelZoo.specificationForModel(model.file)
@@ -967,11 +1023,16 @@ final class ModelLibrary {
       }
     }
     Task {
-      await Self.quantize(
+      // Written under a partial name and renamed when whole (`MOSSImporter.quantize`), so it's
+      // registered only once every tensor is in it.
+      let failure = await Self.quantize(
         source, to: destination, format: format,
         miniMaxH3: specification.version == .minimaxH3 || specification.version == .minimaxH3Image,
         longCat: specification.version == .longcatVideoAvatar1_5, progress: progress)
-      if FileManager.default.fileExists(atPath: destination) {
+      if let failure {
+        Log.library.error("\(format.title, privacy: .public) copy of \(model.file, privacy: .public) failed: \(String(describing: failure), privacy: .public)")
+        errorMessage = "Couldn't write the \(format.title) copy of \(model.name). \(failure.localizedDescription)"
+      } else if FileManager.default.fileExists(atPath: destination) {
         specification.file = output
         specification.name = "\(model.name) (\(format.title))"
         do {
@@ -980,7 +1041,7 @@ final class ModelLibrary {
           errorMessage = "Couldn't list the \(format.title) copy of \(model.name): \(error.localizedDescription)"
         }
       } else {
-        errorMessage = "Couldn't write an \(format.title) copy of \(model.name)."
+        errorMessage = "Couldn't write the \(format.title) copy of \(model.name)."
       }
       await afterChange()
       quantizing[output] = nil
@@ -997,11 +1058,12 @@ final class ModelLibrary {
   /// the app does the rest.
   struct H3ImageInstall: Equatable {
     enum Stage: Int, CaseIterable {
-      case importingModel, convertingVAE, makingEightBit
+      case downloading, importingModel, convertingVAE, makingEightBit
 
       /// `format` is the copy the install makes.
       func title(_ format: MOSSImporter.EightBit) -> String {
         switch self {
+        case .downloading: "Downloading from Hugging Face"
         case .importingModel: "Importing model"
         case .convertingVAE: "Converting VAE"
         case .makingEightBit: "Making \(format.title) copy"
@@ -1016,6 +1078,8 @@ final class ModelLibrary {
     var stage: Stage?
     /// Progress of `stage` from 0 to 1, when it reports any.
     var progress: Double?
+    /// The file being downloaded, while `stage` is `downloading`.
+    var download: Download?
     /// Stages that are done, including ones a previous install finished.
     var completed: Set<Stage> = []
     var error: String?
@@ -1031,9 +1095,18 @@ final class ModelLibrary {
     case cantMakeCopy(String)
     case copyFailed(String, reason: String?)
     case fullInUse(String)
+    case notOnHuggingFace(String)
+    case downloadStopped
+    case downloadFailed(String)
 
     var errorDescription: String? {
       switch self {
+      case .notOnHuggingFace(let path):
+        "Hugging Face's \(ModelLibrary.h3ImageRepo) no longer has \(path). Download the files in your browser and choose them below."
+      case .downloadStopped:
+        "The download stopped. Download and Install picks it up where it was."
+      case .downloadFailed(let reason):
+        "Couldn't download from Hugging Face: \(reason)"
       case .notH3Image(let name):
         "\(name) isn't the MiniMax H3 Image model. Choose minimax_h3_image_pruned_bf16.safetensors."
       case .missingModel:
@@ -1104,7 +1177,48 @@ final class ModelLibrary {
   /// `h3ImageInstall`; returns whether the install finished.
   @discardableResult
   func installH3Image(
-    files: [URL], format: MOSSImporter.EightBit = .rowwise, trashFullPrecision: Bool
+    files: [URL], format: MOSSImporter.EightBit = .rowwise8BitHadamard, trashFullPrecision: Bool
+  ) async -> Bool {
+    // Holds picked files open (iPad) until the install ends.
+    let held = files.map(ModelImport.init(source:))
+    defer { withExtendedLifetime(held) {} }
+    return await runH3ImageInstallSession(format: format) {
+      // The person downloaded the files themselves.
+      self.finishH3ImageStage(.downloading)
+      try await self.runH3ImageInstall(files: files, format: format, trashFullPrecision: trashFullPrecision)
+    }
+  }
+
+  /// Where the install downloads from: Comfy-Org's repo, which the sheet's links point at too.
+  nonisolated static let h3ImageRepo = "Comfy-Org/MiniMax-H3-Image"
+  nonisolated static let h3ImageModelPath = "diffusion_models/minimax_h3_image_pruned_bf16.safetensors"
+  nonisolated static let h3ImageVAEPath = "vae/minimax_h3_image_vae_fp16.safetensors"
+
+  /// `installH3Image` without the manual downloads: fetches the model, and the VAE when it isn't
+  /// installed, from `h3ImageRepo` (each file checked against its SHA-256), installs from them,
+  /// then deletes them. They download into a link-download staging folder in `addFolder`, so a
+  /// download that stops (Cancel, an error, a quit) is picked up again by the next run, and lists
+  /// under the Models screen's unfinished downloads meanwhile.
+  @discardableResult
+  func downloadAndInstallH3Image(format: MOSSImporter.EightBit, trashFullPrecision: Bool) async -> Bool {
+    await runH3ImageInstallSession(format: format) {
+      let (folder, files) = try await self.downloadH3ImageFiles()
+      try await self.runH3ImageInstall(files: files, format: format, trashFullPrecision: trashFullPrecision)
+      self.removeLinkStaging([folder])
+      await self.reloadUnfinishedLinkDownloads()
+    }
+  }
+
+  /// Stops `downloadAndInstallH3Image`'s download; what's downloaded stays for the next run.
+  func cancelH3ImageDownload() {
+    guard h3ImageInstall.stage == .downloading, let folder = h3ImageDownloadFolder else { return }
+    cancelLinkDownload(folder)
+  }
+
+  /// Runs `body` as the install the sheet follows: one at a time, never beside a model import or
+  /// move, with its outcome in `h3ImageInstall`.
+  private func runH3ImageInstallSession(
+    format: MOSSImporter.EightBit, _ body: () async throws -> Void
   ) async -> Bool {
     guard !h3ImageInstall.isRunning else { return false }
     guard modelImportTask == nil, moving == nil else {
@@ -1112,11 +1226,8 @@ final class ModelLibrary {
       return false
     }
     h3ImageInstall = H3ImageInstall(format: format, isRunning: true)
-    // Holds picked files open (iPad) until the install ends.
-    let held = files.map(ModelImport.init(source:))
-    defer { withExtendedLifetime(held) {} }
     do {
-      try await runH3ImageInstall(files: files, format: format, trashFullPrecision: trashFullPrecision)
+      try await body()
       h3ImageInstall.isFinished = true
     } catch {
       h3ImageInstall.error = error.localizedDescription
@@ -1124,7 +1235,81 @@ final class ModelLibrary {
     h3ImageInstall.isRunning = false
     h3ImageInstall.stage = nil
     h3ImageInstall.progress = nil
+    h3ImageInstall.download = nil
     return h3ImageInstall.isFinished
+  }
+
+  /// Downloads the files the install needs into a staging folder, resuming one an earlier run
+  /// left, and returns it with the downloaded files. Shown in `linkDownloads` like any link
+  /// download, so the Models screen lists it and its Cancel stops it.
+  private func downloadH3ImageFiles() async throws -> (folder: URL, files: [URL]) {
+    setH3ImageStage(.downloading)
+    let needsVAE = Self.folder(of: H3ImageVAEImporter.file, in: directories) == nil
+    let paths = [Self.h3ImageModelPath] + (needsVAE ? [Self.h3ImageVAEPath] : [])
+    let names = paths.map { ($0 as NSString).lastPathComponent }
+    await reloadUnfinishedLinkDownloads()
+    let record: LinkDownloadRecord
+    let folder: URL
+    if let unfinished = unfinishedLinkDownloads.first(where: {
+      $0.record.repo == Self.h3ImageRepo && Set($0.record.items.map(\.output)).isSuperset(of: names)
+    }) {
+      (record, folder) = (unfinished.record, unfinished.folder)
+    } else {
+      guard let link = HuggingFaceLink.parse("https://huggingface.co/\(Self.h3ImageRepo)") else {
+        throw HuggingFaceError.unexpectedResponse
+      }
+      let lookup = try await lookUp(link)
+      let files = lookup.listing.entries.flatMap(\.files)
+      let items = try paths.map { path in
+        guard let file = files.first(where: { $0.path == path }) else { throw H3ImageInstallError.notOnHuggingFace(path) }
+        return LinkDownloadRecord.Item(title: file.name, files: [file], index: nil, merges: false, output: file.name)
+      }
+      record = LinkDownloadRecord(
+        link: link.pageURL.absoluteString, repo: Self.h3ImageRepo, sha: lookup.info.sha, kind: .model,
+        items: items, created: Date())
+      folder = try Self.makeStagingFolder(for: record, in: addFolder)
+    }
+
+    let key = folder.path
+    let sizes = record.items.flatMap(\.files).map(\.size)
+    let total = Double(max(sizes.reduce(0, +), 1))
+    let token = huggingFace.token, user = huggingFace.userName
+    let download = Task<Error?, Never> {
+      do {
+        try await Self.performLinkDownload(record, in: folder, token: token, user: user) { download, _ in
+          Task { @MainActor in
+            guard self.h3ImageInstall.stage == .downloading else { return }
+            self.linkDownloads[key]?.download = download
+            self.h3ImageInstall.download = download
+            if let download {
+              let before = sizes.prefix(max(download.fileIndex - 1, 0)).reduce(0, +)
+              self.h3ImageInstall.progress = Double(before + download.bytesWritten) / total
+            }
+          }
+        }
+        return nil
+      } catch {
+        return error
+      }
+    }
+    h3ImageDownloadFolder = key
+    linkDownloads[key] = LinkDownloadProgress(title: record.title, kind: record.kind)
+    // As a link download's own task, so the Models screen's Cancel reaches it.
+    linkDownloadTasks[key] = Task {
+      await withTaskCancellationHandler { _ = await download.value } onCancel: { download.cancel() }
+    }
+    let failure = await download.value
+    linkDownloads[key] = nil
+    linkDownloadTasks[key] = nil
+    h3ImageDownloadFolder = nil
+    h3ImageInstall.download = nil
+    if let failure {
+      if Self.isCancellation(failure) || download.isCancelled { throw H3ImageInstallError.downloadStopped }
+      throw H3ImageInstallError.downloadFailed(
+        Self.describe(failure, repo: Self.h3ImageRepo, user: user, hasToken: token != nil))
+    }
+    finishH3ImageStage(.downloading)
+    return (folder, record.items.map { folder.appendingPathComponent($0.output) })
   }
 
   private func runH3ImageInstall(
@@ -1339,10 +1524,13 @@ final class ModelLibrary {
     try Self.addToCustomJSON(Self.specification(for: file, template: template), in: directory)
   }
 
-  /// Lists a LoRA file already in `directory` under the family its owner says it's for.
-  func registerConverted(loRA file: String, in directory: URL, version: ModelVersion) throws {
+  /// Lists a LoRA file already in `directory` under the family its owner says it's for, and the
+  /// other versions it's also for (`LoRAVersions`; only allowed ones are written).
+  func registerConverted(loRA file: String, in directory: URL, version: ModelVersion, alsoVersions: [String] = []) throws {
     let name = (file as NSString).deletingPathExtension
-    try register(LoRAZoo.Specification(name: name, file: file, prefix: "", version: version, isLoHa: false), in: directory)
+    try register(
+      LoRAZoo.Specification(name: name, file: file, prefix: "", version: version, isLoHa: false),
+      alsoVersions: LoRAVersions.alsoVersions(primary: version.rawValue, raw: alsoVersions), in: directory)
   }
 
   /// `template` as the entry for `file`, without what describes only the template's own model.
@@ -1415,6 +1603,8 @@ final class ModelLibrary {
     guard generation == loraGeneration else { return }
     self.loras = loras
     loadedLoRARegistries = stamps
+    // A LoRA import ends here rather than in `afterChange`.
+    create.engine.scheduleModelFileScan(directories.map(\.path))
   }
 
   /// For screens that show LoRAs, on appear: rereads them only if a folder's custom_lora.json
@@ -1445,16 +1635,15 @@ final class ModelLibrary {
     var seen = Set<String>()
     var loras: [LoRA] = []
     for directory in directories {
-      for specification in readLoRASpecifications(in: directory)
-        where seen.insert(specification.file).inserted
-      {
+      for entry in readLoRAEntries(in: directory) where seen.insert(entry.specification.file).inserted {
+        let specification = entry.specification
         let folder = folder(of: specification.file, in: directories)
         loras.append(
           LoRA(
             name: specification.name, file: specification.file, prefix: specification.prefix,
             version: specification.version.rawValue,
             size: folder.flatMap { size(of: specification.file, inFolder: $0) }, registry: directory,
-            folder: folder, weight: Weight(specification.weight)))
+            folder: folder, weight: Weight(specification.weight), alsoVersions: entry.also))
       }
     }
     let sorted = linkingLoRACopies(loras).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -1495,6 +1684,11 @@ final class ModelLibrary {
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
   }()
 
+  /// `families` plus Both for MiniMax H3 (`LoRAVersions.bothChoice`), for a LoRA's family.
+  static let loraFamilyChoices: [(version: String, name: String)] =
+    (families + [(LoRAVersions.bothChoice, LoRAVersions.familyName(primary: LoRAVersions.h3Both.primary, also: LoRAVersions.h3Both.also))])
+      .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+
   /// Queues LoRA files for import (shown in the import sheet until confirmed).
   func prepareImport(_ urls: [URL], ownedFolder: URL? = nil) {
     let accepted = urls.filter { Self.loraExtensions.contains($0.pathExtension.lowercased()) }
@@ -1531,36 +1725,43 @@ final class ModelLibrary {
   /// engine, so it can be used right away. `version` nil means detect it from the weights, after
   /// the files' headers are read: a family a header names is used, and when `asksH3`, each file the
   /// engine would call MiniMax H3 without saying which is asked about (`h3Question`) before any
-  /// file is converted. A file whose question is dismissed isn't imported.
+  /// file is converted. A file whose question is dismissed isn't imported. `version`
+  /// `LoRAVersions.bothChoice` imports every file as MiniMax H3 video also listed for H3 Image.
   func runImports(version: String?, asksH3: Bool = true) {
     guard importTask == nil, canRunImports else { return }
     errorMessage = nil
-    let forced = version.flatMap(ModelVersion.init(rawValue:))
+    let forcesBoth = version == LoRAVersions.bothChoice
+    let forced = forcesBoth ? ModelVersion(rawValue: LoRAVersions.h3Both.primary) : version.flatMap(ModelVersion.init(rawValue:))
     importTask = Task {
       if forced == nil {
         for item in importing where item.version == nil {
           let id = item.id
           var answer: ModelVersion?
+          var isBoth = false
           switch await Self.loraFamilyHint(of: item.source) {
           case .version(let version):
             answer = version
           case .minimaxH3 where asksH3:
-            answer = await askH3(item)
-            if answer == nil {
+            guard let reply = await askH3(item) else {
               importing.removeAll { $0.id == id }
               continue
             }
+            answer = reply == .image ? .minimaxH3Image : .minimaxH3
+            isBoth = reply == .both
           case .minimaxH3, nil:
             break
           }
-          if let index = importing.firstIndex(where: { $0.id == id }) { importing[index].version = answer }
+          if let index = importing.firstIndex(where: { $0.id == id }) {
+            importing[index].version = answer
+            importing[index].isBothH3 = isBoth
+          }
         }
       }
       var failures: [String] = []
       var linkFolders = Set<URL>()
       while let item = importing.first {
         do {
-          try await importLoRA(item, version: forced ?? item.version)
+          try await importLoRA(item, version: forced ?? item.version, isBothH3: forcesBoth || item.isBothH3)
           if let folder = item.ownedFolder {
             Self.recordImport(of: item.source.lastPathComponent, in: folder)
             linkFolders.insert(folder)
@@ -1585,22 +1786,20 @@ final class ModelLibrary {
     importing.removeAll()
   }
 
-  private func askH3(_ item: LoRAImport) async -> ModelVersion? {
-    // A raw value, since ModelVersion isn't Sendable.
-    let answer: String? = await withCheckedContinuation { continuation in
+  private func askH3(_ item: LoRAImport) async -> H3Answer? {
+    await withCheckedContinuation { continuation in
       h3Answer = continuation
       h3Question = item
     }
-    return answer.flatMap(ModelVersion.init(rawValue:))
   }
 
-  /// The family the user picked for the `h3Question` with `id`, or nil to skip that file. Only the
+  /// What the user picked for the `h3Question` with `id`, or nil to skip that file. Only the
   /// first answer to a question counts, so a late dismissal can't undo a button's answer.
-  func answerH3Question(_ version: ModelVersion?, for id: LoRAImport.ID) {
+  func answerH3Question(_ answer: H3Answer?, for id: LoRAImport.ID) {
     guard h3Question?.id == id, let continuation = h3Answer else { return }
     h3Answer = nil
     h3Question = nil
-    continuation.resume(returning: version?.rawValue)
+    continuation.resume(returning: answer)
   }
 
   /// What a LoRA file's safetensors header says about its family, before the engine converts it.
@@ -1666,7 +1865,8 @@ final class ModelLibrary {
     return (result.0, result.3, converted?.isEdit ?? false)
   }
 
-  private func importLoRA(_ item: LoRAImport, version: ModelVersion?) async throws {
+  /// `isBothH3`: also list it for MiniMax H3 Image (`LoRAVersions`), when it's converted as H3.
+  private func importLoRA(_ item: LoRAImport, version: ModelVersion?, isBothH3: Bool = false) async throws {
     let folder = addFolder
     let stem = item.source.deletingPathExtension().lastPathComponent
     let file = Self.availableLoRAFileName(for: stem, in: directories)
@@ -1694,18 +1894,23 @@ final class ModelLibrary {
     else {
       throw CocoaError(.fileNoSuchFile)
     }
+    // Checked against the allowed sets as every other write is. With Both the importer is forced
+    // to MiniMax H3, so `detected` is H3 here; the check is only defence in depth.
+    let also = isBothH3 ? LoRAVersions.alsoVersions(primary: detected.rawValue, raw: LoRAVersions.h3Both.also) : []
     let trimmedName = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
     let name =
       trimmedName.isEmpty
-        ? "\(stem) (\(ModelZoo.humanReadableNameForVersion(detected)))" : trimmedName
+        ? "\(stem) (\(LoRAVersions.familyName(primary: detected.rawValue, also: also)))" : trimmedName
     try register(
       LoRAZoo.Specification(
         name: name, file: file, prefix: item.prefix, version: detected,
-        isLoHa: isLoHa, modifier: isEdit && detected == .mossImage ? .kontext : nil), in: folder)
+        isLoHa: isLoHa, modifier: isEdit && detected == .mossImage ? .kontext : nil),
+      alsoVersions: also, in: folder)
     succeeded = true
   }
 
-  /// Renames a LoRA or changes its trigger words; other fields in custom_lora.json are kept.
+  /// Renames a LoRA or changes its trigger words; other fields in custom_lora.json are kept,
+  /// Atelier's own keys too (`register`).
   func update(_ lora: LoRA, name: String, prefix: String) {
     guard
       var specification = Self.readLoRASpecifications(in: lora.registry).first(where: {
@@ -1730,15 +1935,24 @@ final class ModelLibrary {
 
   /// Writes `specification` to `directory`'s custom_lora.json (sorted by name, as LoRAZoo keeps
   /// it) and reloads the running engine's LoRA table. Written here rather than by LoRAZoo, which
-  /// writes to the first folder that has a custom_lora.json, not necessarily this one.
-  private func register(_ specification: LoRAZoo.Specification, in directory: URL) throws {
+  /// writes to the first folder that has a custom_lora.json, not necessarily this one. Every entry
+  /// keeps the Atelier keys it had (`LoRAVersions.entries`); `alsoVersions`, when given, replaces
+  /// `specification`'s `LoRAVersions.key`.
+  private func register(_ specification: LoRAZoo.Specification, alsoVersions: [String]? = nil, in directory: URL) throws {
     backUpLoRARegistryOnce(in: directory)
+    try Self.writeLoRAEntry(specification, alsoVersions: alsoVersions, in: directory)
+    Self.loadCustomLoRAs(in: directories)
+  }
+
+  /// `register`'s change to the file: `specification` replaces its file's entry in `directory`'s
+  /// custom_lora.json, the entries sorted by name.
+  nonisolated static func writeLoRAEntry(_ specification: LoRAZoo.Specification, alsoVersions: [String]? = nil, in directory: URL) throws {
     let specifications =
-      (Self.readLoRASpecifications(in: directory).filter { $0.file != specification.file }
+      (readLoRASpecifications(in: directory).filter { $0.file != specification.file }
         + [specification])
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    try Self.writeLoRASpecifications(specifications, in: directory)
-    Self.loadCustomLoRAs(in: directories)
+    try writeLoRASpecifications(
+      specifications, setting: alsoVersions.map { (specification.file, $0) }, in: directory)
   }
 
   /// Moves the LoRA file to the Trash and removes its custom_lora.json entry. A batch of one
@@ -1899,12 +2113,14 @@ final class ModelLibrary {
 
   /// The LoRA half of `loadCustomSpecifications(in:)`.
   static func loadCustomLoRAs(in directories: [URL]) {
-    let custom = firstOfEachFile(
-      directories.flatMap { readLoRASpecifications(in: $0) }, file: \.file)
+    let entries = firstOfEachFile(
+      directories.flatMap { readLoRAEntries(in: $0) }, file: \.specification.file)
+    let custom = entries.map(\.specification)
     let files = Set(custom.map(\.file))
     LoRAZoo.availableSpecifications =
       LoRAZoo.builtinSpecifications.filter { !files.contains($0.file) } + custom
     LoRAZoo.fallbackMapping = Dictionary(custom.map { ($0.file, $0) }) { first, _ in first }
+    LoRAVersions.load(entries)
   }
 
   /// Keeps the first entry for each file name.
@@ -1930,15 +2146,57 @@ final class ModelLibrary {
     decodeRegistry(LoRAZoo.Specification.self, "custom_lora.json", in: directory)
   }
 
-  /// Same encoding LoRAZoo uses for custom_lora.json.
-  private static func writeLoRASpecifications(
-    _ specifications: [LoRAZoo.Specification], in directory: URL
+  /// A folder's custom_lora.json entries with the other versions each is listed for, read
+  /// leniently as `registeredFiles(in:)` reads its entries: a `LoRAVersions.key` that isn't a list
+  /// of strings, or names versions that can't share a LoRA, counts as none.
+  nonisolated static func readLoRAEntries(in directory: URL) -> [LoRAVersions.Entry] {
+    guard let data = try? Data(contentsOf: directory.appendingPathComponent("custom_lora.json")) else { return [] }
+    return loraEntries(from: data)
+  }
+
+  /// `readLoRAEntries(in:)` for the file's `data`.
+  nonisolated static func loraEntries(from data: Data) -> [LoRAVersions.Entry] {
+    struct AlsoVersions: Decodable {
+      struct Key: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue _: Int) { nil }
+      }
+
+      var versions: [String]?
+      init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        versions = try? container.decodeIfPresent([String].self, forKey: Key(stringValue: LoRAVersions.key))
+      }
+    }
+    let decoder = JSONDecoder()
+    decoder.keyDecodingStrategy = .convertFromSnakeCase
+    guard let specifications = try? decoder.decode([Lenient<LoRAZoo.Specification>].self, from: data) else { return [] }
+    // Read apart, without the snake-case conversion; the same entries in the same order.
+    let extras = (try? JSONDecoder().decode([Lenient<AlsoVersions>].self, from: data)) ?? []
+    return specifications.indices.compactMap { index in
+      guard let specification = specifications[index].value else { return nil }
+      let raw = extras.indices.contains(index) ? extras[index].value?.versions : nil
+      return LoRAVersions.Entry(
+        specification: specification, also: LoRAVersions.alsoVersions(primary: specification.version.rawValue, raw: raw))
+    }
+  }
+
+  /// Writes `specifications` as `directory`'s custom_lora.json, in LoRAZoo's encoding, keeping each
+  /// entry's Atelier keys from the file as it was and applying `setting` (`LoRAVersions.entries`).
+  /// Written as raw JSON for that, like `addToCustomJSON`; LoRAZoo's own writer would drop them.
+  /// Entries are matched to `specifications` by file name, so an element that isn't an object (which
+  /// the decode skipped too) costs only itself.
+  private nonisolated static func writeLoRASpecifications(
+    _ specifications: [LoRAZoo.Specification], setting: (file: String, also: [String])?, in directory: URL
   ) throws {
-    let encoder = JSONEncoder()
-    encoder.keyEncodingStrategy = .convertToSnakeCase
-    encoder.outputFormatting = .prettyPrinted
-    try encoder.encode(specifications).write(
-      to: directory.appendingPathComponent("custom_lora.json"), options: .atomic)
+    let url = directory.appendingPathComponent("custom_lora.json")
+    let json = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+    let existing = (json as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
+    let entries = try LoRAVersions.entries(specifications, existing: existing, setting: setting)
+    try JSONSerialization.data(withJSONObject: entries, options: [.prettyPrinted, .withoutEscapingSlashes])
+      .write(to: url, options: .atomic)
   }
 }
 

@@ -85,9 +85,10 @@ struct ModelsView: View {
     #endif
   }
 
-  /// MiniMax H3 Image isn't in the download catalog (it needs two manual downloads and a
-  /// conversion), so until it's installed it has a row of its own, shown like a model that isn't
-  /// downloaded: under Available and All, under Downloaded while it installs, and by the filter.
+  /// Atelier's MiniMax H3 Image install (converted on this Mac, 8-bit SH by default) has a row of its
+  /// own, shown like a model that isn't downloaded: under Available and All, under Downloaded while
+  /// it installs, and by the filter. It stays until an 8-bit SH copy is installed, beside the
+  /// community catalog's ready-made H3 Image downloads, which don't count: they aren't 8-bit SH.
   private var showsH3ImageRow: Bool {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
     let shown =
@@ -95,7 +96,7 @@ struct ModelsView: View {
       case .downloaded: library.h3ImageInstall.isRunning
       case .available, .all: true
       }
-    return !library.h3ImageInstalled && shown
+    return !library.installedH3ImageFormats.contains(.rowwise8BitHadamard) && shown
       && (query.isEmpty || ModelRow.h3ImageName.localizedCaseInsensitiveContains(query))
   }
 
@@ -211,7 +212,8 @@ struct ModelsView: View {
           } else if let selected {
             ModelDetail(
               model: selected, delete: { pendingTrash = library.planTrash([selected]) },
-              move: { pendingMove = library.planMoves([selected], to: $0) })
+              move: { pendingMove = library.planMoves([selected], to: $0) },
+              installH3Image: { showingH3ImageInstall = true })
           } else if visible.count > 1 {
             LibrarySelectionSummary(
               models: selectedModels, includesH3Image: visible.contains(ModelRow.h3ImageID),
@@ -465,7 +467,7 @@ enum ModelRow: Identifiable {
   case h3Image
 
   static let h3ImageID = "minimax-h3-image-install"
-  static let h3ImageName = "MiniMax H3 Image"
+  static let h3ImageName = "MiniMax H3 Image (8-bit SH, converted on this Mac)"
 
   var id: String { model?.file ?? Self.h3ImageID }
   var name: String { model?.name ?? Self.h3ImageName }
@@ -582,6 +584,8 @@ struct ModelDetail: View {
   let model: MediaGenerationResolvedModel
   let delete: () -> Void
   let move: (URL) -> Void
+  /// Opens the MiniMax H3 Image install, to add a copy in another format.
+  var installH3Image: () -> Void = {}
   @Environment(ModelLibrary.self) private var library
   @Environment(FileDialogs.self) private var fileDialogs
 
@@ -637,6 +641,13 @@ struct ModelDetail: View {
                     : "Writes an 8-bit S version, about half the size, like Draw Things' \"8-bit S\" models."
                 )
             }
+          }
+          // The install is the only way to make the 6-bit SH and 4-bit S copies, and it can add
+          // one beside a copy already installed.
+          if library.isInstalledH3Image(model) {
+            Button("Install Another Copy…", action: installH3Image)
+              .disabled(library.installedH3ImageFormats.count == ModelLibrary.h3ImageFormats.count)
+              .help("Installs MiniMax H3 Image again in another format (8-bit S, 6-bit SH or 4-bit S), beside this one, from the same download.")
           }
         } else if library.isCustom(model) {
           Text("This imported model's file isn't in the models folder.")
@@ -933,10 +944,13 @@ struct H3ImageInstallSheet: View {
   @Environment(ModelLibrary.self) private var library
   @Environment(\.dismiss) private var dismiss
   @State private var choosing = false
+  /// The downloads picked, held open (iPad) until Install starts with them.
+  @State private var picked: [ModelLibrary.ModelImport] = []
   @State private var trashFullPrecision = true
-  @State private var format = MOSSImporter.EightBit.rowwise
+  @State private var format = MOSSImporter.EightBit.rowwise8BitHadamard
 
   private var install: ModelLibrary.H3ImageInstall { library.h3ImageInstall }
+  private var installedFormats: Set<MOSSImporter.EightBit> { library.installedH3ImageFormats }
 
   private static let modelURL = URL(
     string: "https://huggingface.co/Comfy-Org/MiniMax-H3-Image/resolve/main/diffusion_models/minimax_h3_image_pruned_bf16.safetensors")!
@@ -949,36 +963,59 @@ struct H3ImageInstallSheet: View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Install MiniMax H3 Image").font(.headline)
       Text(
-        "MiniMax H3 Image makes images from text and edits pictures, in 6 steps. It's converted on this Mac from two downloads. The install needs about 90 GB of free space while it runs and about \(format == .rowwise4Bit ? "40" : "50") GB afterwards: the \(Self.size(format)) model, the 1.2 GB VAE and the 26 GB text encoder, if you don't have it yet. Its license, the MiniMax-H3-Image Community License, doesn't cover use in the European Union, the United Kingdom, South Korea or the United States."
+        "MiniMax H3 Image makes images from text and edits pictures, in 6 steps. It's converted on this Mac from Comfy-Org's files on Hugging Face. The install needs about 105 GB of free space while it runs (90 GB with files you downloaded yourself) and about \(Self.totalSize(format)) afterwards: the \(Self.size(format)) model, the 1.2 GB VAE and the 26 GB text encoder, if you don't have it yet. Its license, the MiniMax-H3-Image Community License, doesn't cover use in the European Union, the United Kingdom, South Korea or the United States."
       )
       .font(.callout).foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)
       Link("Read the license", destination: Self.licenseURL).font(.callout)
 
       Divider()
-      Text("1. Download").font(.subheadline.bold())
+      Picker("Install", selection: $format) {
+        ForEach(ModelLibrary.h3ImageFormats, id: \.self) { format in
+          let installed = installedFormats.contains(format) && !install.isFinished
+          Text(Self.label(format) + (installed ? " (installed)" : ""))
+            .tag(format)
+            .selectionDisabled(installed)
+        }
+      }
+      .disabled(install.isRunning)
+      if !installedFormats.isEmpty {
+        Text("Installed: \(ModelLibrary.h3ImageFormats.filter(installedFormats.contains).map(\.title).joined(separator: ", ")). Another format is made from the same model download and installed beside it; the VAE and text encoder are shared.")
+          .font(.caption).foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      Toggle("Move the full-precision copy to the Trash afterwards", isOn: $trashFullPrecision)
+        .disabled(install.isRunning)
+      AddFolderPicker()
+        .disabled(install.isRunning)
+
+      Divider()
+      HStack {
+        Button("Download and Install") { startDownload() }
+          .disabled(!canStart)
+        Spacer()
+      }
+      Text("Downloads the model (40 GB) and, if you don't have it, the VAE (1.2 GB) from Hugging Face, installs, then deletes the downloads. A download that stops picks up where it was the next time.")
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+
+      Divider()
+      Text("Or install from files you downloaded").font(.subheadline.bold())
       VStack(alignment: .leading, spacing: 4) {
         Link("minimax_h3_image_pruned_bf16.safetensors (40 GB)", destination: Self.modelURL)
         Link("minimax_h3_image_vae_fp16.safetensors (1.2 GB)", destination: Self.vaeURL)
       }
       .font(.callout)
-
-      Divider()
-      Text("2. Import").font(.subheadline.bold())
       HStack {
         Button("Choose Downloaded Files…") { choosing = true }
           .disabled(install.isRunning)
+        Text(picked.isEmpty ? "No files chosen" : picked.map(\.source.lastPathComponent).joined(separator: ", "))
+          .font(.callout).foregroundStyle(.secondary)
+          .lineLimit(2).truncationMode(.middle)
         Spacer()
+        Button("Install") { startInstall() }
+          .disabled(!canStart || picked.isEmpty)
       }
-      Picker("Install", selection: $format) {
-        Text("8-bit S (\(Self.size(.rowwise)))").tag(MOSSImporter.EightBit.rowwise)
-        Text("4-bit S (\(Self.size(.rowwise4Bit)), for Macs with less memory; takes a few hours to write)").tag(MOSSImporter.EightBit.rowwise4Bit)
-      }
-      .disabled(install.isRunning)
-      Toggle("Move the full-precision copy to the Trash afterwards", isOn: $trashFullPrecision)
-        .disabled(install.isRunning)
-      AddFolderPicker()
-        .disabled(install.isRunning)
 
       VStack(alignment: .leading, spacing: 6) {
         ForEach(ModelLibrary.H3ImageInstall.Stage.allCases, id: \.self) { stage in
@@ -998,31 +1035,85 @@ struct H3ImageInstallSheet: View {
 
       HStack {
         Spacer()
-        Button(install.isFinished ? "Done" : "Cancel", role: install.isFinished ? nil : .cancel) { dismiss() }
-          .keyboardShortcut(install.isFinished ? .defaultAction : .cancelAction)
-          .disabled(install.isRunning)
+        // While it downloads, Cancel stops the download (kept for next time); otherwise it closes.
+        Button(install.isFinished ? "Done" : "Cancel", role: install.isFinished ? nil : .cancel) {
+          if install.isRunning { library.cancelH3ImageDownload() } else { dismiss() }
+        }
+        .keyboardShortcut(install.isFinished ? .defaultAction : .cancelAction)
+        .disabled(install.isRunning && install.stage != .downloading)
       }
     }
     .sheetPadding()
     .sheetFrame(width: 520)
     .interactiveDismissDisabled(install.isRunning)
-    .onAppear { library.resetH3ImageInstall() }
+    .onAppear {
+      library.resetH3ImageInstall()
+      // Opened to add a copy: start on a format that isn't installed yet.
+      if installedFormats.contains(format),
+         let missing = ModelLibrary.h3ImageFormats.first(where: { !installedFormats.contains($0) })
+      {
+        format = missing
+      }
+    }
     .fileImporter(
       isPresented: $choosing,
       allowedContentTypes: [UTType(filenameExtension: "safetensors") ?? .data],
       allowsMultipleSelection: true
     ) { result in
       guard case .success(let urls) = result, !urls.isEmpty else { return }
-      let trash = trashFullPrecision
-      let format = format
-      Task { await library.installH3Image(files: urls, format: format, trashFullPrecision: trash) }
+      picked = urls.map(ModelLibrary.ModelImport.init(source:))
     }
     .fileDialogDefaultDirectory(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first)
   }
 
+  /// The format isn't installed yet, and no install has run in this sheet.
+  private var canStart: Bool {
+    !install.isRunning && !install.isFinished && !installedFormats.contains(format)
+  }
+
+  private func startDownload() {
+    let trash = trashFullPrecision
+    let format = format
+    Task { await library.downloadAndInstallH3Image(format: format, trashFullPrecision: trash) }
+  }
+
+  private func startInstall() {
+    let urls = picked.map(\.source)
+    let held = picked
+    let trash = trashFullPrecision
+    let format = format
+    Task {
+      await library.installH3Image(files: urls, format: format, trashFullPrecision: trash)
+      withExtendedLifetime(held) {}
+    }
+  }
+
+  /// The picker's title for `format`.
+  private static func label(_ format: MOSSImporter.EightBit) -> String {
+    switch format {
+    case .rowwise8BitHadamard: "8-bit SH (\(size(format)), closest to full precision)"
+    case .rowwise6BitHadamard: "6-bit SH (\(size(format)), closer to full precision than 8-bit S)"
+    case .rowwise4Bit: "4-bit S (\(size(format)), for Macs with less memory; takes a few hours to write)"
+    default: "8-bit S (\(size(format)))"
+    }
+  }
+
   /// The size of the copy the install makes in `format`.
   private static func size(_ format: MOSSImporter.EightBit) -> String {
-    format == .rowwise4Bit ? "12 GB" : "21 GB"
+    switch format {
+    case .rowwise4Bit: "12 GB"
+    case .rowwise6BitHadamard: "17 GB"
+    default: "21 GB"
+    }
+  }
+
+  /// The model, VAE and text encoder together after an install in `format`.
+  private static func totalSize(_ format: MOSSImporter.EightBit) -> String {
+    switch format {
+    case .rowwise4Bit: "40 GB"
+    case .rowwise6BitHadamard: "45 GB"
+    default: "50 GB"
+    }
   }
 
   private func stageRow(_ stage: ModelLibrary.H3ImageInstall.Stage) -> some View {
@@ -1036,6 +1127,10 @@ struct H3ImageInstallSheet: View {
       }
       Text(stage.title(install.isRunning || install.isFinished ? install.format : format))
       Spacer()
+      if install.stage == stage, let download = install.download, download.totalBytes > 0 {
+        Text("\(ModelsView.bytes(download.bytesWritten)) of \(ModelsView.bytes(download.totalBytes))")
+          .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+      }
       if install.stage == stage, let progress = install.progress {
         ProgressView(value: progress).frame(width: 120)
       }

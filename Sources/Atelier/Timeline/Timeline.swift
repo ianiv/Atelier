@@ -93,8 +93,11 @@ nonisolated struct TimelineLayout {
     self.segments = segments
     duration = cursor
     let first = segments.first
-    width = timeline.width ?? first?.item.sidecar.width ?? 512
-    height = timeline.height ?? first?.item.sidecar.height ?? 512
+    // The first clip's frames' size (`CreateModel.clipSize`): an imported video's own, a
+    // generated one's exact size.
+    let size = first.map { CreateModel.clipSize(of: $0.item) }
+    width = timeline.width ?? size?.width ?? 512
+    height = timeline.height ?? size?.height ?? 512
     framesPerSecond = timeline.framesPerSecond ?? first?.framesPerSecond ?? 24
   }
 

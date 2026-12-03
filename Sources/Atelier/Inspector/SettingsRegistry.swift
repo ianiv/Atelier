@@ -11,8 +11,8 @@ nonisolated struct PipelineConfiguration: Sendable {
   var base: MediaGenerationPipeline.Configuration
   /// MiniMax H3's shift for its audio latents.
   var shiftForAudio: Float = 3
-  /// MiniMax H3's sparse (Sol) attention, from step `solAttentionStart` on. The engine ignores it
-  /// for other models (`LocalImageGenerator.sampler`).
+  /// MiniMax H3's sparse (Sol) attention, from step `solAttentionStart` on, for H3 video and
+  /// H3 Image. The engine ignores it for other models (`LocalImageGenerator.sampler`).
   var usesSolAttention = false
   var solAttentionStart = 2
   var solAttentionTau: Float = 0.5
@@ -797,18 +797,18 @@ enum SettingsRegistry {
       // Sol Attention
       toggle(
         "usesSolAttention", \.usesSolAttention, "Sol Attention", .solAttention,
-        "Sparse attention for MiniMax H3. Much faster on long or large videos, with a small "
-          + "quality cost.",
-        keywords: ["speed", "attention", "sparse"], applies: { $0.isMiniMaxH3 }),
+        "Sparse attention for MiniMax H3 and H3 Image. Much faster on long or large videos and "
+          + "large images, with a small quality cost; little gain below about 4 megapixels.",
+        keywords: ["speed", "attention", "sparse"], applies: { $0.isMiniMaxH3 || $0.isMiniMaxH3Image }),
       integer(
         "solAttentionStart", \.solAttentionStart, "Start Step", .solAttention,
         "Steps before this one use full attention.", range: 0...1000,
-        applies: { $0.isMiniMaxH3 }),
+        applies: { $0.isMiniMaxH3 || $0.isMiniMaxH3Image }),
       float(
         "solAttentionTau", \.solAttentionTau, "Tau", .solAttention,
         "How picky it is about what gets full attention. Higher is faster, with more quality "
           + "cost; lower is closer to full attention.",
-        range: 0...4, step: 0.05, digits: 2, applies: { $0.isMiniMaxH3 }),
+        range: 0...4, step: 0.05, digits: 2, applies: { $0.isMiniMaxH3 || $0.isMiniMaxH3Image }),
 
       // CFG-Zero*
       toggle(

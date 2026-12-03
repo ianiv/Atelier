@@ -21,7 +21,7 @@ extension Automation {
       model.maskOpacity = opacity
       model.autoMask.selectMode = selectMode
       // Exactly as they were: a key that wasn't set stays unset (the app's default).
-      for (key, value) in stored { defaults.set(value, forKey: key) }
+      for (key, value) in stored { RunDefaults.set(value, forKey: key) }
     }
   }
 

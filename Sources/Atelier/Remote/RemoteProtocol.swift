@@ -21,7 +21,7 @@ nonisolated enum RemoteProtocol {
   /// server (which lists none) apart without refusing it outright.
   static let features = [
     maskFeature, schedulerFeature, comfySamplersFeature, referenceVideoFeature, selfRefineFeature,
-    emptyPictureFeature, referenceVideoAudioFeature, ref2vaReferencesFeature,
+    emptyPictureFeature, referenceVideoAudioFeature, ref2vaReferencesFeature, imageSolAttentionFeature,
   ]
   /// Runs a job's inpainting mask (`RemoteJobRequest.mask`). A server without it would ignore the
   /// mask and regenerate the whole frame.
@@ -50,6 +50,9 @@ nonisolated enum RemoteProtocol {
   /// (`RemoteJobRequest.references`). A server without it would leave them out, so a client
   /// refuses such a job up front (`RemoteBackend.submit`).
   static let ref2vaReferencesFeature = "ref2va-references"
+  /// Runs Sol attention for MiniMax H3 Image (the settings' `usesSolAttention…`). A server without
+  /// it would run full attention and make another image.
+  static let imageSolAttentionFeature = "image-sol-attention"
 }
 
 nonisolated struct RemoteModelInfo: Codable, Hashable, Sendable {
@@ -67,6 +70,12 @@ nonisolated struct RemoteUpscalers: Codable, Hashable, Sendable {
   var superResolution = false
   /// The ReCaVSR weights it has. Optional: older servers don't send it.
   var recaVSR: [ReCaVSRFiles.Weights]?
+  /// The Kandinsky VSR weights it has. Optional: older servers don't send it.
+  var kandinskyVSR: [UpscaleWeights]?
+  /// The most output pixels a frame Kandinsky VSR makes there, from its memory
+  /// (`ClipUpscale.kandinskyVSRPixelLimit`). Optional: older servers don't send it, and a client
+  /// then sets no limit (the server checks its own when the job arrives).
+  var kandinskyVSRPixelLimit: Int?
 }
 
 nonisolated struct RemoteLoRAInfo: Codable, Hashable, Sendable {
@@ -77,6 +86,9 @@ nonisolated struct RemoteLoRAInfo: Codable, Hashable, Sendable {
   var modifier: String
   /// Its custom_lora.json weight and range; absent from servers before they were sent.
   var weight: ModelLibrary.Weight?
+  /// The other `ModelVersion` raw values it's listed for (`LoRAVersions`); absent from older
+  /// servers, and when there are none.
+  var alsoVersions: [String]?
 }
 
 /// A `GenerationEngine.Request` as it travels: images and audio by SHA-256 of what was uploaded.

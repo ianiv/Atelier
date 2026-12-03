@@ -411,8 +411,7 @@ struct HistoryView: View {
             }
             .clipShape(.rect(cornerRadius: 6))
             .overlay {
-              RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(Color.accentColor, lineWidth: selection.contains(item.tensorId) ? 3 : 0)
+              SelectionRing(shown: selection.contains(item.tensorId), cornerRadius: 6, lineWidth: 3)
             },
           item: item)
       }
@@ -1095,7 +1094,7 @@ struct HistoryDetail: View {
               .disabled(item.isImported)
               .help(
                 item.isImported
-                  ? HistoryItem.notUpscaled : "Make a sharper, larger copy of the video with FlashVSR+, ReCaVSR or Apple Super Resolution")
+                  ? HistoryItem.notUpscaled : "Make a sharper, larger copy of the video with FlashVSR+, ReCaVSR, Kandinsky VSR or Apple Super Resolution")
           }
         }
       }
@@ -1324,6 +1323,28 @@ private struct HistoryImageViewer: View {
 }
 
 /// A step's JPEG preview from the project, loaded off the main thread.
+/// The accent ring around a selected or current image. With a grey accent (Graphite) it has a line
+/// of the window's colour inside it: the ring is then the colour of an empty step's tile.
+struct SelectionRing: View {
+  var shown: Bool
+  var cornerRadius: CGFloat
+  var lineWidth: CGFloat
+  @Environment(\.self) private var environment
+
+  var body: some View {
+    RoundedRectangle(cornerRadius: cornerRadius)
+      .strokeBorder(Color.accentColor, lineWidth: shown ? lineWidth : 0)
+    RoundedRectangle(cornerRadius: max(cornerRadius - lineWidth, 0))
+      .inset(by: lineWidth)
+      .strokeBorder(.background, lineWidth: shown && accentIsGrey ? lineWidth / 2 : 0)
+  }
+
+  private var accentIsGrey: Bool {
+    let accent = Color.accentColor.resolve(in: environment)
+    return max(accent.red, accent.green, accent.blue) - min(accent.red, accent.green, accent.blue) < 0.08
+  }
+}
+
 struct Thumbnail: View {
   @Environment(HistoryStore.self) private var history
   var item: HistoryItem

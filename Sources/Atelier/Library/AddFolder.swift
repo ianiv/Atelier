@@ -30,7 +30,7 @@ extension ModelLibrary {
 
   func setAddFolder(_ folder: URL) {
     addFolderPath = folder.path
-    UserDefaults.standard.set(folder.path, forKey: Self.addFolderKey)
+    RunDefaults.set(folder.path, forKey: Self.addFolderKey)
     Task { await refresh() }
   }
 
@@ -125,12 +125,15 @@ extension ModelLibrary {
             control.finish(nil)
             return
           }
-          let (cancelsNow, startsFinalizing) = control.state.withLock { state in
+          let (cancelsNow, startsFinalizing, reports) = control.state.withLock { state in
             let finalizing = expected > 0 && written >= expected
             defer { state.finalizing = finalizing }
-            return (state.takeDeferredCancel(finalizing: finalizing), finalizing && !state.finalizing)
+            let startsFinalizing = finalizing && !state.finalizing
+            return (
+              state.takeDeferredCancel(finalizing: finalizing), startsFinalizing,
+              state.takeProgressReport(now: ContinuousClock.now, force: startsFinalizing))
           }
-          progress(written, expected)
+          if reports { progress(written, expected) }
           if startsFinalizing { finishing(false) }
           if cancelsNow { control.cancelNow() }
         }
@@ -173,6 +176,17 @@ extension ModelLibrary {
       var finalizing: Bool
       var cancelRequested = false
       var cancelIssued = false
+      var lastProgressReport: ContinuousClock.Instant?
+
+      /// Whether to pass this progress callback on. The segmented backend calls back for every
+      /// network chunk, thousands a second at 100 MB/s, and each report becomes a main-actor
+      /// task in the callers, so they're coalesced to about 10 a second (the last one, when every
+      /// byte is in, always goes through).
+      mutating func takeProgressReport(now: ContinuousClock.Instant, force: Bool) -> Bool {
+        if !force, let lastProgressReport, now - lastProgressReport < .milliseconds(100) { return false }
+        lastProgressReport = now
+        return true
+      }
 
       /// Whether to cancel the downloader now: asked for, not yet done, and not finalizing.
       mutating func takeDeferredCancel(finalizing: Bool) -> Bool {

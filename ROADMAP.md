@@ -5,6 +5,7 @@ Planned work that isn't built yet. Items marked **User request** or **User-repor
 ## Models and LoRAs
 
 - **pi-H3 (2- and 4-step MiniMax H3 video).** **User request.** [Lakonik/pi-H3](https://huggingface.co/Lakonik/pi-H3) ([docs](https://github.com/Lakonik/LakonLab/blob/main/docs/piH3.md), MiniMax H3 Community License) distills H3 video+audio to 2 or 4 steps. Its four adapters (2/4 step, each with or without DWD) are LoRAs on attention out and feed-forward plus full replacements for every block's `adaln_proj` (`[96768, 8]`), `norm_out`, `proj_out` and `audio_proj_out`, trained on the pruned H3 (`multimodalart/MiniMax-H3-Pruned`: `adaln_rank` 8, 1025-entry time table), so they ship as a merged checkpoint (pruned base + adapter, then Make 8-bit Copy), not a LoRA. Check that the engine's curve-form time path (`layout.usesTimeCurve`) loads that layout. Sampling is one Euler step per network call, no guidance, on fixed grids (`max_raw_t` 0.93 / 0.96, `final_step_size_scale` 0.6, shift 12 video / 3 audio): 2-step video σ [0.99374, 0.86534], audio [0.97552, 0.61636]; 4-step video [0.99654, 0.96445, 0.89930, 0.69565], audio from the same formula with shift 3 (`RFSigmaGridDiscretization`, separate audio grid). Stage 1: the non-DWD adapters, decoded by the H3 VAE, plus defaults (guidance 1, 24 fps, 17n+5 frames, 768 short side) and `docs/video.md`. Stage 2: DWD, which decodes pixels from the last step's features (`dwd_norm_out` → `SolH3DWDHead`: 8 blocks × 2048, 4 register tokens, 4×32×32 pixel patches, its own path for every 5th frame) instead of the video VAE; needs an engine port of the head (read LakonLab's `DWDHeadMixin` first) and a sampler that returns features. Audio still decodes through the audio VAE.
+- **A failed conversion leaves its `.partial` behind.** An 8-bit copy that fails (or is abandoned) leaves `<copy>.partial`, up to about 21 GB for H3 Image, in the Add To folder, with no cleanup or UI. Delete it, or offer to, when the model is deleted or Add To changes.
 
 ## Video references
 
@@ -41,6 +42,7 @@ Planned work that isn't built yet. Items marked **User request** or **User-repor
 ## Tests and checks
 
 - **`--edit-input-check` leaves its test prompt in the prompt history.** Like `--agent-canvas-check` did, it should put the recent prompts back.
+- **Scripted runs still write `@AppStorage` keys to the user's saved settings.** For example `inspectorShown` (`AtelierApp.swift`) and the Upscale sheet's method and scale. Move them to the run's volatile defaults (`RunDefaults`), as the canvas and Add To settings are.
 
 ## Upstream
 

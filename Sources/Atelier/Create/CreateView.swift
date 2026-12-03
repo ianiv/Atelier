@@ -1581,10 +1581,7 @@ struct RecentStrip: View {
           .help("\(branches) branches follow this image")
         }
       }
-      .overlay {
-        RoundedRectangle(cornerRadius: 4)
-          .strokeBorder(Color.accentColor, lineWidth: isCurrent ? 2 : 0)
-      }
+      .overlay { SelectionRing(shown: isCurrent, cornerRadius: 4, lineWidth: 2) }
       .contentShape(.rect)
       // Picks up from this image, itself on the canvas (not an Edit step's input). While a
       // run is going, or without its model, only the prompt and size come back.

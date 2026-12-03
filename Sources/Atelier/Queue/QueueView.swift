@@ -294,7 +294,8 @@ struct QueueRow: View {
     if let edit = request.edit { return edit.profileName.map { "Edit with “\($0)”" } ?? "Edit" }
     if request.depthMap != nil { return "Extract Depth Map" }
     if let upscale = request.imageUpscale {
-      return upscale.scale == ImageUpscale.maxScale ? "Upscale to the largest size" : "Upscale \(upscale.scale)×"
+      if upscale.scale == ImageUpscale.maxScale { return "Upscale to the largest size" }
+      return upscale.scale == 1 ? "Enhance" : "Upscale \(upscale.scale)×"
     }
     return request.prompt.isEmpty ? "No prompt" : request.prompt
   }
@@ -383,6 +384,7 @@ struct ExportQueueRow: View {
       switch upscale.method {
       case .flashVSR: "FlashVSR+ \(upscale.variant.title)"
       case .recaVSR: "ReCaVSR \(upscale.weights.title)"
+      case .kandinskyVSR: "Kandinsky VSR \(upscale.weights.title)"
       case .system: "Apple Super Resolution"
       }
     HStack(spacing: 10) {

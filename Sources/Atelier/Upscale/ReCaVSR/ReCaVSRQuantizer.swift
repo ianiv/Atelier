@@ -85,6 +85,11 @@ nonisolated struct ReCaVSRQuantizedSource: ReCaVSRWeightSource {
 /// files), the modulation tables and the layers' norms float32, everything else (source projection, embedders, head,
 /// vectors) half precision, vectors compressed (ezm7). It writes to a `.part` file and keeps
 /// what an interrupted copy wrote, so it resumes; the finished file is renamed into place.
+///
+/// Every write is `strict`: s4nnc's plain `write` is `try?`, so a full disk would drop tensors
+/// silently, the loop would finish and an incomplete .part would be renamed into place as a
+/// finished copy that fails at load. Strict writes throw instead, leaving the .part to resume,
+/// and `verify` checks every name is in it before the rename.
 nonisolated enum ReCaVSRQuantizer {
   /// Where the .part records the size of the transformer it's copying.
   static let sourceKey = "__recavsr_source_bytes__"
@@ -94,6 +99,28 @@ nonisolated enum ReCaVSRQuantizer {
   static func isEightBit(_ name: String) -> Bool {
     guard name.hasPrefix("blocks."), name.hasSuffix(".weight") else { return false }
     return (ReCaVSRDenoiser.matrices + ["attn2.to_k", "attn2.to_v"]).contains { name.hasSuffix(".\($0).weight") }
+  }
+
+  /// Why a finished-looking .part isn't one.
+  enum Failure: LocalizedError {
+    case incomplete(missing: Int, first: String)
+
+    var errorDescription: String? {
+      switch self {
+      case .incomplete(let missing, let first):
+        "The 8-bit copy is missing \(missing) tensors (starting with \(first)), so it wasn't finished. Make the copy again to continue it."
+      }
+    }
+  }
+
+  /// Throws unless the store at `path` has every one of `names`. The copy's last check before
+  /// it's renamed into place: the app takes a file there as a finished copy (by existing), so a
+  /// .part that lost tensors must stay a .part, which the next run resumes.
+  static func verify(_ path: String, contains names: [String]) throws {
+    var present = Set<String>()
+    DynamicGraph().openStore(path, flags: .readOnly) { present = Set($0.keys) }
+    let missing = names.filter { !present.contains($0) }
+    if let first = missing.first { throw Failure.incomplete(missing: missing.count, first: first) }
   }
 
   /// Writes the copy of `files`' transformer, calling `progress` with the fraction done.
@@ -138,16 +165,16 @@ nonisolated enum ReCaVSRQuantizer {
             let tensor = try source.tensor(name)
             // Float32 as the pieces use them: the modulation tables and the layers' norms.
             if name.hasSuffix("scale_shift_table") || (name.hasPrefix("blocks.") && name.contains("norm")) {
-              out.write(name, tensor: tensor)
+              try out.write(name, tensor: tensor, strict: true)
               return
             }
             let half = Tensor<Float16>(from: tensor)
             if isEightBit(name) {
-              out.write(name, tensor: half, codec: [.i8x, .ezm7])
+              try out.write(name, tensor: half, strict: true, codec: [.i8x, .ezm7])
             } else if half.shape.filter({ $0 > 1 }).count > 1 {
-              out.write(name, tensor: half)
+              try out.write(name, tensor: half, strict: true)
             } else {
-              out.write(name, tensor: half, codec: .ezm7)
+              try out.write(name, tensor: half, strict: true, codec: .ezm7)
             }
           }
         } catch {
@@ -158,6 +185,7 @@ nonisolated enum ReCaVSRQuantizer {
     }
     if let failure { throw failure }
     guard finished else { return false }
+    try verify(part, contains: names)
     try? FileManager.default.removeItem(at: files.eightBitTransformer)
     try FileManager.default.moveItem(atPath: part, toPath: files.eightBitTransformer.path)
     return true

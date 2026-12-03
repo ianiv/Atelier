@@ -651,13 +651,16 @@ final class RemoteServer {
       RemoteModelInfo(file: $0.file, name: $0.name, version: $0.version, traits: RemoteModelTraits(file: $0.file))
     }
     let loras = (library?.loras ?? []).filter(\.isDownloaded).map {
-      RemoteLoRAInfo(file: $0.file, name: $0.name, version: $0.version, prefix: $0.prefix, modifier: RemoteModelTraits.modifier(ofLoRA: $0.file).rawValue, weight: $0.weight)
+      RemoteLoRAInfo(file: $0.file, name: $0.name, version: $0.version, prefix: $0.prefix, modifier: RemoteModelTraits.modifier(ofLoRA: $0.file).rawValue, weight: $0.weight,
+                     alsoVersions: $0.alsoVersions.isEmpty ? nil : $0.alsoVersions)
     }
     let upscalers = RemoteUpscalers(
       flashVSR: FlashVSRFiles.Variant.allCases.filter { FlashVSRFiles.installed($0) != nil },
       superResolution: SystemSuperResolution.isSupported,
-      // An iPad doesn't run ReCaVSR, so it never offers it.
-      recaVSR: ReCaVSRFiles.runsHere ? ReCaVSRFiles.Weights.allCases.filter { ReCaVSRFiles.installed($0) != nil } : [])
+      // An iPad doesn't run ReCaVSR or Kandinsky VSR, so it never offers them.
+      recaVSR: ReCaVSRFiles.runsHere ? ReCaVSRFiles.Weights.allCases.filter { ReCaVSRFiles.installed($0) != nil } : [],
+      kandinskyVSR: UpscaleWeights.allCases.filter { KandinskyVSRFiles.installed($0) != nil },
+      kandinskyVSRPixelLimit: KandinskyVSRFiles.runsHere ? ClipUpscale.kandinskyVSRPixelLimit : nil)
     return .catalog(
       models: models, loras: loras, files: create?.modelFiles ?? [], upscalers: upscalers,
       features: RemoteProtocol.features)

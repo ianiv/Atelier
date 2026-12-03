@@ -126,7 +126,7 @@ final class AutoMaskSession {
   /// Smart, Rectangle or Lasso: what a drag on the canvas makes. Remembered; not an undo step, and
   /// it leaves the selection there is (a shape made in one mode commits the same in another).
   var selectMode = SelectMode.stored(UserDefaults.standard.string(forKey: AutoMaskSession.selectModeKey)) {
-    didSet { UserDefaults.standard.set(selectMode.rawValue, forKey: Self.selectModeKey) }
+    didSet { RunDefaults.set(selectMode.rawValue, forKey: Self.selectModeKey) }
   }
 
   /// Which SAM 2.1 to use (Small unless picked otherwise). Changing it starts over: a selection

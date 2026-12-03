@@ -56,6 +56,22 @@ struct ProjectMappingTests {
     #expect(ProjectMapping.dump(of: node)["height"] == .number(960))
   }
 
+  /// A size off the 64-pixel grid (an upscale to 864×576) is kept exactly in the profile, so the
+  /// step's sidecar, what later upscales and exports start from, has it; the node and the settings
+  /// keep the grid's (Draw Things reads those).
+  @Test func offGridSizesKeepTheirExactSize() {
+    let node = ProjectMapping.node(for: step(), settings: ["width": .number(864), "height": .number(576)])
+    #expect(node.startWidth == 13 && node.startHeight == 9)
+    #expect(ProjectMapping.Profile(node.profileData)?.size == [864, 576])
+    #expect(ProjectMapping.size(of: node) == (864, 576))
+    #expect(Project.sidecar(for: node).width == 864 && Project.sidecar(for: node).height == 576)
+    #expect(ProjectMapping.dump(of: node)["width"] == .number(832))
+    // On the grid, nothing extra is written.
+    let onGrid = ProjectMapping.node(for: step(), settings: ["width": .number(1536), "height": .number(1024)])
+    #expect(ProjectMapping.Profile(onGrid.profileData)?.size == nil)
+    #expect(ProjectMapping.size(of: onGrid) == (1536, 1024))
+  }
+
   @Test func missingSettingsTakeTheDefaults() {
     let dump = ProjectMapping.dump(of: ProjectMapping.node(for: step(), settings: [:]))
     #expect(dump["width"] == .number(1024))

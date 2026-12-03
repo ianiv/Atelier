@@ -154,6 +154,11 @@ nonisolated enum ProjectMapping {
     /// `Ref2VAReferenceRecord`): what its labels counted, and what Use Settings puts back on the
     /// moodboard. Small: ids and places, the sound in the store.
     var ref2vaReferences: [Ref2VAReferenceRecord]?
+    /// The step's size (`size`, width and height), only when it's off the 64-pixel grid the
+    /// node's `start_width`/`start_height` count in: an upscale to 864×576 (Kandinsky VSR's ×2.25)
+    /// or 1920×1080 would otherwise read back as 832×576 or 1920×1024, and a later upscale or
+    /// export would take that size. Draw Things reads the node's.
+    var size: [Int]?
 
     /// The band entry keys come from: above the audio tensors' (`Project.append`), so a key is
     /// never a tensor's id.
@@ -189,10 +194,12 @@ nonisolated enum ProjectMapping {
       edit: Edit.Record? = nil, depthMap: DepthMap.Record? = nil, entryKey: Int64? = nil, entryMask: CanvasMask? = nil,
       inputEntry: Bool? = nil, sketch: Bool? = nil, scheduler: String? = nil, media: Media.Record? = nil,
       selfRefine: SelfRefineRecord? = nil, emptyPictureSteps: Int? = nil, useClipSound: Bool? = nil,
-      moodboardMedia: [MoodboardMediaRecord]? = nil, ref2vaReferences: [Ref2VAReferenceRecord]? = nil
+      moodboardMedia: [MoodboardMediaRecord]? = nil, ref2vaReferences: [Ref2VAReferenceRecord]? = nil,
+      size: [Int]? = nil
     ) {
       self.moodboardMedia = moodboardMedia
       self.ref2vaReferences = ref2vaReferences
+      self.size = size
       self.media = media
       self.selfRefine = selfRefine
       self.emptyPictureSteps = emptyPictureSteps
@@ -216,7 +223,7 @@ nonisolated enum ProjectMapping {
     private enum CodingKeys: String, CodingKey {
       case timings, duration, inputTensorId, parentTensorId, inputAudioId, refineRect, refineScale, refineOffset
       case refineMask, colorMatch, edit, depthMap, entryKey, entryMask, inputEntry, sketch, scheduler, media
-      case selfRefine, emptyPictureSteps, useClipSound, moodboardMedia, ref2vaReferences
+      case selfRefine, emptyPictureSteps, useClipSound, moodboardMedia, ref2vaReferences, size
     }
 
     /// Lenient past `duration`: a key that doesn't read (written by a later version, say) is left
@@ -252,6 +259,7 @@ nonisolated enum ProjectMapping {
       ref2vaReferences = lenient([LenientReference].self, .ref2vaReferences).flatMap { list in
         list.contains { $0.record == nil } ? nil : Ref2VAReferenceRecord.validated(list.compactMap(\.record))
       }
+      size = lenient([Int].self, .size).flatMap { $0.count == 2 && $0.allSatisfy { (1...65_536).contains($0) } ? $0 : nil }
     }
 
     /// A record, or nil for one that doesn't read, so one bad record doesn't lose the rest.
@@ -556,7 +564,8 @@ nonisolated enum ProjectMapping {
         useClipSound: takesClipSound(model: step.model, loras: d.objects("loras").compactMap { $0.string("file") })
           ? d.bool("useClipSound", true) : nil,
         moodboardMedia: step.moodboardMedia.flatMap { $0.isEmpty ? nil : $0 },
-        ref2vaReferences: step.ref2vaReferences.flatMap { $0.isEmpty ? nil : $0 }
+        ref2vaReferences: step.ref2vaReferences.flatMap { $0.isEmpty ? nil : $0 },
+        size: offGrid(width: d.int("width", 1024), height: d.int("height", 1024))
       ).bytes,
       teaCacheStart: i32("teaCacheStart", 5), teaCacheEnd: i32("teaCacheEnd", -1),
       teaCacheThreshold: d.float("teaCacheThreshold", 0.06), teaCache: d.bool("teaCache", false),
@@ -627,6 +636,19 @@ nonisolated enum ProjectMapping {
 
   /// A node's settings in the history dump format (`JSONValue.fields(of: configuration)`): MGK's
   /// field names, enums as their DataModels case names.
+  /// `[width, height]` when either is off the 64-pixel grid (`Profile.size`); nil when the node's
+  /// own fields hold them.
+  static func offGrid(width: Int, height: Int) -> [Int]? {
+    guard width > 0, height > 0, width % 64 != 0 || height % 64 != 0 else { return nil }
+    return [width, height]
+  }
+
+  /// The step's size: `Profile.size` when it has one, else the node's 64-pixel units.
+  static func size(of node: TensorHistoryNode, profile: Profile? = nil) -> (width: Int, height: Int) {
+    if let size = (profile ?? Profile(node.profileData))?.size { return (size[0], size[1]) }
+    return (Int(node.startWidth) * 64, Int(node.startHeight) * 64)
+  }
+
   static func dump(of node: TensorHistoryNode) -> [String: JSONValue] {
     func n<T: BinaryInteger>(_ value: T) -> JSONValue { .number(Double(value)) }
     func f(_ value: Float) -> JSONValue { JSONValue(value) }
@@ -634,6 +656,8 @@ nonisolated enum ProjectMapping {
     func e(_ value: Any?) -> JSONValue { value.map { JSONValue($0) } ?? .null }
     let causal = node.causalInferenceEnabled
     let profile = Profile(node.profileData)
+    // The settings keep the grid's size (Use Settings puts it in the inspector); the exact size,
+    // when off the grid, is the sidecar's (`size(of:)`).
     var dump: [String: JSONValue] = [
       "model": s(node.model),
       "width": n(Int(node.startWidth) * 64),

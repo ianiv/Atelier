@@ -21,6 +21,14 @@ extension Automation {
   ///
   ///   Atelier --remote-check --project remote-check-NAME [--model M] [--steps N]
   ///           [--video-model M] [--quit]
+  ///
+  /// With `--kandinsky-vsr-folder DIR --input-clip FILE`, only Kandinsky VSR on a paired server,
+  /// needing no generation: a second engine serves on loopback with Kandinsky VSR's files read from
+  /// DIR (never a models folder), Run on picks it, its catalog and the upscale controls must offer
+  /// Kandinsky VSR, then a clip of FILE's frames is upscaled 2× there and exported 2.25× there:
+  ///
+  ///   Atelier --remote-check --project remote-check-NAME --kandinsky-vsr-folder DIR --input-clip FILE
+  ///           [--frames 9] [--start 0] [--source-size WxH] [--quit]
   static func remoteCheck(_ model: CreateModel, library: ModelLibrary) {
     let args = CommandLine.arguments
     func value(_ name: String) -> String? {
@@ -58,6 +66,10 @@ extension Automation {
       }
       while !model.history.isLoaded || model.models.isEmpty || model.settings == nil || model.isBusy {
         try? await Task.sleep(for: .milliseconds(100))
+      }
+      if let folder = value("--kandinsky-vsr-folder") {
+        await remoteKandinskyVSR(model, library: library, folder: folder, root: root, value: value, check: check, wait: wait)
+        return finish()
       }
       let file = value("--model") ?? "flux_2_klein_9b_kv_q8p.ckpt"
       guard model.models.contains(where: { $0.file == file }) else {
@@ -453,7 +465,7 @@ extension Automation {
       // Upscaling that clip on the server, without sending its frames, then with.
       let upscalers = model.runTargetUpscalers?.upscalers ?? RemoteUpscalers()
       @MainActor func upscaleOnServer(
-        _ item: HistoryItem, method: ClipUpscale.Method, scale: Int = 2, variant: FlashVSRFiles.Variant,
+        _ item: HistoryItem, method: ClipUpscale.Method, scale: Double = 2, variant: FlashVSRFiles.Variant,
         weights: ReCaVSRFiles.Weights = .full, label: String
       ) async {
         let framesBefore = item.clip?.frames.count ?? 0
@@ -479,13 +491,19 @@ extension Automation {
         } else {
           print("SKIP the server has no ReCaVSR")
         }
+        if let weights = upscalers.kandinskyVSR?.last {
+          await upscaleOnServer(
+            clipItem, method: .kandinskyVSR, variant: .turbo, weights: weights, label: "Kandinsky VSR \(weights.title)")
+        } else {
+          print("SKIP the server has no Kandinsky VSR")
+        }
         // The scales Apple's model offers depend on the size.
         let fastScale = SystemSuperResolution.scaleFactors(width: clipItem.sidecar.width, height: clipItem.sidecar.height).first
         if upscalers.superResolution, let fastScale {
           // Without that copy, the frames go up.
           try? FileManager.default.removeItem(at: hostOptions.root.appending(path: "Clips", directoryHint: .isDirectory))
           let before = uploads()
-          await upscaleOnServer(clipItem, method: .system, scale: fastScale, variant: .turbo, label: "Fast (\(fastScale)×)")
+          await upscaleOnServer(clipItem, method: .system, scale: Double(fastScale), variant: .turbo, label: "Fast (\(fastScale)×)")
           check(uploads() > before, "without it, the clip's frames go up (\(uploads() - before))")
         } else {
           print("SKIP the server has no Apple Super Resolution")
@@ -600,6 +618,135 @@ extension Automation {
       server.isEnabled = false
       await server.settled()
       finish()
+    }
+  }
+
+  /// `--remote-check --kandinsky-vsr-folder`: Kandinsky VSR offered by a paired server and run
+  /// there, a clip upscale and an upscaled export, with no generation.
+  @MainActor private static func remoteKandinskyVSR(
+    _ model: CreateModel, library: ModelLibrary, folder: String, root: URL, value: (String) -> String?,
+    check: (Bool, String) -> Void, wait: (() -> Bool, Double) async -> Bool
+  ) async {
+    guard let weightsFolder = kandinskyVSRFolder(folder, model: model, log: { check(false, $0) }) else { return }
+    KandinskyVSRFiles.folderForChecks = weightsFolder
+    KandinskyVSRDownload.shared.refresh()
+    let installed = UpscaleWeights.allCases.filter { KandinskyVSRFiles.installed($0) != nil }
+    guard let weights = installed.last, let input = value("--input-clip") else {
+      check(false, "\(folder) holds Kandinsky VSR, and --input-clip names a video")
+      return
+    }
+    let clip: HistoryItem
+    do {
+      clip = try await saveInputClip(
+        input, model: model, start: value("--start").flatMap(Int.init) ?? 0,
+        count: value("--frames").flatMap(Int.init) ?? 9,
+        size: value("--source-size").map { $0.split(separator: "x").compactMap { Int($0) } })
+    } catch {
+      check(false, "a clip of \(input) goes into the project: \(error.localizedDescription)")
+      return
+    }
+    // The server: a second engine, as Create's Run on reaches one.
+    let host = CreateModel(history: HistoryStore())
+    let hostReady = await wait({ !host.models.isEmpty && !host.isBusy }, 120)
+    check(hostReady, "a second engine is ready to be the server")
+    var options = RemoteServer.Options()
+    options.store = MemorySecretStore()
+    options.root = root.appending(path: "Host", directoryHint: .isDirectory)
+    options.isApp = false
+    options.loopbackOnly = true
+    options.filter = .any
+    options.port = 0
+    let server = RemoteServer(create: host, library: library, options: options)
+    server.isEnabled = true
+    await server.settled()
+    server.startPairing()
+    await server.settled()
+    model.clientJobs = RemoteClientJobs(folder: root.appending(path: "ClientJobs", directoryHint: .isDirectory))
+    guard let link = server.pairing?.link else {
+      check(false, "pairing opens")
+      return
+    }
+    do {
+      try await model.remoteServers.pair(link: link)
+    } catch {
+      check(false, "Create's device pairs (\(error.localizedDescription))")
+      return
+    }
+    guard let record = model.remoteServers.servers.first else { return }
+    defer {
+      model.runTarget = .local
+      model.remoteServers.remove(record.id)
+      server.isEnabled = false
+    }
+    let target = JobTarget.remote(serverID: record.id)
+    model.runTarget = target
+    let onServer = await wait({ model.serverCatalog != nil && !model.isLoadingModel }, 120)
+    let offered = model.runTargetUpscalers?.upscalers.kandinskyVSR ?? []
+    check(onServer && offered == installed, "the server's catalog lists Kandinsky VSR \(offered.map(\.title))")
+    let limit = model.runTargetUpscalers?.upscalers.kandinskyVSRPixelLimit
+    check(limit == ClipUpscale.kandinskyVSRPixelLimit, "and its own size limit (\(limit.map(String.init) ?? "none") pixels a frame)")
+    // The controls follow the server's limit, not this Mac's: a tiny one refuses, none allows.
+    if let upscalers = model.runTargetUpscalers?.upscalers {
+      func problem(limit: Int?) -> String? {
+        var advertised = upscalers
+        advertised.kandinskyVSRPixelLimit = limit
+        return UpscaleControls(
+          width: 1920, height: 1080, method: .constant(.kandinskyVSR), scale: .constant(4), variant: .constant(.turbo),
+          weights: .constant(weights), server: ("Server", advertised)
+        ).problem
+      }
+      check(problem(limit: 1_000_000) != nil && problem(limit: nil) == nil, "the controls take the server's limit, or none from an older server")
+    }
+    // What the controls make of it: the server's weights run, others are refused by name.
+    func controlsProblem(_ weights: UpscaleWeights, scale: Double) -> String? {
+      UpscaleControls(
+        width: clip.sidecar.width, height: clip.sidecar.height, method: .constant(.kandinskyVSR), scale: .constant(scale),
+        variant: .constant(.turbo), weights: .constant(weights), server: model.runTargetUpscalers
+      ).problem
+    }
+    check(controlsProblem(weights, scale: 2) == nil, "the upscale controls offer Kandinsky VSR \(weights.title) on the server")
+    if let absent = UpscaleWeights.allCases.first(where: { !offered.contains($0) }) {
+      let problem = controlsProblem(absent, scale: 2)
+      check(problem?.contains("doesn't have Kandinsky VSR") == true, "and refuse \(absent.title), which it hasn't (\(problem ?? "none"))")
+    }
+
+    // A clip upscale, run there.
+    let frames = clip.clip?.frames.count ?? 0
+    await model.upscale(clip, method: .kandinskyVSR, scale: 2, weights: weights)
+    check(model.queue.runningRemote.first?.target == target, "Kandinsky VSR runs on the server")
+    _ = await wait({ model.queue.isEmpty }, 3600)
+    let expected = ClipUpscale.outputSize(width: clip.sidecar.width, height: clip.sidecar.height, scale: 2, method: .kandinskyVSR)
+    if case .finished(let tensorId) = model.queue.recent.first?.status, let result = model.history.item(tensorId: tensorId) {
+      check(
+        result.clip?.frames.count == frames && result.sidecar.width == expected.width && result.sidecar.height == expected.height,
+        "it makes the upscaled clip (\(result.sidecar.width)×\(result.sidecar.height), \(result.clip?.frames.count ?? 0) frames)")
+    } else {
+      check(false, "the clip upscale: \(String(describing: model.queue.recent.first?.status)) \(model.errorMessage ?? "")")
+    }
+
+    // An export at 2.25×: the fraction goes over the wire.
+    guard let composition = try? await TimelineComposition.make(clip: clip, history: model.history) else {
+      check(false, "the clip makes a composition")
+      return
+    }
+    let split = ClipUpscale.split(ClipUpscale.twoAndAQuarter)
+    let upscale = TimelineUpscale(
+      method: .kandinskyVSR, scale: split.scale, variant: .turbo, weights: weights, fractionalScale: split.fractionalScale)
+    let url = root.appending(path: "export.mp4")
+    try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    model.queue(TimelineExportJob(composition: composition, upscale: upscale, title: "Check", destination: url))
+    check(model.queue.runningRemote.first?.export != nil, "an upscaled export runs on the server")
+    _ = await wait({ model.queue.isEmpty }, 3600)
+    if case .exported = model.queue.recent.first?.status,
+       let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+       let size = try? await track.load(.naturalSize)
+    {
+      let made = upscale.outputSize(width: composition.width, height: composition.height)
+      check(
+        Int(size.width) == made.width && Int(size.height) == made.height,
+        "the 2.25× export comes back at its size (\(Int(size.width))×\(Int(size.height)), expected \(made.width)×\(made.height))")
+    } else {
+      check(false, "the export: \(String(describing: model.queue.recent.first?.status)) \(model.errorMessage ?? "")")
     }
   }
 

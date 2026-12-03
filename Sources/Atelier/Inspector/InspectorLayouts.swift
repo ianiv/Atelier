@@ -101,10 +101,17 @@ final class LayoutStore {
   var showAll = false
   var customizing = false
 
+  /// Application Support/Atelier/Layouts; for a scripted run (and the unit tests) a temporary
+  /// copy of it, so checks that save and delete layouts never change the person's
+  /// (`ScratchFolders.copy`). The selection and expanded sections are read but not saved then.
   static var directory: URL {
-    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
       .appendingPathComponent("Atelier/Layouts", isDirectory: true)
+    return Automation.isRequested ? ScratchFolders.copy(of: folder, named: "Layouts") : folder
   }
+
+  /// Whether the selection and expanded sections are saved: not in scripted runs.
+  private static var savesSettings: Bool { !Automation.isRequested }
 
   private static let currentKey = "inspectorLayout"
   private static let expandedKey = "inspectorExpandedSections"
@@ -131,7 +138,7 @@ final class LayoutStore {
 
   func select(_ layout: InspectorLayout) {
     current = layout
-    UserDefaults.standard.set(layout.name, forKey: Self.currentKey)
+    if Self.savesSettings { UserDefaults.standard.set(layout.name, forKey: Self.currentKey) }
     setExpanded(Set(layout.expanded))
   }
 
@@ -145,7 +152,7 @@ final class LayoutStore {
 
   private func setExpanded(_ sections: Set<String>) {
     expandedSections = sections
-    UserDefaults.standard.set(Array(sections).sorted(), forKey: Self.expandedKey)
+    if Self.savesSettings { UserDefaults.standard.set(Array(sections).sorted(), forKey: Self.expandedKey) }
   }
 
   /// Shows or hides one setting. Editing a built-in layout first copies it to a custom one.
@@ -169,7 +176,7 @@ final class LayoutStore {
     }
     save(layout)
     current = layout
-    UserDefaults.standard.set(layout.name, forKey: Self.currentKey)
+    if Self.savesSettings { UserDefaults.standard.set(layout.name, forKey: Self.currentKey) }
   }
 
   /// Moves a section up (-1) or down (+1) among the sections.
@@ -187,7 +194,12 @@ final class LayoutStore {
   func delete(_ layout: InspectorLayout) {
     guard !isBuiltIn(layout) else { return }
     Log.attempt(Log.inspector, "Deleting a layout's file") {
-      try FileManager.default.trashItem(at: Self.url(for: layout.name), resultingItemURL: nil)
+      // A scripted run's copy is deleted outright: its files would fill the person's Trash.
+      if Self.savesSettings {
+        try FileManager.default.trashItem(at: Self.url(for: layout.name), resultingItemURL: nil)
+      } else {
+        try FileManager.default.removeItem(at: Self.url(for: layout.name))
+      }
     }
     custom.removeAll { $0.name == layout.name }
     if current.name == layout.name { select(.standard) }
@@ -396,12 +408,15 @@ final class PresetStore {
       .appendingPathComponent("Atelier/Presets", isDirectory: true)
   }
 
-  /// `directory` is for tests; the default is Application Support (like `StyleStore(root:)`).
+  /// `directory` is for tests; the default is Application Support (like `StyleStore(root:)`). A
+  /// scripted run gets a temporary copy of it (`ScratchFolders.copy`) and the saved defaults to
+  /// read, so checks that save, delete and set default presets never change the person's.
   init(directory: URL? = nil) {
-    self.directory = directory ?? Self.defaultDirectory
-    isUserData = directory == nil
+    let scripted = directory == nil && Automation.isRequested
+    self.directory = directory ?? (scripted ? ScratchFolders.copy(of: Self.defaultDirectory, named: "Presets") : Self.defaultDirectory)
+    isUserData = directory == nil && !scripted
     presets = LayoutStore.loadAll(from: self.directory)
-    if isUserData {
+    if directory == nil {
       defaults = UserDefaults.standard.dictionary(forKey: Self.defaultsKey) as? [String: String] ?? [:]
     }
   }
@@ -430,7 +445,12 @@ final class PresetStore {
 
   func delete(_ preset: Preset) {
     Log.attempt(Log.inspector, "Deleting a preset's file") {
-      try FileManager.default.trashItem(at: url(for: preset.name), resultingItemURL: nil)
+      // A test's or scripted run's store is deleted outright: its files would fill the person's Trash.
+      if isUserData {
+        try FileManager.default.trashItem(at: url(for: preset.name), resultingItemURL: nil)
+      } else {
+        try FileManager.default.removeItem(at: url(for: preset.name))
+      }
     }
     presets.removeAll { $0.name == preset.name }
     for (model, name) in defaults where name == preset.name { setDefault(nil, for: model) }

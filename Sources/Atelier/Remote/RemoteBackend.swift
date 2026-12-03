@@ -185,7 +185,8 @@ nonisolated struct RemoteBackend: GenerationBackend {
       remote.upscale = ClipUpscale(
         method: upscale.method, scale: upscale.scale, sourceTensorId: 0,
         variant: upscale.method == .flashVSR ? upscale.variant : nil,
-        weights: upscale.method == .recaVSR ? upscale.weights : nil)
+        weights: upscale.method == .recaVSR || upscale.method == .kandinskyVSR ? upscale.weights : nil,
+        fractionalScale: upscale.fractionalScale)
       remote.frames = frames
       _ = try await Self.retrying { try await client.request(.submitJob(jobID: job, request: remote)) }
       let ready = try await waitForResult(job: job, updates: updates) { update in
@@ -388,6 +389,12 @@ nonisolated struct RemoteBackend: GenerationBackend {
     Ref2VAReferences.needsOrder(canvasHasSound: request.referenceVideo?.soundtrack != nil, board: request.references)
   }
 
+  /// Whether a job runs Sol attention on MiniMax H3 Image, which an older server would ignore.
+  static func takesImageSolAttention(_ request: GenerationEngine.Request) -> Bool {
+    request.configuration.usesSolAttention
+      && RemoteModelTraits.version(of: request.model) == .minimaxH3Image
+  }
+
   /// Uploads a job's inputs and submits it under the id `job`. Safe to repeat after a drop: the
   /// server keeps what it has, and takes a job once.
   func submit(
@@ -432,6 +439,12 @@ nonisolated struct RemoteBackend: GenerationBackend {
     {
       throw RemoteError.server(
         "This server's Atelier is too old to use Empty Picture. Update Atelier there, set Empty Picture Steps to 0, or run on this device.")
+    }
+    if Self.takesImageSolAttention(request),
+       try await !catalog().features.contains(RemoteProtocol.imageSolAttentionFeature)
+    {
+      throw RemoteError.server(
+        "This server's Atelier is too old to use Sol Attention with MiniMax H3 Image. Update Atelier there, turn Sol Attention off, or run on this device.")
     }
     // And one that predates reference videos would make a video without the clip.
     if request.referenceVideo != nil,

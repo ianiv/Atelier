@@ -93,6 +93,7 @@ nonisolated enum SavedQueue {
     var colorMatch: ColorMatch.Job? { entry.colorMatch }
     var edit: Edit.Job? { entry.edit }
     var depthMap: DepthMap.Job? { entry.depthMap }
+    var imageUpscale: ImageUpscale? { entry.imageUpscale }
     /// It took clips or audio files from the moodboard and one of them can't come back: an audio
     /// file's copy is gone, or a reference doesn't read. It can't run as it was queued, under the
     /// labels it was queued with, so it's left out (`CreateModel.restoreQueue`).

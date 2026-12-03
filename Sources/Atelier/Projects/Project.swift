@@ -422,15 +422,16 @@ final nonisolated class Project: Sendable {
   }
 
   static func sidecar(for node: TensorHistoryNode) -> HistoryStore.Sidecar {
-    HistoryStore.Sidecar(
+    let size = ProjectMapping.size(of: node)
+    return HistoryStore.Sidecar(
       createdAt: Date(timeIntervalSince1970: Double(node.wallClock) / 1_000_000),
       durationSeconds: node.generationTime,
       prompt: node.textPrompt ?? "",
       negativePrompt: node.negativeTextPrompt ?? "",
       model: node.model ?? "",
       seed: node.seed,
-      width: Int(node.startWidth) * 64,
-      height: Int(node.startHeight) * 64,
+      width: size.width,
+      height: size.height,
       steps: Int(node.steps),
       guidanceScale: node.guidanceScale,
       shift: node.shift,

@@ -5,10 +5,11 @@
 
   extension Automation {
     /// `--model-move-check`: moving a model and a LoRA between models folders, on small stand-in
-    /// files. Launch with two scratch folders as argument defaults, so the saved settings and the
-    /// real models stay as they are:
+    /// files. Without folder flags it makes two empty temporary folders A and B and works there;
+    /// folders given as argument defaults must be inside a temporary folder, or it refuses and
+    /// changes nothing (`Automation.scratchModelFolders`):
     ///
-    ///   Atelier --model-move-check -modelsDirectory A -additionalModelsDirectories '(B)' \
+    ///   Atelier --model-move-check [-modelsDirectory A -additionalModelsDirectories '(B)'] \
     ///     [--show models --snapshot-dir DIR] [--quit]
     ///
     /// Both must be empty or missing. Writes two imported models in A that share a text encoder,
@@ -29,12 +30,14 @@
           if CommandLine.arguments.contains("--quit") { exit(0) }
         }
         let fm = FileManager.default
-        let a = URL(fileURLWithPath: model.modelsDirectory, isDirectory: true)
-        guard let bPath = model.additionalModelsDirectories.first else {
-          log("FAIL pass -additionalModelsDirectories '(B)'")
+        // Temporary folders only: its own, or the ones named on the command line (refused unless
+        // temporary), never the saved ones.
+        let folders = await scratchModelFolders(model, count: 2, for: "--model-move-check")
+        guard folders.count == 2 else {
+          log("FAIL pass -additionalModelsDirectories '(B)' with -modelsDirectory A, or no folder flags")
           return finish()
         }
-        let b = URL(fileURLWithPath: bPath, isDirectory: true)
+        let a = folders[0], b = folders[1]
         for folder in [a, b] {
           try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
           guard ((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).isEmpty else {

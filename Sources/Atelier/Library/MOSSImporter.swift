@@ -102,8 +102,8 @@ nonisolated enum MOSSImporter {
     }
   }
 
-  /// Draw Things' two 8-bit formats for MOSS, and its 4-bit S format, which only the MiniMax H3
-  /// Image install writes.
+  /// Draw Things' two 8-bit formats for MOSS, and the 4-bit S, 6-bit SH and 8-bit SH formats, which
+  /// only the MiniMax H3 Image install writes.
   enum EightBit: CaseIterable {
     /// Palettized ("8-bit", `_q8p.ckpt`): slow to write (k-means per tensor).
     case palettized
@@ -112,12 +112,28 @@ nonisolated enum MOSSImporter {
     /// Row-wise 4-bit ("4-bit S", `_i4x.ckpt`, the i8x codec's Q4_K format, as Draw Things'
     /// `moss_image_sft_i4x.ckpt`): about half the size of 8-bit S, for Macs with less memory.
     case rowwise4Bit
+    /// Row-wise 6-bit with rotation ("6-bit SH", `_i6xh.ckpt`): the i8x codec's Q6_K format with
+    /// its Hadamard-256 modifier (`CCV_NNC_QX_8I_ROWWISE_HADAMARD_256`, ccv's form of ComfyUI's
+    /// ConvRot), so the weights are stored as W·R and the GEMM rotates the activations. For MiniMax
+    /// H3 Image it's 17 GB against 8-bit S's 21 GB and closer to full precision (28.9 against
+    /// 26.6 dB PSNR at 1024 x 1024 on an M5 Max), at about the same speed. Matrices whose rows
+    /// don't divide into 256 can't be rotated and fall back to the next codec (ezm7).
+    case rowwise6BitHadamard
+    /// Row-wise 8-bit with rotation ("8-bit SH", `_i8xh.ckpt`): 8-bit S's plain row-wise int8,
+    /// of the weights rotated by H256 (`.i8x(.hadamard256)`, from Atelier's ccv and s4nnc forks:
+    /// `ccv_nnc_quantize_8i_rowwise_hadamard_256`), so the GEMM rotates the activations as for
+    /// 6-bit SH. For MiniMax H3 Image it's the same size and speed as 8-bit S and the closest to
+    /// full precision of the copies (2048 x 2048 on an M5 Max: 27.1 dB PSNR and 0.037 LPIPS,
+    /// against 8-bit S's 22.6 dB and 0.075, and 6-bit SH's 25.7 dB and 0.041).
+    case rowwise8BitHadamard
 
     var fileSuffix: String {
       switch self {
       case .palettized: "q8p.ckpt"
       case .rowwise: "i8x.ckpt"
       case .rowwise4Bit: "i4x.ckpt"
+      case .rowwise6BitHadamard: "i6xh.ckpt"
+      case .rowwise8BitHadamard: "i8xh.ckpt"
       }
     }
 
@@ -126,16 +142,21 @@ nonisolated enum MOSSImporter {
       case .palettized: "8-bit"
       case .rowwise: "8-bit S"
       case .rowwise4Bit: "4-bit S"
+      case .rowwise6BitHadamard: "6-bit SH"
+      case .rowwise8BitHadamard: "8-bit SH"
       }
     }
 
-    /// The codecs a matrix is written with. Q4_K packs rows in 256-value blocks; a matrix whose
-    /// rows don't divide into them is turned away by that encoder and written by the next one.
+    /// The codecs a matrix is written with. The Hadamard formats rotate 256-value blocks; a matrix
+    /// whose rows don't divide into them is turned away by that encoder and written by the next one
+    /// (ezm7). Plain Q4_K and row-wise int8 pad uneven rows and take every matrix.
     var matrixCodec: DynamicGraph.Store.Codec {
       switch self {
       case .palettized: [.q8p, .ezm7]
       case .rowwise: [.i8x, .ezm7]
       case .rowwise4Bit: [.i8x(.q4k), .ezm7]
+      case .rowwise6BitHadamard: [.i8x([.q6k, .hadamard256]), .ezm7]
+      case .rowwise8BitHadamard: [.i8x(.hadamard256), .ezm7]
       }
     }
   }
@@ -144,8 +165,15 @@ nonisolated enum MOSSImporter {
   /// Things' own files: `palettized` as draw-things' ModelQuantizer makes
   /// `moss_image_sft_q8p.ckpt`, `rowwise` as `moss_image_sft_i8x.ckpt` stores its tensors (row-wise 8-bit matrices, the modulation
   /// matrices palettized). Both keep the embedders and final linear layer in FP16, FP32 tensors
-  /// as they are, and compress vectors (ezm7). An interrupted copy resumes: tensors already in
-  /// `output` are kept (each write is its own transaction).
+  /// as they are, and compress vectors (ezm7).
+  ///
+  /// The copy is written to `partialPath(for: output)` and renamed to `output` only once every
+  /// tensor of the source is in it, so a file at `output` is always whole (registering it comes
+  /// after). An interrupted copy resumes: tensors already in the partial file are kept (each write
+  /// is its own transaction). A copy interrupted before partial files, left at `output` itself,
+  /// is taken up the same way. Throws if a source tensor can't be read (the partial file goes:
+  /// the copy can't be finished from this source) or a write fails (it stays, to resume once
+  /// there's room); nothing is renamed then.
   ///
   /// `miniMaxH3` writes MiniMax H3 checkpoints (stock imports and compressed ones such as HyperFlow
   /// H3 Flash) the way Draw Things' own `minimax_h3_*_i8x.ckpt` files store them: block linears
@@ -164,33 +192,60 @@ nonisolated enum MOSSImporter {
   static func quantize(
     _ path: String, to output: String, format: EightBit, miniMaxH3: Bool = false,
     longCat: Bool = false, progress: (Float) -> Void
-  ) {
+  ) throws {
+    let fileManager = FileManager.default
+    let partial = partialPath(for: output)
+    if !fileManager.fileExists(atPath: partial), fileManager.fileExists(atPath: output) {
+      // Before partial files the copy was written at `output` itself; that file is only here
+      // unregistered, as an interrupted copy (the caller makes copies only of models without one).
+      try moveStore(from: output, to: partial)
+    } else if fileManager.fileExists(atPath: output) {
+      throw QuantizeError.outputExists((output as NSString).lastPathComponent)
+    }
+    var unreadable: String?
+    var sourceMissing = false
+    var partialOpened = true
     let graph = DynamicGraph()
-    graph.openStore(
+    let sourceOpened = try graph.openStore(
       path, flags: .readOnly, externalStore: TensorData.externalStore(filePath: path)
     ) { store in
       let keys = store.keys
-      graph.openStore(output) { out in
+      // s4nnc opens a missing, unmounted or non-SQLite file as an empty store: nothing to copy is
+      // a source that couldn't be read, not a finished copy.
+      guard !keys.isEmpty else {
+        sourceMissing = true
+        return
+      }
+      let opened = try graph.openStore(partial) { out in
         let written = Set(out.keys)
+        func write(_ key: String, _ tensor: AnyTensor, _ codec: DynamicGraph.Store.Codec = []) throws {
+          do {
+            try out.write(key, tensor: tensor, strict: true, codec: codec)
+          } catch {
+            throw QuantizeError.writeFailed(key, String(describing: error))
+          }
+        }
         for (index, key) in keys.enumerated() {
           defer { progress(Float(index + 1) / Float(keys.count)) }
-          guard !written.contains(key), let tensor = store.read(key, codec: [.q8p, .i8x, .ezm7, .externalData]) else {
-            continue
+          guard !written.contains(key) else { continue }
+          guard let tensor = store.read(key, codec: [.q8p, .i8x, .ezm7, .externalData]) else {
+            unreadable = key
+            return
           }
           if tensor.dataType == .Float32 {
-            out.write(key, tensor: tensor)
+            try write(key, tensor)
             continue
           }
           if longCat {
             let isMatrix = tensor.shape.filter { $0 > 1 }.count > 1
             if key.contains("embedder") || key.contains("-linear-") {
-              out.write(key, tensor: tensor)
+              try write(key, tensor)
             } else if isMatrix {
-              out.write(key, tensor: tensor, codec: format.matrixCodec)
+              try write(key, tensor, format.matrixCodec)
             } else if tensor.dataType == .Float16 {
-              out.write(key, tensor: tensor, codec: .ezm7)
+              try write(key, tensor, .ezm7)
             } else {
-              out.write(key, tensor: tensor)
+              try write(key, tensor)
             }
             continue
           }
@@ -204,22 +259,92 @@ nonisolated enum MOSSImporter {
             let keepsFP16 =
               ["refiner", "embedder", "proj_out"].contains { key.contains($0) } || isSmallAdaLN
             if keepsFP16 {
-              out.write(key, tensor: fp16)
+              try write(key, fp16)
             } else if !isMatrix {
-              out.write(key, tensor: fp16, codec: .ezm7)
+              try write(key, fp16, .ezm7)
             } else {
-              out.write(key, tensor: fp16, codec: key.contains("adaln") ? [.q8p, .ezm7] : format.matrixCodec)
+              try write(key, fp16, key.contains("adaln") ? [.q8p, .ezm7] : format.matrixCodec)
             }
             continue
           }
           if key.contains("embedder") || key.contains("final_linear") {
-            out.write(key, tensor: fp16)
+            try write(key, fp16)
           } else if fp16.shape.filter({ $0 > 1 }).count > 1 {
-            out.write(key, tensor: fp16, codec: key.contains("ada_ln") ? [.q8p, .ezm7] : format.matrixCodec)
+            try write(key, fp16, key.contains("ada_ln") ? [.q8p, .ezm7] : format.matrixCodec)
           } else {
-            out.write(key, tensor: fp16, codec: .ezm7)
+            try write(key, fp16, .ezm7)
           }
         }
+        let missing = Set(keys).subtracting(out.keys)
+        if unreadable == nil, let key = missing.first {
+          throw QuantizeError.incomplete(key, count: missing.count)
+        }
+      }
+      if case .failure = opened { partialOpened = false }
+    }
+    // Kept: the partial file may be a copy to resume once the source is back.
+    if case .failure = sourceOpened { sourceMissing = true }
+    if sourceMissing {
+      throw QuantizeError.sourceMissing((path as NSString).lastPathComponent)
+    }
+    guard partialOpened else {
+      throw QuantizeError.writeFailed("", "couldn't open \((partial as NSString).lastPathComponent)")
+    }
+    if let unreadable {
+      removeStore(partial)
+      throw QuantizeError.unreadable(unreadable)
+    }
+    // A rollback journal left beside it would belong to the partial name; renaming without it
+    // would lose its rollback.
+    guard !fileManager.fileExists(atPath: partial + "-journal") else {
+      throw QuantizeError.writeFailed("", "the copy's journal is still open")
+    }
+    try moveStore(from: partial, to: output)
+  }
+
+  /// Where `quantize` writes a copy until it's whole: not a checkpoint name, so neither the
+  /// engine nor the Models screen ever takes it for a model.
+  static func partialPath(for output: String) -> String {
+    output + ".partial"
+  }
+
+  /// The SQLite files a store can have beside it (s4nnc's stores use the rollback journal).
+  private static let storeSidecars = ["-journal", "-wal", "-shm"]
+
+  /// Renames a store with any sidecar files it has.
+  private static func moveStore(from source: String, to destination: String) throws {
+    let fileManager = FileManager.default
+    do {
+      for suffix in storeSidecars where fileManager.fileExists(atPath: source + suffix) {
+        try? fileManager.removeItem(atPath: destination + suffix)
+        try fileManager.moveItem(atPath: source + suffix, toPath: destination + suffix)
+      }
+      try fileManager.moveItem(atPath: source, toPath: destination)
+    } catch {
+      throw QuantizeError.renameFailed((destination as NSString).lastPathComponent, error.localizedDescription)
+    }
+  }
+
+  private static func removeStore(_ path: String) {
+    for suffix in [""] + storeSidecars { try? FileManager.default.removeItem(atPath: path + suffix) }
+  }
+
+  enum QuantizeError: LocalizedError, Equatable {
+    case unreadable(String)
+    case sourceMissing(String)
+    case writeFailed(String, String)
+    case incomplete(String, count: Int)
+    case outputExists(String)
+    case renameFailed(String, String)
+
+    var errorDescription: String? {
+      switch self {
+      case .unreadable(let key): "The model's \(key) couldn't be read, so its file may be damaged."
+      case .sourceMissing(let name): "\(name) couldn't be read. Check that its drive is connected and try again."
+      case .writeFailed(_, let reason): "Writing it failed (\(reason)). Check there's room on the drive and try again: it picks up where it stopped."
+      case .incomplete(let key, let count): "\(count) of the model's tensors, \(key) among them, didn't get written."
+      case .outputExists(let name): "\(name) is already there. Move it to the Trash and try again."
+      case .renameFailed(let name, let reason): "Couldn't name the finished copy \(name): \(reason)"
       }
     }
   }
