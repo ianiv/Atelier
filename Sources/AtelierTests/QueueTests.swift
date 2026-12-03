@@ -52,6 +52,25 @@ struct SavedQueueTests {
     }
   }
 
+  /// Moodboard references read from a saved queue are checked: an audio file anywhere but the
+  /// queue's own copies, a clip without a step, an unknown kind, or pictures that don't match the
+  /// images kept with it leave the job out.
+  @Test func hostileBoardReferencesLeaveTheJobOut() throws {
+    try withTestFolder { folder in
+      func with(_ references: String) -> String {
+        entry().replacingOccurrences(of: #""moodboardWeights":[]"#, with: #""moodboardWeights":[],"references":\#(references)"#)
+      }
+      try write(
+        [
+          entry(), with(#"[{"kind":"audio","audio":"file:///etc/passwd"}]"#), with(#"[{"kind":"clip"}]"#),
+          with(#"[{"kind":"script"}]"#), with(#"[{"kind":"picture"}]"#), with(#"[{"kind":"clip","tensorId":9}]"#),
+        ], to: folder)
+      let jobs = SavedQueue.load(from: folder, projectExists: { _ in true })
+      #expect(jobs.map(\.leavesOutBoardReferences) == [false, true, true, true, true, false])
+      #expect(jobs[1].boardReferenceProblem == "its moodboard references couldn't be read back" && jobs[0].boardReferenceProblem == nil)
+    }
+  }
+
   @Test func aQueueSavedWithoutTargetsRunsLocally() throws {
     try withTestFolder { folder in
       try write([entry()], to: folder)

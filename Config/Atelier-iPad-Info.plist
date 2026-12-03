@@ -58,5 +58,19 @@
 			</dict>
 		</dict>
 	</array>
+	<!-- A History clip dragged within Atelier (HistoryClipLink): the moodboard links to it. -->
+	<key>UTExportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>ca.blogaholics.atelier.history-clip</string>
+			<key>UTTypeDescription</key>
+			<string>Atelier History clip</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

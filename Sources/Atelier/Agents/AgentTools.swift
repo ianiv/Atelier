@@ -1,6 +1,7 @@
 #if os(macOS)
 @preconcurrency import _MediaGenerationKit
 import AppKit
+import AVFoundation
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -162,7 +163,7 @@ final class AgentTools {
       "name": "get_create_screen",
       "title": "Get Create screen",
       "description":
-        "Returns what's on Atelier's Create screen right now: the selected model, prompt, negative prompt, the selected style (Generate writes the prompt into its template; styled_prompt is the result), `trigger_words` (the selected LoRAs' trigger words, each {lora, word, on}: Generate puts the ones turned on in front of the prompt; until changed, only each LoRA's first word is on), seed and whether it's random, the image count, every inspector setting as Draw Things configuration JSON, the settings that differ from the model's defaults, how many reference images there are and `moodboard` (each one's position, id, size, weight and the Picture number a prompt calls it by, as get_moodboard lists them), and `canvas`: the canvas image (its history step and size), the frame (output size), the region of the image it shows (source pixels, from the top left), its zoom and offset, the canvas mode, the mask summary and Merge into Image, and, at the top level beside `canvas`, `reference_video` (H3 Ref2VA in Edit mode with a clip on the canvas: its history_step and frames, the reference video Generate sends as <Video 1>; null otherwise). The user may have changed any of it since your last call.",
+        "Returns what's on Atelier's Create screen right now: the selected model, prompt, negative prompt, the selected style (Generate writes the prompt into its template; styled_prompt is the result), `trigger_words` (the selected LoRAs' trigger words, each {lora, word, on}: Generate puts the ones turned on in front of the prompt; until changed, only each LoRA's first word is on), seed and whether it's random, the image count, every inspector setting as Draw Things configuration JSON, the settings that differ from the model's defaults, how many reference images there are and `moodboard` (each one's position, id, size, weight and the Picture number a prompt calls it by, as get_moodboard lists them), and `canvas`: the canvas image (its history step and size), the frame (output size), the region of the image it shows (source pixels, from the top left), its zoom and offset, the canvas mode, the mask summary and Merge into Image, and, at the top level beside `canvas`, `reference_video` (H3 Ref2VA in Edit mode with a clip on the canvas: its history_step and frames, the reference video Generate sends as <Video 1>; null otherwise), and `labels` (MiniMax H3 Ref2VA: each reference Generate would send, in order, with the labels the prompt calls it by, e.g. [\"Audio 1\", \"Video 1\"], and where it is: canvas, a moodboard position, or audio_box; null for other models). The user may have changed any of it since your last call.",
       "inputSchema": ["type": "object", "properties": [String: Any]()],
       "annotations": ["readOnlyHint": true],
     ],
@@ -583,8 +584,9 @@ final class AgentTools {
         then `settings`, then the explicit fields. With `input_image` the run edits that image \
         (image to image), or for video models starts from it as the first frame; \
         `reference_images` go to models that take references (see list_models). MiniMax H3 \
-        Ref2VA takes a clip from History as `reference_video` (<Video 1> in the prompt, the \
-        reference images then Picture 1 and on). With \
+        Ref2VA takes clips from History as `reference_video` (one, <Video 1> in the prompt, or a \
+        list), the reference images as Picture 1 and on, and `audio` files after them; the \
+        result's `labels` say which label each took. With \
         use_app_settings and no prompt, it generates what's on the Create screen: its model, \
         prompt, negative prompt, settings and (unless Random is on) seed. With use_canvas too, \
         it runs exactly what the Generate button would, canvas included: the region the frame \
@@ -621,11 +623,26 @@ final class AgentTools {
           ],
           "num_frames": ["type": "integer", "description": "Video models: how many frames, snapped to the counts the model takes."],
           "seconds": ["type": "number", "description": "Video models: how long, instead of num_frames."],
-          "audio": ["type": "string", "description": "Video models that take audio (see list_models): path to an audio file."],
+          "audio": [
+            "anyOf": [["type": "string"], ["type": "array", "items": ["type": "string"], "maxItems": 3]],
+            "description": "Video models that take audio (see list_models): path to an audio file. MiniMax H3 Ref2VA takes a list of up to 3 (2–15 s each, 15 s in all), numbered in list order after the clips' sounds: <Audio k>. One file is the same as a list of one.",
+          ],
+          "use_clip_sound": ["type": "boolean", "description": "MiniMax H3 Ref2VA: send each reference video's own sound with it (<Audio k>: <Video k>). Default true; a clip without sound takes no Audio label either way."],
           "reference_video": [
-            "type": "object", "required": ["history_step"],
-            "properties": ["history_step": ["type": "integer", "description": "A video step of the current project (see list_history)."]],
-            "description": "MiniMax H3 Ref2VA only: a clip from History as the reference video, <Video 1> in the prompt. Read from its start at the model's 24 fps, up to the video's length and snapped down to 17n+5 frames (a shorter clip is a shorter reference, never padded), at its own aspect ratio on MiniMax's canvas (a 768-pixel short edge, smaller past 1.75:1 to stay within 768 × 1344 pixels); a clip under 22 frames at 24 fps or beyond 1:4 / 4:1 is refused. Needs strength 1 and num_frames of 22 or more; not with input_image. Can go with `audio` (<Audio 1> in the prompt): a voice or sound the model draws from as it makes the video's own audio, not a soundtrack it follows.",
+            "anyOf": [
+              [
+                "type": "object", "required": ["history_step"],
+                "properties": ["history_step": ["type": "integer", "description": "A video step of the current project (see list_history)."]],
+              ],
+              [
+                "type": "array", "maxItems": 3,
+                "items": [
+                  "type": "object", "required": ["history_step"],
+                  "properties": ["history_step": ["type": "integer"]],
+                ],
+              ],
+            ],
+            "description": "MiniMax H3 Ref2VA only: a clip from History as the reference video, <Video 1> in the prompt, or a list of up to 3 (<Video 1>, <Video 2>, …; each 2–15 s at its source, 15 s in all), in the order the model sees them: the clips (each with its sound, see use_clip_sound), then reference_images (Picture 1 and on), then the audio files; generate returns the `labels` each took. Read from its start at the model's 24 fps, up to the video's length and snapped down to 17n+5 frames (a shorter clip is a shorter reference, never padded), at its own aspect ratio on MiniMax's canvas (a 768-pixel short edge, smaller past 1.75:1 to stay within 768 × 1344 pixels); a clip under 22 frames at 24 fps or beyond 1:4 / 4:1 is refused. Needs strength 1 and num_frames of 22 or more; not with input_image. Can go with `audio` (<Audio 1> in the prompt): a voice or sound the model draws from as it makes the video's own audio, not a soundtrack it follows.",
           ],
           "save_to": ["type": "string", "description": "Where to write the PNG or MP4: a file path, or a folder. Defaults to a temporary folder."],
           "include_image": ["type": "boolean", "description": "Return the image inline (scaled to 1024 px on the long side). Default true."],
@@ -745,7 +762,16 @@ final class AgentTools {
         entry["makes_audio"] = video.makesAudio
         entry["video_inputs"] =
           (video.takesLastFrame ? ["first_frame", "last_frame"] : ["first_frame"])
-          + (video.takesReferences ? ["references", "reference_video"] : []) + (video.takesAudio ? ["audio"] : [])
+          + (video.takesReferences ? ["references", "reference_video", "use_clip_sound"] : []) + (video.takesAudio ? ["audio"] : [])
+        // H3 Ref2VA's limits (`Ref2VAReferences`), which generate refuses past.
+        if video.takesReferences {
+          entry["reference_limits"] = [
+            "reference_videos": Ref2VAReferences.maximumClips, "audio_files": Ref2VAReferences.maximumAudioFiles,
+            "pictures": Ref2VAReferences.maximumPictures, "files": Ref2VAReferences.maximumFiles,
+            "seconds_each": [Ref2VAReferences.minimumSeconds, Ref2VAReferences.maximumSeconds],
+            "seconds_per_kind": Ref2VAReferences.maximumSeconds,
+          ] as [String: Any]
+        }
       }
       return entry
     }
@@ -845,25 +871,119 @@ final class AgentTools {
     if !request.moodboard.isEmpty, !takesReferences {
       notes.append("\(model) doesn't take reference images; they were sent anyway and likely ignored.")
     }
-    if let path = arguments["audio"] as? String {
-      guard let video, video.takesAudio else {
-        throw ToolError("\(model) doesn't take an audio file. See list_models.")
-      }
-      let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-      guard FileManager.default.fileExists(atPath: url.path) else {
-        throw ToolError("No audio file at \(url.path).")
-      }
-      request.audio = url
+    let audioFiles = try audioArgument(arguments["audio"], video: video, model: model)
+    let clips = try referenceVideos(arguments["reference_video"], video: video, configuration: configuration, request: request)
+    // H3 Ref2VA's references in the agent's order: the clips (the first is the canvas's, <Video 1>;
+    // the rest moodboard clips), the reference images, then the audio files, the last in the Audio
+    // box. One clip and one audio file go as they always did: the clip as the canvas, the file in
+    // the Audio box.
+    request.referenceVideo = clips.first?.reference
+    request.audio = audioFiles.last?.url
+    if clips.count > 1 || audioFiles.count > 1 {
+      request.references =
+        clips.dropFirst().map { .clip($0.reference) } + request.moodboard.map { _ in .picture }
+          + audioFiles.dropLast().map { .audio($0.url, name: $0.url.lastPathComponent) }
     }
-    if let value = arguments["reference_video"] {
-      request.referenceVideo = try referenceVideo(value, video: video, configuration: configuration, request: request)
+    var labels: [[String: Any]] = []
+    if let video, video.takesReferences {
+      let order = try ref2vaOrder(request: request, clips: clips, audioFiles: audioFiles, video: video, configuration: configuration)
+      labels = order.labels
     }
+
+    // The moodboard audio files get copies of the job's own, as Generate's do
+    // (`CreateModel.snapshotBoardAudio`), so the job doesn't depend on the agent's files.
+    guard create.snapshotBoardAudio(&request) else { throw ToolError("Couldn't copy an audio file for the job.") }
 
     let summary = String(prompt.prefix(60))
     let (item, savedIn) = try await run(request, summary: summary, progress: progress)
     return try await result(
       of: item, in: savedIn, model: model, configuration: configuration, seed: seed, summary: summary, notes: notes,
-      arguments: arguments)
+      arguments: arguments, extra: labels.isEmpty ? [:] : ["labels": labels])
+  }
+
+  /// generate's `audio`: a path, or for MiniMax H3 Ref2VA a list of up to
+  /// `Ref2VAReferences.maximumAudioFiles` paths, each with its length.
+  private func audioArgument(_ value: Any?, video: VideoModel?, model: String) throws -> [(url: URL, seconds: Double)] {
+    guard let value, !(value is NSNull) else { return [] }
+    let paths: [String]
+    if let path = value as? String {
+      paths = [path]
+    } else if let list = value as? [Any], let strings = list as? [String], !strings.isEmpty {
+      paths = strings
+    } else {
+      throw ToolError("`audio` is a path, or for MiniMax H3 Ref2VA a list of up to \(Ref2VAReferences.maximumAudioFiles) paths.")
+    }
+    guard let video, video.takesAudio else { throw ToolError("\(model) doesn't take an audio file. See list_models.") }
+    if paths.count > 1, !video.takesReferences {
+      throw ToolError("\(model) takes one audio file; only MiniMax H3 Ref2VA takes a list.")
+    }
+    if paths.count > Ref2VAReferences.maximumAudioFiles {
+      throw ToolError("MiniMax H3 Ref2VA takes at most \(Ref2VAReferences.maximumAudioFiles) audio files; `audio` lists \(paths.count).")
+    }
+    return try paths.map { path in
+      let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+      guard FileManager.default.fileExists(atPath: url.path) else { throw ToolError("No audio file at \(url.path).") }
+      let seconds = (try? AVAudioFile(forReading: url)).map { Double($0.length) / $0.processingFormat.sampleRate }
+      guard let seconds else { throw ToolError("\(url.lastPathComponent) isn't an audio file Atelier can read.") }
+      return (url, seconds)
+    }
+  }
+
+  /// generate's `reference_video`: one `{"history_step": N}` or a list of up to
+  /// `Ref2VAReferences.maximumClips`, each checked as one is (`referenceVideo`), with its History
+  /// item.
+  private func referenceVideos(
+    _ value: Any?, video: VideoModel?, configuration: PipelineConfiguration, request: GenerationEngine.Request
+  ) throws -> [(reference: ReferenceVideo, item: HistoryItem)] {
+    guard let value, !(value is NSNull) else { return [] }
+    let list = (value as? [Any]) ?? [value]
+    guard !list.isEmpty else { throw ToolError("`reference_video` is {\"history_step\": N} or a list of them.") }
+    if list.count > Ref2VAReferences.maximumClips {
+      throw ToolError("MiniMax H3 Ref2VA takes at most \(Ref2VAReferences.maximumClips) reference videos; `reference_video` lists \(list.count).")
+    }
+    return try list.map { entry in
+      let reference = try referenceVideo(entry, video: video, configuration: configuration, request: request)
+      guard let id = reference.sourceTensorId, let item = create.history.item(tensorId: id) else {
+        throw ToolError("A reference_video's step is no longer in the project.")
+      }
+      return (reference, item)
+    }
+  }
+
+  /// The run's H3 Ref2VA references in request order and their labels, each with where it came
+  /// from, refused as the Create screen refuses them (`Ref2VAReferences.problem`).
+  private func ref2vaOrder(
+    request: GenerationEngine.Request, clips: [(reference: ReferenceVideo, item: HistoryItem)],
+    audioFiles: [(url: URL, seconds: Double)], video: VideoModel, configuration: PipelineConfiguration
+  ) throws -> (order: Ref2VAReferences.Order, labels: [[String: Any]]) {
+    var sources: [(source: Ref2VAReferences.Source, from: [String: Any])] = []
+    func clip(_ item: HistoryItem, _ index: Int) -> (Ref2VAReferences.Source, [String: Any])? {
+      CreateModel.ref2vaClipSource(item, rate: video.framesPerSecond).map {
+        ($0, ["reference_video": index, "history_step": item.id.logicalTime])
+      }
+    }
+    if let first = clips.first, let canvas = clip(first.item, 0) {
+      sources.append(canvas)
+    } else if request.canvas != nil {
+      sources.append((.picture, ["input_image": true]))
+    }
+    for (index, entry) in clips.enumerated().dropFirst() {
+      if let board = clip(entry.item, index) { sources.append(board) }
+    }
+    sources += request.moodboard.indices.map { (.picture, ["reference_images": $0]) }
+    sources += audioFiles.enumerated().map { (.audio(seconds: $1.seconds), ["audio": $0]) }
+    let order = Ref2VAReferences.order(
+      canvas: nil, moodboard: sources.map(\.source), audioBox: nil, useClipSound: configuration.useClipSound,
+      numFrames: configuration.numFrames)
+    if let problem = Ref2VAReferences.problem(order: order, numFrames: configuration.numFrames, strength: configuration.strength),
+       order.entries.contains(where: { $0.source != .picture })
+    {
+      throw ToolError(problem)
+    }
+    let labels = zip(order.entries, sources).map { entry, source -> [String: Any] in
+      ["labels": entry.labels, "source": source.from]
+    }
+    return (order, labels)
   }
 
   /// generate's `reference_video` (`{"history_step": N}`): a clip of the current project for H3
@@ -946,6 +1066,10 @@ final class AgentTools {
     if let steps = Self.int(arguments["steps"]) { configuration.steps = max(steps, 1) }
     if let guidance = Self.double(arguments["guidance_scale"]) { configuration.guidanceScale = Float(guidance) }
     if let strength = Self.double(arguments["strength"]) { configuration.strength = Float(min(max(strength, 0), 1)) }
+    if let sound = arguments["use_clip_sound"] {
+      guard Self.isBoolean(sound), let sound = sound as? Bool else { throw ToolError("`use_clip_sound` is true or false.") }
+      configuration.useClipSound = sound
+    }
     if let video = VideoModel(model: model, loras: configuration.loras.compactMap(\.file)) {
       if let frames = Self.int(arguments["num_frames"]) {
         configuration.numFrames = video.snapped(frames)
@@ -1062,7 +1186,7 @@ final class AgentTools {
     // user sees it.
     let screenFields = [
       "prompt", "negative_prompt", "model", "preset", "settings", "width", "height", "steps", "guidance_scale",
-      "strength", "reference_images", "num_frames", "seconds", "audio", "reference_video",
+      "strength", "reference_images", "num_frames", "seconds", "audio", "reference_video", "use_clip_sound",
     ]
     let extra = screenFields.filter { arguments[$0] != nil }
     if !extra.isEmpty {
@@ -1126,6 +1250,8 @@ final class AgentTools {
       seed = create.seedLocked ? create.seed : UInt32.random(in: 0...UInt32.max)
     }
     request.seed = seed
+    // The moodboard's audio files (H3 Ref2VA) get copies of their own, as Generate's jobs do.
+    guard create.snapshotBoardAudio(&request) else { throw ToolError("Couldn't copy an audio file on the moodboard for the job.") }
     if create.videoModel?.takesAudio == true, create.audio.url != nil { request.audio = create.audio.snapshot() }
     let region = request.merge?.placement.cropRect ?? create.canvasPlacement?.cropRect
     let merged = request.merge != nil
@@ -1403,7 +1529,8 @@ final class AgentTools {
       "count": create.count,
       "settings": create.settings == nil ? NSNull() : Self.jsonObject(DrawThingsJSON.encode(all, model: nil, seed: nil)),
       "changed_from_defaults": Self.jsonObject(DrawThingsJSON.encode(changed, model: nil, seed: nil)),
-      "reference_images": create.moodboard.items.count,
+      // Images only: a video's or audio file's entry (H3 Ref2VA's) is no reference image.
+      "reference_images": create.moodboard.items.filter(\.isImage).count,
       "moodboard": moodboardState(),
       "layout_editor": create.layout != nil ? "open" : create.layoutFormat == nil ? "not available for this model" : "closed",
       "canvas_has_image": create.image != nil,
@@ -1413,7 +1540,24 @@ final class AgentTools {
       "reference_video": create.referenceClip.map {
         ["history_step": $0.id.logicalTime, "frames": $0.clip?.frameCount ?? 0] as [String: Any]
       } ?? NSNull(),
+      "labels": screenLabels() ?? NSNull(),
     ]
+  }
+
+  /// H3 Ref2VA's references on the Create screen in request order, each with its labels as the
+  /// screen badges them (`CreateModel.ref2vaRoles`) and where it is: the canvas, a moodboard
+  /// position (1-based, as get_moodboard counts), the Audio box. Nil for other models.
+  private func screenLabels() -> [[String: Any]]? {
+    guard let roles = create.ref2vaRoles else { return nil }
+    var labels: [[String: Any]] = []
+    func split(_ role: String) -> [String] { role.components(separatedBy: " · ") }
+    if let canvas = roles.canvas { labels.append(["labels": split(canvas), "source": "canvas"]) }
+    for (index, slot) in create.ref2vaBoardSlots.enumerated() {
+      guard case .sent = slot, roles.board.indices.contains(index), let role = roles.board[index] else { continue }
+      labels.append(["labels": split(role), "source": "moodboard", "position": index + 1])
+    }
+    if let box = roles.audioBox { labels.append(["labels": split(box), "source": "audio_box"]) }
+    return labels
   }
 
   /// The selected LoRAs' trigger words and whether each is on: what Generate puts in front of the

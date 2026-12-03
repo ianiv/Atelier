@@ -31,6 +31,29 @@ nonisolated struct ReferenceVideo: Sendable {
   /// their place for a run on this device so the images and the tensor aren't both kept through
   /// it (`withTensor`).
   var tensor: Tensor<FloatType>?
+  /// The clip's own soundtrack when its sound goes in with it (Use Clip's Sound on, and the clip
+  /// has one), as MiniMax's server takes a reference video's original soundtrack: [channels,
+  /// samples] PCM at the run's model's sample rate, from the clip's start. Read with the frames
+  /// when the job starts (`CreateModel.run`); the engine cuts it to the run's length.
+  var soundtrack: Tensor<Float>?
+  /// Whether its soundtrack went in with it (read when the job started): what its labels counted,
+  /// kept once the sound itself is let go (`released`), for the step's record
+  /// (`ProjectMapping.Ref2VAReferenceRecord.sound`).
+  var tookSound = false
+
+  /// `samples` ([channels, samples] PCM at `sampleRate`) cut to their first `seconds`; as they are
+  /// when they're no longer, or the rate or length isn't a positive number.
+  static func trimmed(_ samples: Tensor<Float>, seconds: Double, sampleRate: Int) -> Tensor<Float> {
+    guard samples.shape.count == 2, sampleRate > 0, seconds.isFinite, seconds > 0 else { return samples }
+    let channels = samples.shape[0], count = samples.shape[1]
+    let keep = Int((seconds * Double(sampleRate)).rounded(.up))
+    guard keep < count, keep > 0 else { return samples }
+    var trimmed = Tensor<Float>(.CPU, .WC(channels, keep))
+    for channel in 0..<channels {
+      for index in 0..<keep { trimmed[channel, index] = samples[channel, index] }
+    }
+    return trimmed
+  }
 
   /// The shortest clip the engine takes as a reference rather than a first frame (17 + 5).
   static let minimumFrames = 22
@@ -48,6 +71,15 @@ nonisolated struct ReferenceVideo: Sendable {
     made.frames = []
     made.tensor = tensor
     return made
+  }
+
+  /// This reference as a job keeps it once it has run: which clip, its frames and sound let go.
+  var released: ReferenceVideo {
+    var released = self
+    released.frames = []
+    released.tensor = nil
+    released.soundtrack = nil
+    return released
   }
 
   /// How many frames it holds, in either form.
@@ -73,6 +105,17 @@ nonisolated struct ReferenceVideo: Sendable {
       if indices.count >= limit { break }
     }
     return indices
+  }
+
+  /// How many frames `resampled` gives without a limit: the slot the clip's end rounds to, as
+  /// the slots it covers add up to. Arithmetic, so the Create screen can ask for a long clip's
+  /// length as often as it redraws.
+  static func resampledCount(sourceCount: Int, sourceRate: Double, rate: Double) -> Int {
+    guard sourceCount > 0 else { return 0 }
+    let rate = rate.isFinite && rate > 0 ? rate : 24
+    let sourceRate = sourceRate.isFinite && sourceRate > 0 ? sourceRate : rate
+    let end = (Double(sourceCount) * (rate / sourceRate) + 0.5).rounded(.down)
+    return end >= Double(Int.max / 2) ? Int.max / 2 : max(Int(end), 0)
   }
 
   /// How many frames the reference is for a run of `numFrames` when the clip has `available` at
@@ -200,11 +243,9 @@ nonisolated struct ReferenceVideo: Sendable {
   /// frame. `takesReferences` is the model's `VideoModel.takesReferences`.
   ///
   /// An audio file may go with the clip, though the CLI refuses `--video` with `--audio`: MiniMax's
-  /// Ref2VA takes video and audio references together (`<Video 1>` and `<Audio 1>`), and the engine
-  /// handles both at once. `LocalImageGenerator.generate` tokenizes the prompt with `audios: 1`
-  /// beside the clip's `videoFrames`, `encodeAudioCond` encodes the audio as the `.audio` hint,
-  /// and `UNetFixedEncoder`'s MiniMax H3 branch places the clip's frames, then the reference
-  /// audio, then the video to make.
+  /// Ref2VA takes video and audio references together, and the engine takes them all, the clip's
+  /// own soundtrack too, in request order (`MiniMaxH3References`, `GenerationEngine.generateVideo`).
+  /// The Create screen checks the references together (`Ref2VAReferences.problem`).
   static func problem(
     takesReferences: Bool, strength: Float, numFrames: Int, clipFrames: Int? = nil,
     clipSize: (width: Int, height: Int)? = nil
@@ -236,6 +277,11 @@ nonisolated struct ReferenceVideo: Sendable {
     case tooShort
     /// The clip is wider than 4:1 or taller than 1:4.
     case badShape
+    /// The clip has a soundtrack, but it didn't read.
+    case soundUnreadable
+    /// The clip's record says it has sound (what the screen labelled it by, "Audio k · Video k"),
+    /// but its file has none to send: running without it would give the prompt other labels.
+    case noSound
 
     var errorDescription: String? {
       switch self {
@@ -243,6 +289,9 @@ nonisolated struct ReferenceVideo: Sendable {
       case .unreadable: "The reference video's frames couldn't be read."
       case .tooShort: "The reference video is too short: it needs 22 frames at 24 fps, about a second."
       case .badShape: "The clip's shape is outside the 1:4 to 4:1 MiniMax H3 takes, so it can't be a reference video."
+      case .soundUnreadable: "The reference video's sound couldn't be read. Turn off Use Clip's Sound to use the clip without it."
+      case .noSound:
+        "A reference video's file has no sound, though it was listed with some, so its labels would change. Turn off Use Clip's Sound to use it without."
       }
     }
   }

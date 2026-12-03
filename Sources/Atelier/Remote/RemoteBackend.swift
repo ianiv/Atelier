@@ -5,6 +5,7 @@ import Foundation
 @preconcurrency import LocalImageGenerator
 @preconcurrency import ModelZoo
 import Network
+@preconcurrency import NNC
 import Observation
 
 /// A paired server as a `GenerationBackend`: sends a job, streams its progress into the same
@@ -303,26 +304,58 @@ nonisolated struct RemoteBackend: GenerationBackend {
       blobs.append(blob)
       remote.moodboard.append(RemoteJobRequest.Reference(hash: blob.hash, weight: reference.weight))
     }
-    if let audio = request.audio {
+    var uploaded: Set<String> = []
+    func add(_ blob: RemoteBlob) {
+      if uploaded.insert(blob.hash).inserted { blobs.append(blob) }
+    }
+    func audioFile(_ audio: URL) throws -> RemoteJobRequest.Audio {
       let access = audio.startAccessingSecurityScopedResource()
       defer { if access { audio.stopAccessingSecurityScopedResource() } }
       let blob = RemoteBlob(try Data(contentsOf: audio, options: .mappedIfSafe))
-      blobs.append(blob)
-      remote.audio = RemoteJobRequest.Audio(hash: blob.hash, fileExtension: audio.pathExtension)
+      add(blob)
+      return RemoteJobRequest.Audio(hash: blob.hash, fileExtension: audio.pathExtension)
     }
-    if let reference = request.referenceVideo {
-      // A held frame is the same image each time (`CreateModel.referenceFrames`): encoded and
-      // uploaded once.
-      var hashes: [ObjectIdentifier: String] = [:]
-      var uploaded: Set<String> = []
-      remote.referenceVideo = try reference.frames.map { frame in
+    // A held frame is the same image each time (`CreateModel.referenceFrames`): encoded and
+    // uploaded once.
+    var hashes: [ObjectIdentifier: String] = [:]
+    func frames(_ reference: ReferenceVideo) throws -> [String] {
+      try reference.frames.map { frame in
         if let hash = hashes[ObjectIdentifier(frame)] { return hash }
         guard let png = ImageTensor.png(frame) else { throw ProjectError.badImage }
         let blob = RemoteBlob(png)
-        if uploaded.insert(blob.hash).inserted { blobs.append(blob) }
+        add(blob)
         hashes[ObjectIdentifier(frame)] = blob.hash
         return blob.hash
       }
+    }
+    // A clip's sound, at the model's rate (read so when the job started, `CreateModel.run`).
+    let sampleRate = request.configuration.videoModel?.audioSampleRate ?? 0
+    func sound(_ soundtrack: Tensor<Float>) throws -> RemoteJobRequest.Sound {
+      guard let encoded = RemoteSound.encode(soundtrack) else { throw ReferenceVideo.Failure.soundUnreadable }
+      let blob = RemoteBlob(encoded.data)
+      add(blob)
+      return RemoteJobRequest.Sound(hash: blob.hash, channels: encoded.channels, samples: encoded.samples, sampleRate: sampleRate)
+    }
+    if let audio = request.audio { remote.audio = try audioFile(audio) }
+    if let reference = request.referenceVideo {
+      remote.referenceVideo = try frames(reference)
+      if let soundtrack = reference.soundtrack { remote.referenceSoundtrack = try sound(soundtrack) }
+    }
+    if !request.references.isEmpty {
+      var references: [RemoteJobRequest.BoardReference] = []
+      for entry in request.references {
+        switch entry {
+        case .picture:
+          references.append(RemoteJobRequest.BoardReference(kind: "picture"))
+        case .clip(let clip):
+          var reference = RemoteJobRequest.BoardReference(kind: "clip", frames: try frames(clip))
+          if let soundtrack = clip.soundtrack { reference.sound = try sound(soundtrack) }
+          references.append(reference)
+        case .audio(let url, _):
+          references.append(RemoteJobRequest.BoardReference(kind: "audio", audio: try audioFile(url)))
+        }
+      }
+      remote.references = references
     }
     return Prepared(request: remote, blobs: blobs)
   }
@@ -347,6 +380,13 @@ nonisolated struct RemoteBackend: GenerationBackend {
     request.configuration.emptyPictureSteps > 0
       && ProjectMapping.takesEmptyPicture(
         model: request.model, hasInput: request.canvas != nil, moodboardCount: request.moodboard.count)
+  }
+
+  /// Whether a job carries what only a server with `RemoteProtocol.ref2vaReferencesFeature` takes:
+  /// a reference clip's soundtrack (read when the job starts, `CreateModel.run`), or the
+  /// moodboard's clips and audio files (`GenerationEngine.Request.references`).
+  static func sendsRef2VAReferences(_ request: GenerationEngine.Request) -> Bool {
+    Ref2VAReferences.needsOrder(canvasHasSound: request.referenceVideo?.soundtrack != nil, board: request.references)
   }
 
   /// Whether a job runs Sol attention on MiniMax H3 Image, which an older server would ignore.
@@ -419,6 +459,14 @@ nonisolated struct RemoteBackend: GenerationBackend {
     {
       throw RemoteError.server(
         "This server's Atelier is too old to take an audio file with a reference video. Update Atelier there, remove the audio, or run on this device.")
+    }
+    // And one that can't take H3 Ref2VA's references in request order would leave out a clip's
+    // sound, and the moodboard's clips and audio files.
+    if Self.sendsRef2VAReferences(request),
+       try await !catalog().features.contains(RemoteProtocol.ref2vaReferencesFeature)
+    {
+      throw RemoteError.server(
+        "This server's Atelier is too old to take a reference clip's sound, or clips and audio files on the moodboard. Update Atelier there, turn off Use Clip's Sound and remove them, or run on this device.")
     }
     let prepared = try await Self.prepare(request)
     let total = prepared.blobs.reduce(0) { $0 + $1.data.count }

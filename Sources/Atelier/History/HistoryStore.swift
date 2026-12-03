@@ -43,6 +43,8 @@ nonisolated struct HistoryItem: Identifiable, Hashable, Sendable {
   var entryMask: CanvasMask?
   /// An entry's whole moodboard, weight-0 images too, in order.
   var entryMoodboard: [EntryMood] = []
+  /// An entry's moodboard clips and audio files (H3 Ref2VA's), each with its place on the board.
+  var entryMedia: [ProjectMapping.MoodboardMediaRecord] = []
 
   var isVideo: Bool { clip != nil }
   /// A video brought in from outside (`Media`): its frames are in its file, it has no settings
@@ -339,6 +341,7 @@ final class HistoryStore {
     storedMasks = [:]
     childMasks = [:]
     moodboardShuffles = [:]
+    moodboardAudio = [:]
     await reload()
   }
 
@@ -694,7 +697,7 @@ final class HistoryStore {
         model: request.model, prompt: request.prompt, negativePrompt: request.negativePrompt,
         seed: request.seed, settings: dump, createdAt: finishedAt,
         duration: finishedAt.timeIntervalSince(startedAt), timings: timings, moodboard: moodboard,
-        inputTensorId: inputTensorId, after: parentTensorId)
+        inputTensorId: inputTensorId, after: parentTensorId, references: await Self.runReferences(request))
     } else {
       // A layered refine's bottom layer is its input's image, the step just found or saved.
       var refined = refined
@@ -761,6 +764,49 @@ final class HistoryStore {
     }
   }
 
+  /// An H3 Ref2VA run's references for its step's record (`ProjectMapping.Ref2VAReferenceRecord`),
+  /// in the order it took them: the canvas (its reference clip, whether its sound went in, or the
+  /// canvas picture), the moodboard's entries (`request.references`, else its pictures), the Audio
+  /// box last. A moodboard audio file's sound is read from the job's copy, to be kept in the
+  /// project; one that doesn't read is recorded as left out. Empty for other models.
+  @concurrent nonisolated static func runReferences(_ request: GenerationEngine.Request) async -> [Project.RunReference] {
+    guard request.configuration.videoModel?.takesReferences == true else { return [] }
+    var references: [Project.RunReference] = []
+    if let video = request.referenceVideo, let id = video.sourceTensorId {
+      references.append(.record(.canvasClip(tensorId: id, sound: video.tookSound)))
+    } else if request.canvas != nil {
+      references.append(.record(.canvasPicture))
+    }
+    if request.references.isEmpty {
+      references += request.moodboard.indices.map { .record(.picture($0)) }
+    } else {
+      var pictures = 0
+      for entry in request.references {
+        switch entry {
+        case .picture:
+          references.append(.record(.picture(pictures)))
+          pictures += 1
+        case .clip(let video):
+          // A clip whose frames came with the job names no step: its place is kept, so the
+          // entries after it keep theirs.
+          if let id = video.sourceTensorId {
+            references.append(.record(.clip(tensorId: id, sound: video.tookSound)))
+          } else {
+            references.append(.record(.leftOut(name: "Video")))
+          }
+        case .audio(let url, let name):
+          if let read = EntryAudio.samples(of: url) {
+            references.append(.audio(read.samples, sampleRate: read.sampleRate, name: name))
+          } else {
+            references.append(.record(.leftOut(name: name)))
+          }
+        }
+      }
+    }
+    if request.audio != nil { references.append(.record(.audioBox)) }
+    return references
+  }
+
   /// A step's moodboard images and weights (empty when it had none).
   func moodboard(at id: StepID, in projectName: String) async -> [(image: CGImage, weight: Float)] {
     guard projectName == project.name else { return [] }
@@ -807,6 +853,14 @@ final class HistoryStore {
     return await project.read { $0.moodboardImages(at: id) }
   }
 
+  /// An input entry's moodboard clips and audio files (`Project.moodboardMedia`), the sound read
+  /// from the store; empty for another project's step.
+  func moodboardMedia(at id: StepID, in projectName: String) async -> [(record: ProjectMapping.MoodboardMediaRecord, audio: Tensor<Float>?)] {
+    guard projectName == project.name else { return [] }
+    let project = project
+    return await project.read { $0.moodboardMedia(at: id) }
+  }
+
   // MARK: - Input entries
 
   /// What an input entry records, gathered on the Create screen.
@@ -841,16 +895,24 @@ final class HistoryStore {
     var canvasTensorId: Int64?
     var mask: CanvasMask?
     var moodboard: [HistoryItem.EntryMood]
+    /// The clips and audio files, by kind, place and what they are (a clip's tensor, an audio
+    /// file's `audio_<id>`), their names and rates aside.
+    var media: [ProjectMapping.MoodboardMediaRecord]
 
-    init(canvasTensorId: Int64?, mask: CanvasMask?, moodboard: [HistoryItem.EntryMood]) {
+    init(
+      canvasTensorId: Int64?, mask: CanvasMask?, moodboard: [HistoryItem.EntryMood],
+      media: [ProjectMapping.MoodboardMediaRecord] = []
+    ) {
       self.canvasTensorId = canvasTensorId
       // A mask that paints nothing is no mask.
       self.mask = mask?.mayHavePaint == true ? mask : nil
       self.moodboard = moodboard
+      self.media = media.map { ProjectMapping.MoodboardMediaRecord(kind: $0.kind, index: $0.index, tensorId: $0.tensorId, audioId: $0.audioId) }
     }
 
     init(_ entry: HistoryItem) {
-      self.init(canvasTensorId: entry.canvasTensorId, mask: entry.entryMask, moodboard: entry.entryMoodboard)
+      self.init(
+        canvasTensorId: entry.canvasTensorId, mask: entry.entryMask, moodboard: entry.entryMoodboard, media: entry.entryMedia)
     }
   }
 
@@ -869,10 +931,23 @@ final class HistoryStore {
     case .step(let tensorId): canvas = tensorId
     case .image: return nil
     }
-    // A moodboard image the project has no tensor for yet can't match any entry's.
+    // A moodboard image (or audio file) the project has no tensor for yet can't match any entry's.
+    let images = input.moodboard.filter(\.isImage)
+    let media = Self.entryItems(input.moodboard, project: project.name).enumerated().compactMap { index, item -> ProjectMapping.MoodboardMediaRecord? in
+      switch item.kind {
+      case .image: nil
+      case .clip(_, let tensorId): .clip(tensorId: tensorId, index: index)
+      case .audio(let audio):
+        // One History can't keep is recorded as left out (`EntryMediaSource`), as here.
+        audio.duration > Project.maximumEntryAudioSeconds || !FileManager.default.fileExists(atPath: audio.file.path)
+          ? ProjectMapping.MoodboardMediaRecord(kind: "left_out", index: index)
+          : ProjectMapping.MoodboardMediaRecord(kind: "audio", index: index, audioId: moodboardAudio[item.id] ?? -1)
+      }
+    }
     return EntrySignature(
       canvasTensorId: canvas, mask: input.mask,
-      moodboard: input.moodboard.map { HistoryItem.EntryMood(shuffleId: moodboardShuffles[$0.id] ?? -1, weight: $0.weight) })
+      moodboard: images.map { HistoryItem.EntryMood(shuffleId: moodboardShuffles[$0.id] ?? -1, weight: $0.weight) },
+      media: media)
   }
 
   /// The entry the next one would follow and could repeat: the current step, when it's one.
@@ -889,6 +964,16 @@ final class HistoryStore {
   /// entry shares it rather than storing the image again. Kept in the project file (Draw Things
   /// ignores the key); `Project.appendEntry` checks a row still uses one before sharing it.
   private(set) var moodboardShuffles: [UUID: Int64] = [:]
+
+  /// The `audio_<id>` tensor each moodboard audio entry already has in the current project, for
+  /// telling whether an entry repeats the one before (`signature`). Not kept in the file: the
+  /// sound itself is shared by content (`Project.appendEntry`).
+  private(set) var moodboardAudio: [UUID: Int64] = [:]
+
+  /// Remembers that the moodboard audio entries `ids` are the project's `audioIds`.
+  func noteMoodboardAudio(_ ids: [UUID], _ audioIds: [Int64]) {
+    for (id, audioId) in zip(ids, audioIds) { moodboardAudio[id] = audioId }
+  }
 
   /// Remembers that the moodboard images `ids` are the project's `shuffleIds` (restored from an
   /// entry, or just written).
@@ -916,8 +1001,10 @@ final class HistoryStore {
     }
     let project = project
     let shuffles = moodboardShuffles
-    let moods = input.moodboard.map { (id: $0.id, image: $0.image, weight: $0.weight, shuffleId: shuffles[$0.id]) }
-    let made = await Self.entryContents(canvas: input.canvas, moodboard: moods, canvasImage: input.canvasImage)
+    let moods = input.moodboard.filter(\.isImage).map { (id: $0.id, image: $0.image, weight: $0.weight, shuffleId: shuffles[$0.id]) }
+    let made = await Self.entryContents(
+      canvas: input.canvas, moodboard: moods, media: Self.entryMediaSources(input.moodboard, project: project.name),
+      collage: input.moodboard.map(\.image), canvasImage: input.canvasImage)
     let canvas: Project.EntryCanvas
     switch input.canvas {
     case .empty: canvas = .empty
@@ -928,10 +1015,11 @@ final class HistoryStore {
     }
     if let claim, !claim() { return nil }
     let appended = try await Self.appendEntry(
-      to: project, reason: input.reason, canvas: canvas, mask: input.mask, moodboard: made.moodboard,
+      to: project, reason: input.reason, canvas: canvas, mask: input.mask, moodboard: made.moodboard, media: made.media,
       thumbnail: made.thumbnail, input: input, after: parent, write: write)
     guard project === self.project else { return nil }
-    noteMoodboardShuffles(input.moodboard.map(\.id), appended.shuffleIds)
+    noteMoodboardShuffles(moods.map(\.id), appended.shuffleIds)
+    noteMoodboardAudio(appended.media, of: input.moodboard, project: project.name)
     if makeCurrent { currentTensorId = appended.key }
     await reload()
     recordCurrent()
@@ -942,11 +1030,12 @@ final class HistoryStore {
   /// write finished, off the main actor, so a main thread waiting on it doesn't wait on itself.
   @concurrent private nonisolated static func appendEntry(
     to project: Project, reason: HistoryItem.EntryReason, canvas: Project.EntryCanvas, mask: CanvasMask?,
-    moodboard: [Project.EntryMood], thumbnail: CGImage?, input: EntryInput, after parent: Int64?, write: EntryWrite?
+    moodboard: [Project.EntryMood], media: [Project.EntryMedia], thumbnail: CGImage?, input: EntryInput, after parent: Int64?,
+    write: EntryWrite?
   ) async throws -> Project.AppendedEntry {
     do {
       let appended = try await project.appendEntry(
-        reason: reason.reason, keyed: reason != .imported, canvas: canvas, mask: mask, moodboard: moodboard,
+        reason: reason.reason, keyed: reason != .imported, canvas: canvas, mask: mask, moodboard: moodboard, media: media,
         thumbnail: thumbnail, model: input.model, prompt: input.prompt, negativePrompt: input.negativePrompt,
         seed: input.seed, settings: input.settings, createdAt: Date(), after: parent, sketch: input.sketch)
       write?.finish(appended)
@@ -975,8 +1064,10 @@ final class HistoryStore {
       defer { done.signal() }
       // The project's own map: an earlier write at quit may have added to it.
       let shuffles = project.moodboardShuffles
-      let moods = input.moodboard.map { (id: $0.id, image: $0.image, weight: $0.weight, shuffleId: shuffles[$0.id]) }
-      let made = await Self.entryContents(canvas: input.canvas, moodboard: moods, canvasImage: input.canvasImage)
+      let moods = input.moodboard.filter(\.isImage).map { (id: $0.id, image: $0.image, weight: $0.weight, shuffleId: shuffles[$0.id]) }
+      let made = await Self.entryContents(
+        canvas: input.canvas, moodboard: moods, media: Self.entryMediaSources(input.moodboard, project: project.name),
+        collage: input.moodboard.map(\.image), canvasImage: input.canvasImage)
       let canvas: Project.EntryCanvas
       switch input.canvas {
       case .empty: canvas = .empty
@@ -987,7 +1078,7 @@ final class HistoryStore {
       }
       guard let appended = try? await project.appendEntry(
         reason: input.reason.reason, keyed: input.reason != .imported, canvas: canvas, mask: input.mask,
-        moodboard: made.moodboard, thumbnail: made.thumbnail, model: input.model, prompt: input.prompt,
+        moodboard: made.moodboard, media: made.media, thumbnail: made.thumbnail, model: input.model, prompt: input.prompt,
         negativePrompt: input.negativePrompt, seed: input.seed, settings: input.settings, createdAt: Date(),
         after: parent, sketch: input.sketch)
       else { return }
@@ -1011,15 +1102,59 @@ final class HistoryStore {
   /// a blank tile).
   @concurrent private nonisolated static func entryContents(
     canvas: EntryInput.Canvas, moodboard: [(id: UUID, image: CGImage, weight: Float, shuffleId: Int64?)],
-    canvasImage: CGImage?
-  ) async -> (image: Tensor<FloatType>?, moodboard: [Project.EntryMood], thumbnail: CGImage?) {
+    media: [EntryMediaSource], collage: [CGImage], canvasImage: CGImage?
+  ) async -> (image: Tensor<FloatType>?, moodboard: [Project.EntryMood], media: [Project.EntryMedia], thumbnail: CGImage?) {
     var image: Tensor<FloatType>?
     if case .image(let new) = canvas { image = ImageTensor.tensor(from: new) }
     let moods = moodboard.compactMap { mood in
       ImageTensor.tensor(from: mood.image).map { Project.EntryMood(shuffleId: mood.shuffleId, tensor: $0, weight: mood.weight) }
     }
-    let thumbnail = canvasImage ?? EntryThumbnail.collage(moodboard.map(\.image)) ?? EntryThumbnail.blank()
-    return (image, moods, thumbnail)
+    let media = media.compactMap { source -> Project.EntryMedia? in
+      switch source {
+      case .clip(let tensorId, let index):
+        return .clip(tensorId: tensorId, index: index)
+      case .audio(let url, let name, let index):
+        // A file that won't read, or longer than an entry keeps, is left out of it, its place kept.
+        guard let read = EntryAudio.samples(of: url) else { return .leftOut(name: name, index: index) }
+        return .audio(read.samples, sampleRate: read.sampleRate, name: name, index: index)
+      }
+    }
+    let thumbnail = canvasImage ?? EntryThumbnail.collage(collage) ?? EntryThumbnail.blank()
+    return (image, moods, media, thumbnail)
+  }
+
+  /// A moodboard clip or audio file going into an entry, before its sound is read.
+  nonisolated enum EntryMediaSource: Sendable {
+    case clip(tensorId: Int64, index: Int)
+    case audio(URL, name: String, index: Int)
+  }
+
+  /// The clips and audio files of `board` an entry of `project` keeps, each with its place among
+  /// the entries it keeps: a clip of another project isn't one (its tensor names nothing here).
+  nonisolated static func entryMediaSources(_ board: [MoodboardItem], project: String) -> [EntryMediaSource] {
+    var sources: [EntryMediaSource] = []
+    for (index, item) in entryItems(board, project: project).enumerated() {
+      switch item.kind {
+      case .image: break
+      case .clip(_, let tensorId): sources.append(.clip(tensorId: tensorId, index: index))
+      case .audio(let audio): sources.append(.audio(audio.file, name: audio.name, index: index))
+      }
+    }
+    return sources
+  }
+
+  /// The board's items an entry of `project` keeps: all but clips of another project.
+  nonisolated static func entryItems(_ board: [MoodboardItem], project: String) -> [MoodboardItem] {
+    board.filter { if case .clip(let other, _) = $0.kind { other == project } else { true } }
+  }
+
+  /// Notes the `audio_<id>` each audio entry of `board` was written as (`appended`, in board order).
+  private func noteMoodboardAudio(_ appended: [ProjectMapping.MoodboardMediaRecord], of board: [MoodboardItem], project: String) {
+    let kept = Self.entryItems(board, project: project)
+    for record in appended {
+      guard let audioId = record.audioId, kept.indices.contains(record.index) else { continue }
+      moodboardAudio[kept[record.index].id] = audioId
+    }
   }
 
   /// Removes the steps from the project. Later steps may be renumbered, so each is found by its
@@ -1828,6 +1963,7 @@ final class HistoryStore {
     if item.isVideo {
       export.video = { [self] in try await videoFile(for: item) }
       export.videoExtension = item.videoExtension
+      export.clipLink = HistoryClipLink(project: project.name, tensorId: item.tensorId)
     }
     return export
   }
@@ -2027,6 +2163,7 @@ nonisolated enum JSONValue: Codable, Hashable, Sendable {
       fields["usesSolAttention"] = .bool(configuration.usesSolAttention)
       fields["solAttentionStart"] = JSONValue(configuration.solAttentionStart)
       fields["solAttentionTau"] = JSONValue(configuration.solAttentionTau)
+      fields["useClipSound"] = .bool(configuration.useClipSound)
       return fields
     }
     var fields: [String: JSONValue] = [:]
@@ -2112,6 +2249,9 @@ nonisolated struct PNGExport: Transferable, Identifiable {
   /// Set when it's shared rather than dragged: its file then goes in the Shares area, kept
   /// longer (`TemporaryFiles.shareLifetime`).
   var isShared = false
+  /// Set for a clip dragged: which one it is, so the moodboard can link to it rather than bring
+  /// its file in again (`HistoryClipLink`).
+  var clipLink: HistoryClipLink?
 
   /// A new folder for its file, in the area its use calls for.
   private var folder: URL {
@@ -2145,6 +2285,36 @@ nonisolated struct PNGExport: Transferable, Identifiable {
     DataRepresentation(exportedContentType: .png) { try await $0.data() }
       .exportingCondition { $0.video == nil }
       .suggestedFileName { $0.name }
+    // Last, so apps that take any data take the file above.
+    DataRepresentation(exportedContentType: HistoryClipLink.type) { export in
+      guard let link = export.clipLink else { throw ClipVideoError.noFrames }
+      return try JSONEncoder().encode(link)
+    }
+    .exportingCondition { $0.clipLink != nil && !$0.isShared }
+  }
+}
+
+/// Which History clip a drag holds, beside its video file (`PNGExport.clipLink`): dropped on the
+/// moodboard, it becomes a link to the clip (H3 Ref2VA's reference video), not a second copy.
+/// An exported type of Atelier's own (UTExportedTypeDeclarations in both Info.plists); other
+/// apps take the file.
+nonisolated struct HistoryClipLink: Codable, Equatable, Sendable {
+  var project: String
+  var tensorId: Int64
+
+  static let type = UTType(exportedAs: "ca.blogaholics.atelier.history-clip", conformingTo: .data)
+
+  /// The link a dropped item holds, or nil for one that holds none, or one that doesn't hold up
+  /// (it's data from a drag, so it's checked like a file's).
+  static func load(from provider: NSItemProvider) async -> HistoryClipLink? {
+    guard provider.hasItemConformingToTypeIdentifier(type.identifier) else { return nil }
+    let data: Data? = await withCheckedContinuation { continuation in
+      _ = provider.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, _ in continuation.resume(returning: data) }
+    }
+    guard let data, data.count < 4096, let link = try? JSONDecoder().decode(HistoryClipLink.self, from: data),
+          HistoryStore.isValidName(link.project), link.tensorId > 0
+    else { return nil }
+    return link
   }
 }
 

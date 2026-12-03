@@ -157,7 +157,7 @@ final class JobQueue {
   /// Every job of the project renamed from `old` follows it to `name`: waiting, running (here
   /// and on servers) and recent ones (their rows, Show in History, Run Again), with the project
   /// their request names inside (Match Colors, Edit, Extract Depth Map, a timeline placement, a
-  /// reference video), and the lines and inputs kept for it.
+  /// reference video, moodboard clips), and the lines and inputs kept for it.
   func renameProject(from old: String, to name: String) {
     guard old != name else { return }
     func relabel(_ job: inout Job) {
@@ -169,6 +169,12 @@ final class JobQueue {
       if request.depthMap?.project == old { request.depthMap?.project = name }
       if request.placement?.project == old { request.placement?.project = name }
       if request.referenceVideo?.project == old { request.referenceVideo?.project = name }
+      // H3 Ref2VA's moodboard clips, each read from its project when the job starts.
+      request.references = request.references.map { entry in
+        guard case .clip(var clip) = entry, clip.project == old else { return entry }
+        clip.project = name
+        return .clip(clip)
+      }
       job.work = .generation(request)
     }
     for index in waiting.indices { relabel(&waiting[index]) }
@@ -513,8 +519,8 @@ final class JobQueue {
   /// Removes the audio copies of jobs that left the list, once no job is using them. Finished
   /// jobs keep theirs while they're listed, for Run Again; `Job(work:)` in `retry` shares the copy.
   private func releaseAudio(of removed: [Job]) {
-    let inUse = Set((unfinished + recent).compactMap { $0.request?.audio })
-    for url in Set(removed.compactMap { $0.request?.audio }) where !inUse.contains(url) {
+    let inUse = Set((unfinished + recent).flatMap { $0.request?.audioCopies ?? [] })
+    for url in Set(removed.flatMap { $0.request?.audioCopies ?? [] }) where !inUse.contains(url) {
       AudioClip.removeSnapshot(url)
     }
   }

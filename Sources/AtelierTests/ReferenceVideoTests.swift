@@ -2,6 +2,7 @@
 import CoreGraphics
 import Foundation
 @preconcurrency import LocalImageGenerator
+@preconcurrency import NNC
 import Testing
 
 /// How a History clip becomes H3 Ref2VA's reference video (`ReferenceVideo`), following
@@ -39,6 +40,25 @@ struct ReferenceVideoTests {
     // 36 frames at 30 fps are 29 at 24: a 22-frame reference.
     #expect(ReferenceVideo.resampled(sourceCount: 36, sourceRate: 30, rate: 24, limit: 1000).count == 29)
     #expect(indices(56, 36, 30).count == 22)
+  }
+
+  /// The Create screen's length of a clip (`resampledCount`) is what resampling it gives.
+  @Test func theResampledCountIsWhatResamplingGives() {
+    for (count, rate) in [(100, 24.0), (36, 30.0), (360, 30.0), (7, 12.0), (1, 60.0), (449, 29.97), (0, 24.0), (10, 0.0), (10, .nan)] {
+      #expect(
+        ReferenceVideo.resampledCount(sourceCount: count, sourceRate: rate, rate: 24)
+          == ReferenceVideo.resampled(sourceCount: count, sourceRate: rate, rate: 24, limit: 100_000).count,
+        "\(count) at \(rate)")
+    }
+  }
+
+  /// A job lets a clip's frames and sound go once it has run, and keeps which clip it was.
+  @Test func aReleasedReferenceKeepsOnlyItsClip() {
+    var reference = ReferenceVideo(sourceTensorId: 4, project: "P")
+    reference.soundtrack = Tensor<Float>(Array(repeating: 0, count: 8), .CPU, .NC(2, 4))
+    let released = reference.released
+    #expect(released.soundtrack == nil && released.tensor == nil && released.frames.isEmpty)
+    #expect(released.sourceTensorId == 4 && released.project == "P")
   }
 
   @Test func aDamagedRateNeverTraps() {
@@ -153,5 +173,17 @@ struct ReferenceVideoTests {
     #expect(problem(frames: 21) != nil)
     #expect(ReferenceVideo.problem(takesReferences: true, strength: 1, numFrames: 56, clipFrames: 21)?.contains("short") == true)
     #expect(ReferenceVideo.problem(takesReferences: true, strength: 1, numFrames: 56, clipFrames: 22) == nil)
+  }
+
+  /// A generated clip's sound is cut to the run's length and a second, as an imported one's is
+  /// read, so a run sends no more of it here or to a server.
+  @Test func aSoundtrackIsTrimmedToTheRun() {
+    var samples = Tensor<Float>(.CPU, .WC(2, 1_000))
+    for channel in 0..<2 { for index in 0..<1_000 { samples[channel, index] = Float(channel * 1_000 + index) } }
+    let trimmed = ReferenceVideo.trimmed(samples, seconds: 0.25, sampleRate: 1_000)
+    #expect(trimmed.shape == [2, 250] && trimmed[1, 249] == 1_249 && trimmed[0, 0] == 0)
+    #expect(ReferenceVideo.trimmed(samples, seconds: 5, sampleRate: 1_000).shape == [2, 1_000], "a shorter one stays as it is")
+    #expect(ReferenceVideo.trimmed(samples, seconds: .nan, sampleRate: 1_000).shape == [2, 1_000])
+    #expect(ReferenceVideo.trimmed(samples, seconds: 1, sampleRate: 0).shape == [2, 1_000])
   }
 }

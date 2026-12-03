@@ -20,7 +20,7 @@ final class AudioClip {
   private(set) var waveform: [Float] = []
 
   /// Scripted runs keep their own, so they leave the user's audio and queued jobs alone.
-  private static var folder: URL {
+  private nonisolated static var folder: URL {
     SessionState.isEnabled
       ? URL.applicationSupportDirectory.appending(path: "Atelier/Audio", directoryHint: .isDirectory)
       : URL.temporaryDirectory.appending(path: "Atelier-Automation-Audio", directoryHint: .isDirectory)
@@ -94,7 +94,7 @@ final class AudioClip {
     return failure == nil ? copy : nil
   }
 
-  private static var snapshots: URL {
+  private nonisolated static var snapshots: URL {
     folder.appending(path: "Jobs", directoryHint: .isDirectory)
   }
 
@@ -102,6 +102,11 @@ final class AudioClip {
   static func newSnapshotFile(extension fileExtension: String) -> URL {
     try? FileManager.default.createDirectory(at: snapshots, withIntermediateDirectories: true)
     return snapshots.appending(path: UUID().uuidString).appendingPathExtension(fileExtension)
+  }
+
+  /// Whether `url` is one of the copies jobs take (`newSnapshotFile`).
+  nonisolated static func isSnapshot(_ url: URL) -> Bool {
+    url.deletingLastPathComponent().standardizedFileURL == snapshots.standardizedFileURL
   }
 
   /// Removes a job's copy. Any other file (a saved job's audio can be elsewhere) stays.
@@ -136,12 +141,9 @@ final class AudioClip {
     waveform = Self.waveform(of: audio, bins: 48)
   }
 
-  private static func waveform(of file: AVAudioFile, bins: Int) -> [Float] {
-    let format = file.processingFormat
-    let frames = AVAudioFrameCount(file.length)
-    guard frames > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames),
-          (try? file.read(into: buffer)) != nil, let channel = buffer.floatChannelData?[0]
-    else { return [] }
+  /// The file's loudness in `bins` bins, 0 to 1 (the moodboard's audio entries draw it too).
+  nonisolated static func waveform(of file: AVAudioFile, bins: Int) -> [Float] {
+    guard let buffer = readAll(file), let channel = buffer.floatChannelData?[0] else { return [] }
     let count = Int(buffer.frameLength)
     let perBin = max(count / bins, 1)
     var levels = (0..<bins).map { bin -> Float in
@@ -156,8 +158,32 @@ final class AudioClip {
     return levels
   }
 
+  /// All of `file` from its start, in its processing format; nil when it won't read or has no
+  /// frames. One `read(into:)` may stop short of the end (a Float32 WAV, read with no conversion,
+  /// stops at a multiple of 1,024 frames), so it reads on until the end or a read that brings none.
+  nonisolated static func readAll(_ file: AVAudioFile) -> AVAudioPCMBuffer? {
+    let format = file.processingFormat
+    guard file.length > 0, file.length <= AVAudioFramePosition(AVAudioFrameCount.max),
+          let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length)),
+          let data = buffer.floatChannelData
+    else { return nil }
+    file.framePosition = 0
+    guard (try? file.read(into: buffer)) != nil else { return nil }
+    while buffer.frameLength < buffer.frameCapacity {
+      let start = Int(buffer.frameLength)
+      guard let rest = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: buffer.frameCapacity - buffer.frameLength),
+            (try? file.read(into: rest)) != nil, rest.frameLength > 0, let read = rest.floatChannelData
+      else { break }
+      for channel in 0..<Int(format.channelCount) {
+        (data[channel] + start).update(from: read[channel], count: Int(rest.frameLength))
+      }
+      buffer.frameLength += rest.frameLength
+    }
+    return buffer.frameLength > 0 ? buffer : nil
+  }
+
   /// 32-bit float WAV, the samples as they are.
-  private static func writeWAV(_ samples: Tensor<Float>, sampleRate: Int, to url: URL) throws {
+  nonisolated static func writeWAV(_ samples: Tensor<Float>, sampleRate: Int, to url: URL) throws {
     let channels = samples.shape[0], count = samples.shape[1]
     guard
       let format = AVAudioFormat(
@@ -189,7 +215,8 @@ struct AudioClipChip: View {
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 4) {
         Image(systemName: "waveform").accessibilityHidden(true)
-        Text("Audio").font(.caption.weight(.semibold))
+        // H3 Ref2VA: its label, which floats past the soundtracks and audio files before it.
+        Text(model.ref2vaRoles?.audioBox ?? "Audio").font(.caption.weight(.semibold))
         Spacer(minLength: 0)
         if audio.url != nil {
           Button("Remove Audio", systemImage: "xmark.circle.fill") { audio.clear() }
@@ -242,7 +269,7 @@ struct AudioClipChip: View {
   private var help: String {
     guard let video = model.videoModel else { return "An audio file for the video." }
     return video.takesReferences
-      ? "Audio the video draws a voice or sound from: refer to it in the prompt as <Audio 1>. It can go with a reference video (<Video 1>) on the canvas."
+      ? "Audio the video draws a voice or sound from: refer to it in the prompt as <\(model.ref2vaRoles?.audioBox ?? "Audio 1")>. It's the last reference, so its number comes after the clips' sounds and the moodboard's audio files."
       : "The voice the avatar lip-syncs to. The clip keeps it as its sound."
   }
 

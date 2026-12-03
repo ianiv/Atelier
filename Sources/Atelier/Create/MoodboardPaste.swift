@@ -17,7 +17,8 @@ nonisolated struct ClipboardItem: Sendable {
 }
 
 /// What Paste in the moodboard column adds: images go on the board, audio fills the Audio box
-/// (for the video models that take it), as dropping them there does.
+/// (for the video models that take it), as dropping them there does; for H3 Ref2VA, audio past
+/// an empty Audio box's becomes moodboard audio entries.
 nonisolated enum PastedMedia: Sendable {
   case image(CGImage)
   /// A copy of the audio, under the temporary exports, so nothing depends on the clipboard's
@@ -35,7 +36,8 @@ nonisolated enum PastedMedia: Sendable {
     var failed = 0
     /// Audio left out because the selected model takes none.
     var audioLeftOut = 0
-    /// Audio after the first, which `load` doesn't copy: the Audio box holds one file.
+    /// Audio past `load`'s limit, which it doesn't copy: the Audio box holds one file, and H3
+    /// Ref2VA takes a few more on the moodboard.
     var moreAudio = 0
   }
 
@@ -73,11 +75,12 @@ nonisolated enum PastedMedia: Sendable {
   }
 
   /// Reads the clipboard's items: images decoded (through ImageIO's thumbnail API, never at full
-  /// size) to the moodboard's size, the first audio copied. Off the main actor, since a large
-  /// photo takes a while to decode.
-  @concurrent static func load(_ items: [ClipboardItem], takesAudio: Bool) async -> Batch {
+  /// size) to the moodboard's size, the first `audioLimit` audio files copied (one for the Audio
+  /// box; H3 Ref2VA takes more as moodboard entries). Off the main actor, since a large photo
+  /// takes a while to decode.
+  @concurrent static func load(_ items: [ClipboardItem], takesAudio: Bool, audioLimit: Int = 1) async -> Batch {
     var batch = Batch()
-    var hasAudio = false
+    var audioCount = 0
     for item in items {
       let found: Found? =
         if let url = item.fileURL { withAccess(to: url) { file(url) } } else { data(item) }
@@ -87,11 +90,11 @@ nonisolated enum PastedMedia: Sendable {
       case .audio(let copy):
         if !takesAudio {
           batch.audioLeftOut += 1
-        } else if hasAudio {
+        } else if audioCount >= audioLimit {
           batch.moreAudio += 1
         } else if let audio = copy() {
           batch.media.append(audio)
-          hasAudio = true
+          audioCount += 1
         } else {
           batch.failed += 1
         }
@@ -244,8 +247,8 @@ nonisolated struct PastedImage: Transferable {
 }
 
 /// Paste in the moodboard column's header: the clipboard's images join the board, and its audio
-/// fills the Audio box when the model takes audio. Disabled, not hidden, when there's nothing
-/// it can use.
+/// fills the Audio box when the model takes audio (for H3 Ref2VA an empty box first, then
+/// moodboard audio entries). Disabled, not hidden, when there's nothing it can use.
 struct MoodboardPasteButton: View {
   @Environment(CreateModel.self) private var model
   #if os(macOS)
@@ -280,13 +283,13 @@ struct MoodboardPasteButton: View {
         if takesAudio {
           PasteButton(payloadType: PastedMedia.self) { media in
             Task { @MainActor in
-              model.pasteIntoMoodboard(PastedMedia.Batch(media: media))
+              await model.pasteIntoMoodboard(PastedMedia.Batch(media: media))
             }
           }
         } else {
           PasteButton(payloadType: PastedImage.self) { images in
             Task { @MainActor in
-              model.pasteIntoMoodboard(PastedMedia.Batch(media: images.map { .image($0.image) }))
+              await model.pasteIntoMoodboard(PastedMedia.Batch(media: images.map { .image($0.image) }))
             }
           }
         }
@@ -298,7 +301,8 @@ struct MoodboardPasteButton: View {
   #if os(macOS)
     private func paste(takesAudio: Bool) {
       let items = Clipboard.items(takesAudio: takesAudio)
-      Task { model.pasteIntoMoodboard(await PastedMedia.load(items, takesAudio: takesAudio)) }
+      let audioLimit = model.pastedAudioLimit
+      Task { await model.pasteIntoMoodboard(await PastedMedia.load(items, takesAudio: takesAudio, audioLimit: audioLimit)) }
     }
   #endif
 }

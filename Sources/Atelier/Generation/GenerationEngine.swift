@@ -1,6 +1,7 @@
 @preconcurrency import _MediaGenerationKit
 @preconcurrency import AudioConverter
 import CoreGraphics
+import CryptoKit
 @preconcurrency import DataModels
 @preconcurrency import Dflat
 @preconcurrency import Diffusion
@@ -53,6 +54,13 @@ actor GenerationEngine {
     /// H3 Ref2VA: a History clip the run takes as its reference video (`<Video 1>`) in place of a
     /// canvas image. Its frames are read when the job starts (`CreateModel.run`).
     var referenceVideo: ReferenceVideo?
+    /// H3 Ref2VA: the moodboard's references in board order when it holds clips or audio files
+    /// beside its pictures (`Ref2VAReferences.BoardEntry`), each `.picture` the next of
+    /// `moodboard`. Empty when it holds pictures only: `moodboard` is then the board, in order.
+    var references: [Ref2VAReferences.BoardEntry] = []
+    /// The audio files the job reads: the Audio box's and the moodboard's, each a copy of its own
+    /// (`AudioClip.snapshot`, `CreateModel.snapshotBoardAudio`), removed once no job uses it.
+    var audioCopies: [URL] { (audio.map { [$0] } ?? []) + references.compactMap(\.audioURL) }
     /// Started from a timeline frame: where the result goes on the timeline.
     var placement: TimelinePlacement?
     /// Upscales a clip instead of generating (see `upscale(_:frames:progress:)`).
@@ -104,6 +112,15 @@ actor GenerationEngine {
   /// The shape of the image tensor the last video run gave the engine (its canvas, or a reference
   /// video's frames), for `--reference-video-check` to see what the engine got.
   private(set) var lastVideoImageShape: [Int]?
+  /// The references the last video run gave the engine, in the order it got them (H3 Ref2VA's in
+  /// request order, `MiniMaxH3References`; otherwise the canvas, the moodboard's `.shuffle` hints,
+  /// the `.audio` hint), each with its tensor's shape (and in scripted runs a digest of its
+  /// bytes), for `--reference-video-run` to log what the engine got.
+  private(set) var lastVideoReferences: [String] = []
+  /// The labels the last H3 Ref2VA run's references took in its prompt, in request order
+  /// (`Ref2VAReferences.order`), e.g. "Audio 1 · Video 1, Picture 1", whether or not the run sent
+  /// them as ordered references; nil for other models.
+  private(set) var lastVideoLabels: String?
   /// The model and image inputs (canvas, then moodboard sizes) of the last run, see
   /// `dropCachedModelsIfInputsChanged`.
   private var lastImageInputs: (model: String, canvas: Bool, sizes: [[Int]])?
@@ -321,7 +338,7 @@ actor GenerationEngine {
     }
     // MGK takes no clip as an input: without the engine there's no reference video to send, and
     // running without it would make another video than the one asked for.
-    if request.referenceVideo != nil {
+    if request.referenceVideo != nil || !request.references.isEmpty {
       throw MediaGenerationKitError.generationFailed("This model can't take a reference video here.")
     }
     pipeline.configuration = request.configuration.base
@@ -429,11 +446,34 @@ actor GenerationEngine {
     if !shuffles.isEmpty { hints.append((.shuffle, shuffles)) }
     var audioInput: Tensor<Float>?
     if let url = request.audio, video.takesAudio {
-      let access = url.startAccessingSecurityScopedResource()
-      defer { if access { url.stopAccessingSecurityScopedResource() } }
-      let waveform = try AudioInput(contentsOf: url.path, sampleRate: video.audioSampleRate).waveform
-      audioInput = waveform
-      hints.append((.audio, [(waveform as AnyTensor, 1)]))
+      audioInput = try Self.waveform(url, sampleRate: video.audioSampleRate)
+    }
+    // H3 Ref2VA's references in request order (`MiniMaxH3References`), for its labels; sent only
+    // when they hold what the engine's own order can't (`Ref2VAReferences.needsOrder`: a clip's
+    // soundtrack, the moodboard's clips and audio files), the Audio box's file then the last of them
+    // rather than the `.audio` hint. Otherwise the run takes the path it always did: canvas,
+    // `.shuffle` pictures, then the hint, which also runs a canvas picture below Strength 100%
+    // (the engine lays out ordered references only from full noise). LongCat takes the hint.
+    var references: MiniMaxH3References?
+    if video.takesReferences {
+      references = try Self.ref2vaReferences(
+        request, hasCanvas: image != nil, pictureCount: shuffles.filter { $0.1 > 0 }.count, audioBox: audioInput,
+        sampleRate: video.audioSampleRate, numFrames: settings.numFrames)
+    }
+    let sendsOrder =
+      references != nil
+        && Ref2VAReferences.needsOrder(canvasHasSound: request.referenceVideo?.soundtrack != nil, board: request.references)
+    if !sendsOrder, let audioInput {
+      hints.append((.audio, [(audioInput as AnyTensor, 1)]))
+    }
+    let hasSound = references?.items.contains {
+      switch $0 {
+      case .canvas(let soundtrack), .clip(_, let soundtrack): soundtrack != nil
+      case .audio: true
+      case .picture: false
+      }
+    } ?? (audioInput != nil)
+    if hasSound {
       try await ModelLibrary.downloadAudioEncoder(for: request.model) { _, _, _ in }
     }
 
@@ -447,6 +487,39 @@ actor GenerationEngine {
     progress(.state(.preparing))
     let engineHints = hints
     lastVideoImageShape = image.map { Array($0.shape) }
+    // In scripted runs, each with a digest of its bytes, so runs can tell whether the engine got
+    // the same inputs.
+    func digest<Element: TensorNumeric>(_ tensor: Tensor<Element>?) -> String {
+      guard Automation.isRequested, let tensor else { return "" }
+      let hash = tensor.withUnsafeBytes { SHA256.hash(data: $0) }
+      return " sha256 " + hash.prefix(8).map { String(format: "%02x", $0) }.joined()
+    }
+    if sendsOrder, let references {
+      // In request order, each picture the next `.shuffle` hint with a weight, as the engine takes them.
+      var pictures = shuffles.filter { $0.1 > 0 }.makeIterator()
+      let canvas = image.map { "\(Array($0.shape))\(digest($0))" } ?? "none"
+      lastVideoReferences = references.items.map { item in
+        switch item {
+        case .canvas(let soundtrack):
+          return "canvas \(canvas)"
+            + (soundtrack.map { " soundtrack \(Array($0.shape))\(digest($0))" } ?? "")
+        case .picture:
+          let picture = pictures.next()
+          return "picture \(picture.map { "\(Array($0.0.shape)) weight \($0.1)\(digest($0.0 as? Tensor<FloatType>))" } ?? "none")"
+        case .clip(let clip, let soundtrack):
+          return "clip \(Array(clip.shape))\(digest(clip))" + (soundtrack.map { " soundtrack \(Array($0.shape))\(digest($0))" } ?? "")
+        case .audio(let waveform):
+          return "audio \(Array(waveform.shape))\(digest(waveform))"
+        }
+      }
+    } else {
+      lastVideoReferences =
+        (image.map { ["canvas \(Array($0.shape))\(digest($0))"] } ?? [])
+          + shuffles.map { "picture \(Array($0.0.shape)) weight \($0.1)\(digest($0.0 as? Tensor<FloatType>))" }
+          + (audioInput.map { ["audio \(Array($0.shape))\(digest($0))"] } ?? [])
+    }
+    lastVideoLabels = references.map { Self.labels(of: $0, canvasShape: lastVideoImageShape, numFrames: settings.numFrames) }
+    let engineReferences = sendsOrder ? references : nil
     // The scheduler isn't part of `GenerationConfiguration`; it rides on this call's copy of the
     // generator, as MGK's own local path does (`MediaGenerationExecutionUtilities.generate`).
     let generator = {
@@ -460,7 +533,7 @@ actor GenerationEngine {
           let result = generator.generate(
             trace: ImageGeneratorTrace(fromBridge: true), image: image, scaleFactor: 1, mask: nil,
             hints: engineHints, text: prompt, negativeText: negativePrompt, configuration: configuration,
-            fileMapping: [:], keywords: [],
+            fileMapping: [:], keywords: [], references: engineReferences,
             cancellation: { cancel in
               // Made to be called from another thread (MGK's bridge does), but not typed @Sendable.
               nonisolated(unsafe) let cancel = cancel
@@ -519,6 +592,83 @@ actor GenerationEngine {
     return Output(
       frames: frames, audio: audio, audioSampleRate: video.audioSampleRate,
       framesPerSecond: framesPerSecond, audioInput: audioInput)
+  }
+
+  /// An audio file as the engine takes it: [channels, samples] at `sampleRate`, read inside the
+  /// file's security scope (a file picked on iPad).
+  private static func waveform(_ url: URL, sampleRate: Int) throws -> Tensor<Float> {
+    let access = url.startAccessingSecurityScopedResource()
+    defer { if access { url.stopAccessingSecurityScopedResource() } }
+    return try AudioInput(contentsOf: url.path, sampleRate: sampleRate).waveform
+  }
+
+  /// H3 Ref2VA's references for the engine in request order, as MiniMax's server lays them out
+  /// (`Ref2VAReferences`): the canvas (the reference clip with its soundtrack when its sound goes
+  /// in, or a picture), the moodboard's entries in board order (`request.references`, or its
+  /// pictures), then the Audio box's file. The canvas and pictures stay where `generate` takes
+  /// them (`image`, the `.shuffle` hint); the items say where each goes. Nil when there are none.
+  private static func ref2vaReferences(
+    _ request: Request, hasCanvas: Bool, pictureCount: Int, audioBox: Tensor<Float>?, sampleRate: Int,
+    numFrames: Int
+  ) throws -> MiniMaxH3References? {
+    var items: [MiniMaxH3References.Item] = []
+    if hasCanvas { items.append(.canvas(soundtrack: request.referenceVideo?.soundtrack)) }
+    if request.references.isEmpty {
+      items += Array(repeating: .picture, count: pictureCount)
+    } else {
+      var pictures = 0
+      for entry in request.references {
+        switch entry {
+        case .picture:
+          pictures += 1
+          items.append(.picture)
+        case .clip(let clip):
+          // As the canvas's reference clip: read when the job started (`CreateModel.run`).
+          let tensor = clip.tensor ?? clip.withTensor()?.tensor
+          guard let tensor, tensor.shape.count == 4, tensor.shape[3] == 3, ReferenceVideo.isLength(tensor.shape[0]),
+                tensor.shape[0] <= numFrames
+          else {
+            throw MediaGenerationKitError.generationFailed(
+              "A moodboard clip has \(clip.frameCount) frames, which isn't a whole reference (17 n + 5, at least 22) for a \(numFrames)-frame run.")
+          }
+          items.append(.clip(tensor, soundtrack: clip.soundtrack))
+        case .audio(let url, _):
+          items.append(.audio(try waveform(url, sampleRate: sampleRate)))
+        }
+      }
+      guard pictures == pictureCount else {
+        throw MediaGenerationKitError.generationFailed("The moodboard's pictures don't match its references.")
+      }
+    }
+    if let audioBox { items.append(.audio(audioBox)) }
+    return items.isEmpty ? nil : MiniMaxH3References(items: items)
+  }
+
+  /// The labels `references` take in the prompt, by the one rule the Create screen shows them by
+  /// (`Ref2VAReferences.order`), for logs.
+  private static func labels(of references: MiniMaxH3References, canvasShape: [Int]?, numFrames: Int) -> String {
+    var canvas: Ref2VAReferences.Source?
+    var rest: [Ref2VAReferences.Source] = []
+    func clip(_ tensor: Tensor<FloatType>, _ soundtrack: Tensor<Float>?) -> Ref2VAReferences.Source {
+      .clip(frames: tensor.shape[0], width: tensor.shape[2], height: tensor.shape[1], hasSound: soundtrack != nil)
+    }
+    for item in references.items {
+      switch item {
+      case .canvas(let soundtrack):
+        // The engine reads a canvas of 22 frames or more as a clip, else as a picture.
+        if let shape = canvasShape, shape.count == 4, shape[0] >= ReferenceVideo.minimumFrames {
+          canvas = .clip(frames: shape[0], width: shape[2], height: shape[1], hasSound: soundtrack != nil)
+        } else {
+          canvas = .picture
+        }
+      case .picture: rest.append(.picture)
+      case .clip(let tensor, let soundtrack): rest.append(clip(tensor, soundtrack))
+      // Lengths don't change labels.
+      case .audio: rest.append(.audio(seconds: 0))
+      }
+    }
+    let order = Ref2VAReferences.order(canvas: canvas, moodboard: rest, audioBox: nil, useClipSound: true, numFrames: numFrames)
+    return order.entries.map { $0.labels.joined(separator: " · ") }.joined(separator: ", ")
   }
 
   // MARK: - Upscale

@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreGraphics
 import Foundation
+@preconcurrency import NNC
 
 /// Videos brought into a project from outside (dropped, Open Video…, Photos), kept as their own
 /// files beside the project: `<Name>.sqlite3-media/<UUID>.<ext>`, moved and deleted with it. Copied
@@ -126,6 +127,94 @@ nonisolated enum Media {
     } catch {
       throw FileManager.default.fileExists(atPath: url.path) ? Failure.invalidVideo : Failure.missing
     }
+  }
+
+  /// The soundtrack of the video at `url` as MiniMax H3 takes a reference clip's: its first audio
+  /// track from the start, one or two channels (more are mixed down to two), as Float32 PCM in
+  /// [channels, samples] order at `sampleRate`; nil when the file has no sound. `seconds`, when
+  /// given, is how much of it is read: the engine keeps only the run's length of a reference's
+  /// sound (`encodeMiniMaxH3Audio`), so a long file isn't decoded for nothing.
+  ///
+  /// `AVAudioFile`, which the Audio box reads files with (`AudioInput`), opens .mov, .mp4 and .m4v
+  /// too (AAC, PCM and ALAC tracks tried), but as an audio file: a reader follows the movie's own
+  /// timeline, the sound as it plays beside the frames, and reads whatever AVFoundation plays, as
+  /// the frames are read (`generator(for:)`).
+  @concurrent static func soundtrack(url: URL, sampleRate: Int, seconds: Double? = nil) async throws -> Tensor<Float>? {
+    guard sampleRate > 0 else { return nil }
+    let asset = AVURLAsset(url: url)
+    let tracks: [AVAssetTrack]
+    do {
+      tracks = try await asset.loadTracks(withMediaType: .audio)
+    } catch {
+      throw FileManager.default.fileExists(atPath: url.path) ? Failure.invalidVideo : Failure.missing
+    }
+    guard let track = tracks.first else { return nil }
+    let descriptions = (try? await track.load(.formatDescriptions)) ?? []
+    let sourceChannels = descriptions.first
+      .flatMap { CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mChannelsPerFrame } ?? 2
+    let channels = sourceChannels == 1 ? 1 : 2
+    let reader: AVAssetReader
+    do { reader = try AVAssetReader(asset: asset) } catch { throw Failure.invalidVideo }
+    if let seconds, seconds.isFinite, seconds > 0 {
+      reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: seconds, preferredTimescale: 48_000))
+    }
+    // The layout named, so more channels are mixed down to plain left and right (or mono), not
+    // whatever the converter would make of an unnamed pair.
+    var layout = AudioChannelLayout()
+    layout.mChannelLayoutTag = channels == 1 ? kAudioChannelLayoutTag_Mono : kAudioChannelLayoutTag_Stereo
+    let layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+    let output = AVAssetReaderTrackOutput(
+      track: track,
+      outputSettings: [
+        AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
+        AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false, AVSampleRateKey: sampleRate,
+        AVNumberOfChannelsKey: channels, AVChannelLayoutKey: layoutData,
+      ])
+    output.alwaysCopiesSampleData = false
+    guard reader.canAdd(output) else { throw Failure.invalidVideo }
+    reader.add(output)
+    guard reader.startReading() else { throw Failure.invalidVideo }
+    // A stop cancels the read itself, which ends `copyNextSampleBuffer`'s wait.
+    nonisolated(unsafe) let cancellable = reader
+    return try await withTaskCancellationHandler {
+      try readSoundtrack(reader, output: output, channels: channels)
+    } onCancel: {
+      cancellable.cancelReading()
+    }
+  }
+
+  /// `soundtrack`'s reading, once `reader` has started: interleaved Float32 frames of `channels`,
+  /// split into channels once all are read; nil when there are none.
+  private static func readSoundtrack(
+    _ reader: AVAssetReader, output: AVAssetReaderTrackOutput, channels: Int
+  ) throws -> Tensor<Float>? {
+    var interleaved: [Float] = []
+    while let buffer = output.copyNextSampleBuffer() {
+      try Task.checkCancellation()
+      guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
+      let length = CMBlockBufferGetDataLength(block)
+      let count = length / MemoryLayout<Float>.size
+      guard count > 0 else { continue }
+      let start = interleaved.count
+      interleaved.append(contentsOf: repeatElement(0, count: count))
+      let status = interleaved.withUnsafeMutableBytes { bytes in
+        CMBlockBufferCopyDataBytes(
+          block, atOffset: 0, dataLength: count * MemoryLayout<Float>.size,
+          destination: bytes.baseAddress! + start * MemoryLayout<Float>.size)
+      }
+      guard status == kCMBlockBufferNoErr else { throw Failure.invalidVideo }
+    }
+    guard reader.status == .completed else {
+      if reader.status == .cancelled { throw CancellationError() }
+      throw Failure.invalidVideo
+    }
+    let samples = interleaved.count / channels
+    guard samples > 0 else { return nil }
+    var planar = [Float](repeating: 0, count: samples * channels)
+    for index in 0..<samples {
+      for channel in 0..<channels { planar[channel * samples + index] = interleaved[index * channels + channel] }
+    }
+    return Tensor<Float>(planar, .CPU, .NC(channels, samples))
   }
 
   /// The files of deleted steps to remove: those no remaining step names (`named`), and only names

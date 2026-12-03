@@ -56,6 +56,19 @@ nonisolated enum SavedQueue {
     /// H3 Ref2VA's reference video: the clip, a step of `project` (`Request.referenceVideo`). Its
     /// frames are read when the job starts.
     var referenceTensorId: Int64?
+    /// H3 Ref2VA's moodboard references in board order (`Request.references`), when it took clips
+    /// or audio files: a clip by its step in `project`, an audio file by the job's own copy
+    /// (`CreateModel.snapshotBoardAudio`), kept where it is, as `audio` is.
+    var references: [SavedReference]?
+  }
+
+  /// One of a job's moodboard references (`Ref2VAReferences.BoardEntry`).
+  fileprivate struct SavedReference: Codable {
+    /// "picture", "clip" or "audio".
+    var kind: String
+    var tensorId: Int64?
+    var audio: URL?
+    var name: String?
   }
 
   /// An entry, or nil for one that doesn't read (written by a later version, say), so one entry
@@ -81,6 +94,46 @@ nonisolated enum SavedQueue {
     var edit: Edit.Job? { entry.edit }
     var depthMap: DepthMap.Job? { entry.depthMap }
     var imageUpscale: ImageUpscale? { entry.imageUpscale }
+    /// It took clips or audio files from the moodboard and one of them can't come back: an audio
+    /// file's copy is gone, or a reference doesn't read. It can't run as it was queued, under the
+    /// labels it was queued with, so it's left out (`CreateModel.restoreQueue`).
+    var leavesOutBoardReferences: Bool { boardReferenceProblem != nil }
+
+    /// Why its moodboard references can't come back, for the message saying it was left out; nil
+    /// when they can.
+    var boardReferenceProblem: String? {
+      guard let saved = entry.references, boardReferences == nil else { return nil }
+      let audioGone = saved.contains { reference in
+        reference.kind == "audio" && reference.audio.map { $0.isFileURL && AudioClip.isSnapshot($0) && !FileManager.default.fileExists(atPath: $0.path) } == true
+      }
+      return audioGone ? "an audio file it took from the moodboard is gone" : "its moodboard references couldn't be read back"
+    }
+
+    /// The moodboard references, as the request takes them; nil when one can't come back.
+    fileprivate var boardReferences: [Ref2VAReferences.BoardEntry]? {
+      guard let saved = entry.references else { return [] }
+      var references: [Ref2VAReferences.BoardEntry] = []
+      for reference in saved {
+        switch reference.kind {
+        case "picture":
+          references.append(.picture)
+        case "clip":
+          guard let tensorId = reference.tensorId, tensorId > 0 else { return nil }
+          references.append(.clip(ReferenceVideo(sourceTensorId: tensorId, project: entry.project)))
+        case "audio":
+          // A copy the queue made (`AudioClip.newSnapshotFile`), still there: a path read from a
+          // file names nothing else.
+          guard let url = reference.audio, url.isFileURL, AudioClip.isSnapshot(url), FileManager.default.fileExists(atPath: url.path)
+          else { return nil }
+          references.append(.audio(url, name: String((reference.name ?? "Audio").prefix(255))))
+        default:
+          return nil
+        }
+      }
+      // As many pictures as the moodboard images kept with it.
+      guard references.count { if case .picture = $0 { true } else { false } } == moodboard.count else { return nil }
+      return references
+    }
     /// The project it reads from and saves into.
     var project: String { entry.project }
     /// The line it was on, and that line's latest step (`Entry.line`); nil for a job naming its
@@ -117,6 +170,7 @@ nonisolated enum SavedQueue {
       request.edit = entry.edit
       request.depthMap = entry.depthMap
       request.referenceVideo = entry.referenceTensorId.map { ReferenceVideo(sourceTensorId: $0, project: entry.project) }
+      request.references = boardReferences ?? []
       return request
     }
   }
@@ -183,6 +237,15 @@ nonisolated enum SavedQueue {
           target: job.target, hasMask: request.mask != nil, merge: mergeRecord,
           canvasSourceMask: request.canvasSourceMask, colorMatch: request.colorMatch, edit: request.edit,
           depthMap: request.depthMap, referenceTensorId: request.referenceVideo?.sourceTensorId))
+      if !request.references.isEmpty {
+        entries[entries.count - 1].references = request.references.map { reference in
+          switch reference {
+          case .picture: SavedReference(kind: "picture")
+          case .clip(let clip): SavedReference(kind: "clip", tensorId: clip.sourceTensorId)
+          case .audio(let url, let name): SavedReference(kind: "audio", audio: url, name: name)
+          }
+        }
+      }
       if let line = job.line, request.parentTensorId == nil, let tip = lineTip(job) {
         entries[entries.count - 1].line = line
         entries[entries.count - 1].lineTip = tip

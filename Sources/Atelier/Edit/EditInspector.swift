@@ -308,11 +308,12 @@ private struct EditLookSection: View {
       }
       .disabled(edit.originalImage == nil)
       Menu("Moodboard") {
-        ForEach(Array(create.moodboard.items.enumerated()), id: \.element.id) { index, item in
+        // Its pictures: a video's or audio file's entry is no picture to match.
+        ForEach(Array(create.moodboard.items.filter(\.isImage).enumerated()), id: \.element.id) { index, item in
           Button("Picture \(index + 1)") { Task { await edit.setReference(image: item.image, name: "Moodboard picture \(index + 1)") } }
         }
       }
-      .disabled(create.moodboard.items.isEmpty)
+      .disabled(!create.moodboard.items.contains(where: \.isImage))
       Button("Choose History Step…") { choosingStep = true }
         .disabled(create.history.items.isEmpty)
       Divider()

@@ -1,4 +1,5 @@
 import Foundation
+@preconcurrency import NNC
 
 /// The job protocol between Atelier clients and a device with Compute turned on. A client keeps
 /// the project and sends jobs; the server runs them on its own engine and holds each result until
@@ -20,7 +21,7 @@ nonisolated enum RemoteProtocol {
   /// server (which lists none) apart without refusing it outright.
   static let features = [
     maskFeature, schedulerFeature, comfySamplersFeature, referenceVideoFeature, selfRefineFeature,
-    emptyPictureFeature, referenceVideoAudioFeature, imageSolAttentionFeature,
+    emptyPictureFeature, referenceVideoAudioFeature, ref2vaReferencesFeature, imageSolAttentionFeature,
   ]
   /// Runs a job's inpainting mask (`RemoteJobRequest.mask`). A server without it would ignore the
   /// mask and regenerate the whole frame.
@@ -44,6 +45,11 @@ nonisolated enum RemoteProtocol {
   /// `<Audio 1>`). A server without it refuses the pair (`ReferenceVideo.problem` used to), so the
   /// client says the server is too old before uploading anything.
   static let referenceVideoAudioFeature = "reference-video-audio"
+  /// Runs H3 Ref2VA's references in request order: a reference clip's sound
+  /// (`RemoteJobRequest.referenceSoundtrack`) and the moodboard's clips and audio files
+  /// (`RemoteJobRequest.references`). A server without it would leave them out, so a client
+  /// refuses such a job up front (`RemoteBackend.submit`).
+  static let ref2vaReferencesFeature = "ref2va-references"
   /// Runs Sol attention for MiniMax H3 Image (the settings' `usesSolAttention…`). A server without
   /// it would run full attention and make another image.
   static let imageSolAttentionFeature = "image-sol-attention"
@@ -121,6 +127,70 @@ nonisolated struct RemoteJobRequest: Codable, Hashable, Sendable {
   /// frame, prepared at the output size; a frame held past the clip's end is the same upload.
   /// Absent from older clients.
   var referenceVideo: [String]?
+  /// The reference video's sound, when it goes in with it (`ReferenceVideo.soundtrack`). Needs
+  /// `RemoteProtocol.ref2vaReferencesFeature`.
+  var referenceSoundtrack: Sound?
+  /// H3 Ref2VA's moodboard references in board order (`GenerationEngine.Request.references`), when
+  /// it holds clips or audio files: a picture is the next of `moodboard`. Needs
+  /// `RemoteProtocol.ref2vaReferencesFeature`.
+  var references: [BoardReference]?
+
+  /// Sound as the engine takes it (PCM in [channels, samples] order at `sampleRate`), uploaded as
+  /// its Float32 samples, little-endian, channel after channel (`RemoteSound`).
+  struct Sound: Codable, Hashable, Sendable {
+    var hash: String
+    var channels: Int
+    var samples: Int
+    var sampleRate: Int
+  }
+
+  /// One of the moodboard's references: "picture", "clip" (its frames as `referenceVideo`'s are,
+  /// and its sound when it goes in) or "audio" (a file, as `audio`).
+  struct BoardReference: Codable, Hashable, Sendable {
+    var kind: String
+    var frames: [String]?
+    var sound: Sound?
+    var audio: Audio?
+  }
+}
+
+/// A soundtrack as it travels (`RemoteJobRequest.Sound`): its samples as bytes, and back, checked.
+nonisolated enum RemoteSound {
+  /// The most seconds of a reference clip's sound a job may send: a reference clip's longest
+  /// (`ReferenceVideo.maximumFrames` at 24 fps) and the second a client reads past it.
+  static let maximumSeconds = Double(ReferenceVideo.maximumFrames) / 24 + 2
+
+  /// `tensor`'s samples as bytes, with its channels and length; nil for a shape that isn't sound.
+  static func encode(_ tensor: Tensor<Float>) -> (data: Data, channels: Int, samples: Int)? {
+    guard tensor.shape.count == 2, (1...2).contains(tensor.shape[0]), tensor.shape[1] > 0 else { return nil }
+    let data = tensor.withUnsafeBytes { Data($0.prefix(tensor.shape[0] * tensor.shape[1] * MemoryLayout<Float>.size)) }
+    return (data, tensor.shape[0], tensor.shape[1])
+  }
+
+  /// The sound `data` holds as `sound` says, at `sampleRate` (the model's: anything else would
+  /// reach it at the wrong speed), or nil when it doesn't hold up: one or two channels, at most
+  /// `maximumSeconds`, exactly that many finite samples. It's from another device, so every
+  /// number is checked before anything is made of it.
+  static func decode(_ data: Data, as sound: RemoteJobRequest.Sound, sampleRate: Int) -> Tensor<Float>? {
+    guard sound.sampleRate == sampleRate, sampleRate > 0, (1...2).contains(sound.channels), sound.samples > 0,
+          Double(sound.samples) <= Double(sampleRate) * maximumSeconds,
+          data.count == sound.channels * sound.samples * MemoryLayout<Float>.size
+    else { return nil }
+    var tensor = Tensor<Float>(.CPU, .WC(sound.channels, sound.samples))
+    var finite = true
+    tensor.withUnsafeMutableBytes { raw in
+      let floats = raw.bindMemory(to: Float.self)
+      data.withUnsafeBytes { source in
+        for index in 0..<(sound.channels * sound.samples) {
+          let bits = source.loadUnaligned(fromByteOffset: index * MemoryLayout<Float>.size, as: UInt32.self)
+          let value = Float(bitPattern: UInt32(littleEndian: bits))
+          if !value.isFinite { finite = false }
+          floats[index] = value
+        }
+      }
+    }
+    return finite ? tensor : nil
+  }
 }
 
 nonisolated enum RemoteJobState: String, Codable, Sendable {

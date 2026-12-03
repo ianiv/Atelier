@@ -238,6 +238,39 @@ struct ProjectMappingTests {
     #expect(read(#"{"duration":1,"empty_picture_steps":"two"}"#) == nil)
   }
 
+  /// Use Clip's Sound is kept for every MiniMax H3 Ref2VA step, on or off, and comes back from it;
+  /// other steps, and Ref2VA steps made before it existed, leave the setting as it is.
+  @Test func useClipSoundIsKeptForRef2VASteps() {
+    let ref2va = "check_only_h3_ref2va_\(UUID().uuidString).ckpt"
+    let fl2va = "check_only_h3_fl2va_\(UUID().uuidString).ckpt"
+    RemoteModelTraits.remember(
+      models: [
+        ref2va: RemoteModelTraits(version: "minimax_h3", modifier: "ref2va", framesPerSecond: 24, audioSampleRate: 32_000),
+        fl2va: RemoteModelTraits(version: "minimax_h3", modifier: "fl2va", framesPerSecond: 24, audioSampleRate: 32_000),
+      ],
+      loras: [:])
+    var made = step()
+    made.model = ref2va
+    for value in [true, false] {
+      let node = ProjectMapping.node(for: made, settings: ["useClipSound": .bool(value)])
+      #expect(ProjectMapping.Profile(node.profileData)?.useClipSound == value)
+      #expect(ProjectMapping.dump(of: node)["useClipSound"] == .bool(value))
+    }
+    // Not in the dump: on, the setting's default.
+    #expect(ProjectMapping.Profile(ProjectMapping.node(for: made, settings: [:]).profileData)?.useClipSound == true)
+    var other = made
+    other.model = fl2va
+    for step in [other, step()] {
+      let node = ProjectMapping.node(for: step, settings: ["useClipSound": .bool(false)])
+      #expect(ProjectMapping.Profile(node.profileData)?.useClipSound == nil)
+      #expect(ProjectMapping.dump(of: node)["useClipSound"] == nil)
+    }
+    // A step from before it, or from Draw Things: no record, no key.
+    #expect(ProjectMapping.Profile([UInt8](#"{"duration":1}"#.utf8))?.useClipSound == nil)
+    #expect(ProjectMapping.Profile([UInt8](#"{"duration":1,"use_clip_sound":false}"#.utf8))?.useClipSound == false)
+    #expect(ProjectMapping.Profile([UInt8](#"{"duration":1,"use_clip_sound":"no"}"#.utf8))?.useClipSound == nil)
+  }
+
   /// Draw Things reads and writes the same field, as snake-case JSON.
   @Test func profileUsesDrawThingsKeys() throws {
     let text = String(decoding: ProjectMapping.Profile(duration: 1, inputTensorId: 5, parentTensorId: nil).bytes, as: UTF8.self)
@@ -272,5 +305,96 @@ struct ProjectMappingTests {
       HistoryLoRA(file: "server.safetensors", name: "server.safetensors", weight: -0.5, isInstalled: false),
     ])
     #expect(HistoryLoRA.rows(of: ProjectMapping.dump(of: ProjectMapping.node(for: step(), settings: [:])), installed: library).isEmpty)
+  }
+
+  /// An entry's `moodboard_media` round-trips, and a project file's values are checked before use:
+  /// unknown kinds, ids outside their bands, bad places, rates and duplicates are dropped, one by
+  /// one, the rest kept in board order.
+  @Test func moodboardMediaIsValidated() throws {
+    let clip = ProjectMapping.MoodboardMediaRecord.clip(tensorId: 123_456_789, index: 2)
+    let audio = ProjectMapping.MoodboardMediaRecord.audio(id: 4_100_000_000, sampleRate: 48_000, name: "voice.wav", index: 0)
+    let lost = ProjectMapping.MoodboardMediaRecord.leftOut(name: "long.wav", index: 1)
+    let written = ProjectMapping.Profile(duration: 0, inputTensorId: nil, parentTensorId: 0, moodboardMedia: [clip, audio, lost])
+    #expect(ProjectMapping.Profile(written.bytes)?.moodboardMedia == [audio, lost, clip])
+    #expect(lost.audioTensorName == nil && !lost.isClip)
+    #expect(String(decoding: written.bytes, as: UTF8.self).contains("\"moodboard_media\""))
+
+    let hostile = """
+    {"duration": 0, "moodboard_media": [
+      {"kind": "clip", "index": 0, "tensor_id": -5},
+      {"kind": "clip", "index": 1},
+      {"kind": "audio", "index": 2, "audio_id": 1900000000, "sample_rate": 16000},
+      {"kind": "audio", "index": 3, "audio_id": 4000000000, "sample_rate": 5},
+      {"kind": "audio", "index": 4, "audio_id": 4000000000, "sample_rate": 16000, "name": "\(String(repeating: "n", count: 400))"},
+      {"kind": "script", "index": 5, "tensor_id": 1},
+      {"kind": "clip", "index": -1, "tensor_id": 1},
+      {"kind": "clip", "index": 99999, "tensor_id": 1},
+      {"kind": "clip", "index": 4, "tensor_id": 7},
+      {"kind": "clip", "index": "x", "tensor_id": 1},
+      {"kind": "clip", "index": 6, "tensor_id": 8}
+    ]}
+    """
+    let profile = try #require(ProjectMapping.Profile(Array(hostile.utf8)))
+    let kept = try #require(profile.moodboardMedia)
+    // Index 4 once (the first), its name cut to 255; index 6's clip; nothing else.
+    #expect(kept.map(\.index) == [4, 6])
+    #expect(kept[0].audioId == 4_000_000_000 && kept[0].name?.count == 255)
+    #expect(kept[1] == .clip(tensorId: 8, index: 6))
+    // A profile whose records are all bad has none, and keeps the rest of the profile.
+    let bad = ProjectMapping.Profile(Array(#"{"duration": 2, "input_tensor_id": 9, "moodboard_media": [{"kind": 1}]}"#.utf8))
+    #expect(bad?.moodboardMedia == nil && bad?.inputTensorId == 9)
+    // Far more than a board holds: only the first `maximumCount` are read.
+    let many = (0..<500).map { ProjectMapping.MoodboardMediaRecord.clip(tensorId: Int64($0 + 1), index: $0) }
+    #expect(ProjectMapping.MoodboardMediaRecord.validated(many)?.count == ProjectMapping.MoodboardMediaRecord.maximumCount)
+  }
+
+  /// A Ref2VA run's `ref2va_references` round-trips; read from a file, the list is checked whole:
+  /// a bad record, a canvas past the front, an Audio box before the end or an over-long list
+  /// leaves none, as its order is what the labels counted.
+  @Test func ref2vaReferencesAreValidated() {
+    typealias Record = ProjectMapping.Ref2VAReferenceRecord
+    let records: [Record] = [
+      .canvasClip(tensorId: 101, sound: true), .picture(0), .clip(tensorId: 102, sound: false),
+      .audio(id: 4_200_000_000, sampleRate: 32_000, name: "voice.wav"), .leftOut(name: "long.wav"), .audioBox,
+    ]
+    let written = ProjectMapping.Profile(duration: 0, inputTensorId: nil, parentTensorId: 0, ref2vaReferences: records)
+    #expect(ProjectMapping.Profile(written.bytes)?.ref2vaReferences == records)
+    #expect(String(decoding: written.bytes, as: UTF8.self).contains("\"ref2va_references\""))
+
+    func read(_ json: String) -> [Record]? {
+      ProjectMapping.Profile(Array(#"{"duration": 1, "input_tensor_id": 4, "ref2va_references": \#(json)}"#.utf8))?.ref2vaReferences
+    }
+    #expect(read(#"[{"kind": "picture", "picture_index": 0}, {"kind": "audio_box"}]"#) == [.picture(0), .audioBox])
+    #expect(read(#"[{"kind": "picture", "picture_index": 0}, {"kind": "rm -rf"}]"#) == nil, "an unknown kind")
+    #expect(read(#"[{"kind": "clip", "tensor_id": -3}]"#) == nil)
+    #expect(read(#"[{"kind": "clip"}]"#) == nil)
+    #expect(read(#"[{"kind": "picture", "picture_index": 9999}]"#) == nil)
+    #expect(read(#"[{"kind": "audio", "audio_id": 1900000000, "sample_rate": 16000}]"#) == nil, "an id outside the band")
+    #expect(read(#"[{"kind": "audio", "audio_id": 4000000000, "sample_rate": 0}]"#) == nil)
+    #expect(read(#"[{"kind": "picture", "picture_index": 0}, {"kind": "canvas_picture"}]"#) == nil, "a canvas past the front")
+    #expect(read(#"[{"kind": "audio_box"}, {"kind": "picture", "picture_index": 0}]"#) == nil, "an Audio box before the end")
+    #expect(read(#"[{"kind": "picture", "picture_index": "x"}]"#) == nil, "a record that doesn't decode")
+    #expect(read(#"{"kind": "picture"}"#) == nil)
+    let long = "[" + Array(repeating: #"{"kind": "canvas_picture"}"#, count: 40).joined(separator: ",") + "]"
+    #expect(read(long) == nil)
+    // A clip's name can't get past 255 characters, and a missing sound is no sound.
+    let named = read(#"[{"kind": "left_out", "name": "\#(String(repeating: "x", count: 600))"}, {"kind": "clip", "tensor_id": 5}]"#)
+    #expect(named?.first?.name?.count == 255 && named?.last?.sound == false)
+    // The rest of the profile stays when the list is dropped.
+    #expect(ProjectMapping.Profile(Array(#"{"duration": 1, "input_tensor_id": 4, "ref2va_references": 7}"#.utf8))?.inputTensorId == 4)
+  }
+
+  /// Use Settings on a run puts its moodboard back: its clips and audio files at their places
+  /// among its pictures (the step's moodboard rows), the canvas and Audio box aside.
+  @Test func aRunsBoardComesBackInPlace() {
+    let records: [ProjectMapping.Ref2VAReferenceRecord] = [
+      .canvasClip(tensorId: 101, sound: true), .picture(0), .clip(tensorId: 102, sound: true),
+      .audio(id: 4_200_000_000, sampleRate: 32_000, name: "voice.wav"), .picture(1), .leftOut(name: "long.wav"), .audioBox,
+    ]
+    #expect(
+      ProjectMapping.Ref2VAReferenceRecord.boardMedia(records) == [
+        .clip(tensorId: 102, index: 1), .audio(id: 4_200_000_000, sampleRate: 32_000, name: "voice.wav", index: 2),
+        .leftOut(name: "long.wav", index: 4),
+      ])
   }
 }
