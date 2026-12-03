@@ -552,7 +552,8 @@ struct UpscaleControls: View {
         Text("Kandinsky").tag(ClipUpscale.Method?.some(.kandinskyVSR)).selectionDisabled(!kandinskyOffered)
         Text("Fast").tag(ClipUpscale.Method?.some(.system))
       }
-      .pickerStyle(.segmented)
+      .pickerStyle(.menu)
+      .fixedSize()
       Text(Self.caption(method))
         .font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
