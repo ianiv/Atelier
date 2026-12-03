@@ -310,6 +310,10 @@ struct AboutSettingsView: View {
         name: "Kandinsky ImageSR 2.0", detail: "The Kandinsky ImageSR image upscaler and its weights. Kandinsky Lab, MIT.",
         url: "https://github.com/kandinskylab/kandinsky-image-sr"),
       Credit(
+        name: "Kandinsky 6.0 VSR 2.0",
+        detail: "The Kandinsky video upscaler, its KVAE video autoencoder, latent upscalers and weights. Kandinsky Lab, MIT.",
+        url: "https://github.com/kandinskylab/kandinsky-video-sr"),
+      Credit(
         name: "FLUX.1 autoencoder", detail: "Kandinsky ImageSR's image encoder and decoder. Black Forest Labs, Apache-2.0.",
         url: "https://huggingface.co/black-forest-labs/FLUX.1-schnell"),
       Credit(

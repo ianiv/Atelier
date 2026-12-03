@@ -8,8 +8,9 @@ extension Automation {
   /// or `--clip STEP_TENSOR_ID`) and prints how long it took and what came out. With
   /// `--export DIR`, writes the result as an MP4 there.
   ///
-  ///   Atelier --upscale-check --project NAME [--method flashVSR|recaVSR|system] [--scale 2]
+  ///   Atelier --upscale-check --project NAME [--method flashVSR|recaVSR|kandinskyVSR|system] [--scale 2|2.25|4]
   ///           [--variant turbo|base] [--weights full|eightBit] [--clip ID] [--frames N] [--export DIR]
+  ///           [--kandinsky-vsr-folder DIR] [--input-clip FILE [--start N] [--source-size WxH]] [--recheck-sizes]
   ///           [--export-clip ID|latest] [--image] [--upscaler FILE] [--seedvr FILE] [--limit-pixels N]
   ///           [--kandinsky full|eightBit --kandinsky-folder DIR [--creativity N]] [--input-image FILE]
   ///           [--image-sheet-shots DIR --input-image FILE [--kandinsky-folder DIR]] [--upscale-sheet-shots DIR] [--quit]
@@ -27,6 +28,23 @@ extension Automation {
   /// from the downloader:
   ///
   ///   Atelier --upscale-check --kandinsky-states DIR [--quit]
+  ///
+  /// `--kandinsky-vsr-folder DIR` reads Kandinsky VSR's files from DIR instead of the models
+  /// folder (as `--kandinsky-folder` does Kandinsky ImageSR's): a folder laid out as the model page
+  /// publishes it, or one `--kandinsky-video-check --make-8bit` wrote, only read; the models
+  /// folders are refused. `--input-clip FILE` first puts `--frames` frames of FILE (from `--start`,
+  /// at `--source-size` when given) into the project as a clip of its own, and upscales that: the
+  /// project must be a scratch one, named `kvsr-…`, which is deleted when the check ends.
+  /// `--recheck-sizes` then checks that the result's exact size goes on (it's off the 64-pixel grid
+  /// at ×2.25): History records it, a Fast upscale of it starts from it, and a timeline starting
+  /// with it takes it and exports at it.
+  ///
+  /// `--kandinsky-vsr-states DIR` does for Kandinsky VSR what `--kandinsky-states` does for
+  /// ImageSR: lays out its files in each state the video upscale controls tell apart and checks
+  /// the Download and Make 8-bit Copy titles, whether each is enabled, and the problem shown, for
+  /// both weights:
+  ///
+  ///   Atelier --upscale-check --kandinsky-vsr-states DIR [--quit]
   static func upscaleCheck(_ model: CreateModel) {
     let args = CommandLine.arguments
     func value(_ name: String) -> String? {
@@ -43,10 +61,12 @@ extension Automation {
         if args.contains("--quit") { AppLifecycle.quit() }
       }
       /// Finishes, first deleting the scratch project: the one `--project` names, when that name
-      /// starts with `kis-` (so a mistyped `--project` can't take a real one), closed first, with
+      /// starts with `kis-` or `kvsr-` (so a mistyped `--project` can't take a real one), closed first, with
       /// its sidecars and media folder (as `AutomationRemote.removeScratchFiles`).
       @MainActor func finishRemovingScratch() async {
-        if let index = args.firstIndex(of: "--project"), index + 1 < args.count, args[index + 1].hasPrefix("kis-") {
+        if let index = args.firstIndex(of: "--project"), index + 1 < args.count,
+          args[index + 1].hasPrefix("kis-") || args[index + 1].hasPrefix("kvsr-")
+        {
           let name = args[index + 1]
           if model.history.project.name == name { await model.history.project.close() }
           let file = HistoryStore.url(for: name)
@@ -60,6 +80,12 @@ extension Automation {
         requireScratch([folder], for: "--upscale-check --kandinsky-states")
         let failed = kandinskySheetStates(in: URL(fileURLWithPath: folder, isDirectory: true), log: log)
         log(failed ? "FAIL --upscale-check --kandinsky-states" : "PASS --upscale-check --kandinsky-states")
+        return finish()
+      }
+      if let folder = value("--kandinsky-vsr-states") {
+        requireScratch([folder], for: "--upscale-check --kandinsky-vsr-states")
+        let failed = kandinskyVSRStates(in: URL(fileURLWithPath: folder, isDirectory: true), log: log)
+        log(failed ? "FAIL --upscale-check --kandinsky-vsr-states" : "PASS --upscale-check --kandinsky-vsr-states")
         return finish()
       }
       while !model.history.isLoaded || model.models.isEmpty || model.isBusy {
@@ -81,9 +107,37 @@ extension Automation {
         log("FAIL --kandinsky needs --kandinsky-folder DIR (the files are never read from the models folder here)")
         return finish()
       }
+      // Kandinsky VSR's likewise.
+      if let folder = value("--kandinsky-vsr-folder") {
+        guard let url = kandinskyVSRFolder(folder, model: model, log: log) else { return finish() }
+        KandinskyVSRFiles.folderForChecks = url
+        KandinskyVSRDownload.shared.refresh()
+      } else if value("--method") == ClipUpscale.Method.kandinskyVSR.rawValue {
+        log("FAIL --method kandinskyVSR needs --kandinsky-vsr-folder DIR (the files are never read from the models folder here)")
+        return finish()
+      }
       // A large project can still be reading in.
       for _ in 0..<300 where model.history.items.isEmpty {
         try? await Task.sleep(for: .milliseconds(100))
+      }
+      // `--input-clip FILE`: a clip of the file's frames, saved into the scratch project.
+      var inputClip: HistoryItem?
+      if let input = value("--input-clip") {
+        guard model.history.project.name.hasPrefix("kvsr-") else {
+          log("FAIL --input-clip writes a clip into the project: name a scratch one kvsr-… with --project")
+          return finish()
+        }
+        let count = value("--frames").flatMap(Int.init) ?? 33
+        let start = value("--start").flatMap(Int.init) ?? 0
+        let size = value("--source-size").map { $0.split(separator: "x").compactMap { Int($0) } }
+        do {
+          let item = try await saveInputClip(input, model: model, start: start, count: count, size: size)
+          inputClip = item
+          log("clip \(item.tensorId): \(item.clip?.frames.count ?? 0) frames of \(input) from \(start) at \(item.sidecar.width)x\(item.sidecar.height)")
+        } catch {
+          log("FAIL --input-clip: \(error.localizedDescription)")
+          return await finishRemovingScratch()
+        }
       }
       // `--image`: the smallest image instead, with `--method`, `--upscaler FILE` or the first
       // model installed.
@@ -128,22 +182,29 @@ extension Automation {
         let clips = model.history.items.filter { $0.isVideo && $0.clip != nil }
         guard
           let item = value("--clip").flatMap(Int64.init).flatMap({ id in clips.first { $0.tensorId == id } })
-            ?? clips.min(by: { $0.clip!.frames.count < $1.clip!.frames.count })
+            ?? inputClip ?? clips.min(by: { $0.clip!.frames.count < $1.clip!.frames.count })
         else {
           log("FAIL no clip in \(model.history.project.name)")
           return finish()
         }
         let defaults = UserDefaults.standard
-        let keys = ["upscaleMethod", "exportUpscale", "upscaleReCaVSRWeights"]
+        let keys = ["upscaleMethod", "exportUpscale", "upscaleReCaVSRWeights", "upscaleScale", "exportUpscaleScale"]
         let saved = keys.map { defaults.object(forKey: $0) }
-        for method in ClipUpscale.Method.allCases {
+        // Each method at 2× (both weights for those that have them), then Kandinsky VSR at 2.25×.
+        let shots: [(ClipUpscale.Method, ReCaVSRFiles.Weights?, Double)] =
+          ClipUpscale.Method.allCases.flatMap { method -> [(ClipUpscale.Method, ReCaVSRFiles.Weights?, Double)] in
+            method == .recaVSR || method == .kandinskyVSR
+              ? ReCaVSRFiles.Weights.allCases.map { (method, $0, 2) } : [(method, nil, 2)]
+          } + [(.kandinskyVSR, .full, ClipUpscale.twoAndAQuarter)]
+        for (method, weight, scale) in shots {
           defaults.set(method.rawValue, forKey: "upscaleMethod")
           defaults.set(method.rawValue, forKey: "exportUpscale")
-          let weights: [ReCaVSRFiles.Weights] = method == .recaVSR ? ReCaVSRFiles.Weights.allCases : [.full]
-          for weight in weights {
-            defaults.set(weight.rawValue, forKey: "upscaleReCaVSRWeights")
+          defaults.set(scale, forKey: "upscaleScale")
+          defaults.set(scale, forKey: "exportUpscaleScale")
+          do {
+            defaults.set((weight ?? .full).rawValue, forKey: "upscaleReCaVSRWeights")
             try? await Task.sleep(for: .milliseconds(300))
-            let suffix = method == .recaVSR ? "-\(weight.rawValue)" : ""
+            let suffix = (weight.map { "-\($0.rawValue)" } ?? "") + (scale == 2 ? "" : "-\(scale)x")
             let upscaleURL = URL(fileURLWithPath: directory).appending(path: "upscale-\(method.rawValue)\(suffix).png")
             let shot = AutomationWindows.snapshot(
               UpscaleSheet(item: item).environment(model), size: CGSize(width: 500, height: 440), to: upscaleURL)
@@ -160,7 +221,7 @@ extension Automation {
         for (key, value) in zip(keys, saved) {
           if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
         }
-        return finish()
+        return await finishRemovingScratch()
       }
       if args.contains("--image") {
         ImageUpscale.pixelLimitForChecks = value("--limit-pixels").flatMap(Int.init)
@@ -175,11 +236,13 @@ extension Automation {
         } else if let source {
           picked = await model.history.image(tensorId: source.tensorId, in: model.history.project.name)
         }
-        guard let image = picked,
-              let upscaler = value("--kandinsky").flatMap(UpscaleWeights.init(rawValue:)).map(ImageUpscale.Upscaler.kandinsky)
-              ?? value("--seedvr").map(ImageUpscale.Upscaler.seedVR2) ?? value("--method").flatMap(ClipUpscale.Method.init(rawValue:)).map({ ImageUpscale.Upscaler.video($0, $0 == .flashVSR ? .turbo : nil) })
-              ?? (value("--upscaler") ?? ImageUpscale.installed.first?.file).map(ImageUpscale.Upscaler.model)
-        else {
+        let kandinsky: ImageUpscale.Upscaler? = value("--kandinsky").flatMap(UpscaleWeights.init(rawValue:)).map { .kandinsky($0) }
+        let seedVR2: ImageUpscale.Upscaler? = value("--seedvr").map { .seedVR2($0) }
+        let video: ImageUpscale.Upscaler? = value("--method").flatMap(ClipUpscale.Method.init(rawValue:)).map {
+          .video($0, $0 == .flashVSR ? .turbo : nil)
+        }
+        let esrgan: ImageUpscale.Upscaler? = (value("--upscaler") ?? ImageUpscale.installed.first?.file).map { .model($0) }
+        guard let image = picked, let upscaler = kandinsky ?? seedVR2 ?? video ?? esrgan else {
           log("FAIL no image in \(model.history.project.name), or no upscaler")
           return await finishRemovingScratch()
         }
@@ -235,16 +298,16 @@ extension Automation {
       }
       let source =
         value("--clip").flatMap(Int64.init).flatMap { id in clips.first { $0.tensorId == id } }
-        ?? clips.min {
+        ?? inputClip ?? clips.min {
           ($0.clip!.frames.count, $0.sidecar.width * $0.sidecar.height)
             < ($1.clip!.frames.count, $1.sidecar.width * $1.sidecar.height)
         }
       guard let source, let clip = source.clip else {
         log("FAIL no clip in \(model.history.project.name) (\(model.history.items.count) items, \(clips.count) clips)")
-        return finish()
+        return await finishRemovingScratch()
       }
       let method = value("--method").flatMap(ClipUpscale.Method.init(rawValue:)) ?? .flashVSR
-      let scale = value("--scale").flatMap(Int.init) ?? 2
+      let scale = value("--scale").flatMap(Double.init) ?? 2
       let variant = value("--variant").flatMap(FlashVSRFiles.Variant.init(rawValue:)) ?? .turbo
       let weights = value("--weights").flatMap(ReCaVSRFiles.Weights.init(rawValue:)) ?? .full
       log(
@@ -255,25 +318,36 @@ extension Automation {
         variant: variant, weights: weights)
       {
         log("FAIL \(problem)")
-        return finish()
+        return await finishRemovingScratch()
       }
       let methodName =
         switch method {
         case .flashVSR: "FlashVSR+ \(variant.title)"
         case .recaVSR: "ReCaVSR \(weights.title)"
+        case .kandinskyVSR: "Kandinsky VSR \(weights.title)"
         case .system: "Apple Super Resolution"
         }
-      log("upscaling \(scale)x with \(methodName)")
+      log("upscaling \(ClipUpscale.label(scale)) with \(methodName)")
       let before = model.queue.recent.count
       let upscaleStarted = Date()
       let frameLimit = value("--frames").flatMap(Int.init)
       await model.upscale(
         source, method: method, scale: scale, variant: variant, weights: weights, frameLimit: frameLimit)
       var lastPhase = ""
+      // What the Queue's progress counted: the largest total and the steps seen.
+      var totalSteps = 0
+      var stepsSeen = Set<Int>()
+      // How often it went back to Preparing once a step was counted (a network loading).
+      var preparingAgain = 0
       while model.queue.recent.count == before || !model.queue.isEmpty {
         if case .running(let text) = model.phase, text != lastPhase {
           lastPhase = text
           log(text)
+          if text == "Preparing…", stepsSeen.contains(where: { $0 > 0 }) { preparingAgain += 1 }
+        }
+        if model.totalSteps > 0 {
+          totalSteps = max(totalSteps, model.totalSteps)
+          stepsSeen.insert(model.step)
         }
         try? await Task.sleep(for: .milliseconds(100))
       }
@@ -282,19 +356,84 @@ extension Automation {
         let result = model.history.item(tensorId: tensorId), let out = result.clip
       else {
         log("FAIL \(model.queue.recent.first.map { "\($0.status)" } ?? "no job") \(model.errorMessage ?? "")")
-        return finish()
+        return await finishRemovingScratch()
+      }
+      // The frames' own size: the project keeps the settings' size in 64-pixel units, so a size
+      // off that grid (×2.25's 864) reads back rounded there (832).
+      let sourceFrame = await model.history.image(tensorId: source.tensorId, in: model.history.project.name)
+      let firstFrame = await model.history.image(tensorId: result.tensorId, in: model.history.project.name)
+      let expected = ClipUpscale.outputSize(
+        width: sourceFrame?.width ?? source.sidecar.width, height: sourceFrame?.height ?? source.sidecar.height,
+        scale: scale, method: method)
+      guard firstFrame?.width == expected.width, firstFrame?.height == expected.height,
+            out.frames.count == min(clip.frames.count, frameLimit ?? .max)
+      else {
+        log("FAIL clip \(result.tensorId): \(out.frames.count) frames at \(firstFrame?.width ?? 0)x\(firstFrame?.height ?? 0), expected \(expected.width)x\(expected.height)")
+        return await finishRemovingScratch()
       }
       log(
         String(
           format: "PASS clip %lld: %d frames at %dx%d in %.1fs (%.2fs a frame), audio %@, model %@",
-          result.tensorId, out.frames.count, result.sidecar.width, result.sidecar.height, seconds,
+          result.tensorId, out.frames.count, expected.width, expected.height, seconds,
           seconds / Double(max(out.frames.count, 1)), out.audioId == nil ? "none" : "kept",
           result.sidecar.model))
+      // Kandinsky VSR's progress is its work units (`KandinskyVSRUpscaler.work`).
+      if method == .kandinskyVSR, let kandinskyScale = ClipUpscale.kandinskyScale(scale) {
+        let units = KandinskyVSRUpscaler.work(
+          frames: out.frames.count, width: source.sidecar.width, height: source.sidecar.height, scale: kandinskyScale)
+        let ok = totalSteps == units && stepsSeen.count > 2
+        log("\(ok ? "PASS" : "FAIL") the Queue counted \(totalSteps) units (expected \(units)), \(stepsSeen.count) distinct steps seen")
+        log("\(preparingAgain == 0 ? "PASS" : "FAIL") it stayed upscaling once started (back to Preparing \(preparingAgain) times)")
+      }
+      // `--recheck-sizes`: the result's own size goes on: History records it exactly, a Fast
+      // upscale of it starts from it, and a timeline starting with it takes it.
+      if args.contains("--recheck-sizes") {
+        let recorded = (result.sidecar.width, result.sidecar.height)
+        log("\(recorded == (expected.width, expected.height) ? "PASS" : "FAIL") History records the result at \(recorded.0)x\(recorded.1) (its frames \(expected.width)x\(expected.height))")
+        if let fast = ClipUpscale.offeredScales(width: expected.width, height: expected.height, method: .system).first {
+          let again = model.queue.recent.count
+          await model.upscale(result, method: .system, scale: fast)
+          while model.queue.recent.count == again || !model.queue.isEmpty {
+            try? await Task.sleep(for: .milliseconds(100))
+          }
+          let wanted = ClipUpscale.outputSize(width: expected.width, height: expected.height, scale: fast, method: .system)
+          if case .finished(let id) = model.queue.recent.first?.status, let second = model.history.item(tensorId: id),
+             let frame = await model.history.image(tensorId: id, in: model.history.project.name)
+          {
+            let ok = frame.width == wanted.width && frame.height == wanted.height
+              && second.sidecar.width == wanted.width && second.sidecar.height == wanted.height
+            log("\(ok ? "PASS" : "FAIL") a Fast \(ClipUpscale.label(fast)) upscale of it makes \(frame.width)x\(frame.height), recorded \(second.sidecar.width)x\(second.sidecar.height) (expected \(wanted.width)x\(wanted.height))")
+          } else {
+            log("FAIL the Fast upscale of it: \(model.queue.recent.first.map { "\($0.status)" } ?? "no job")")
+          }
+        } else {
+          log("SKIP Apple Super Resolution offers no scale at \(expected.width)x\(expected.height) here")
+        }
+        do {
+          let composition = try await TimelineComposition.make(clip: result, history: model.history)
+          let url = FileManager.default.temporaryDirectory.appending(path: "atelier-recheck-\(UUID().uuidString).mp4")
+          defer { try? FileManager.default.removeItem(at: url) }
+          try await composition.export(to: url, codec: .current, title: "Check") { _ in }
+          let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first
+          let size = try await track?.load(.naturalSize) ?? .zero
+          let ok = composition.width == expected.width && composition.height == expected.height
+            && Int(size.width) == expected.width && Int(size.height) == expected.height
+          log("\(ok ? "PASS" : "FAIL") a timeline starting with it is \(composition.width)x\(composition.height) and exports at \(Int(size.width))x\(Int(size.height))")
+        } catch {
+          log("FAIL a timeline starting with it: \(error.localizedDescription)")
+        }
+      }
       if let directory = value("--export") {
         let url = URL(fileURLWithPath: directory).appendingPathComponent(
           "upscale-\(method.rawValue)-\(scale)x-\(source.tensorId).mp4")
         do {
-          try await model.history.exportVideo(result, to: url)
+          // The clip's video file may still be being written for the canvas; once more if so.
+          do {
+            try await model.history.exportVideo(result, to: url)
+          } catch {
+            try? await Task.sleep(for: .seconds(3))
+            try await model.history.exportVideo(result, to: url)
+          }
           log("exported \(url.path)")
           // The source too, once, to compare against.
           let sourceURL = URL(fileURLWithPath: directory).appendingPathComponent(
@@ -307,7 +446,7 @@ extension Automation {
           log("FAIL export: \(error as NSError)")
         }
       }
-      finish()
+      await finishRemovingScratch()
     }
   }
 
@@ -320,9 +459,11 @@ extension Automation {
   /// `--method none` exports as it is, as Export Video… does without upscaling. `--input FILE`
   /// upscales a video file as dropping it on the canvas does, with no timeline needed.
   ///
-  ///   Atelier --timeline-export-check --project NAME [--method none|system|flashVSR|recaVSR] [--scale 4]
+  ///   Atelier --timeline-export-check --project NAME [--method none|system|flashVSR|recaVSR|kandinskyVSR] [--scale 4]
   ///           [--variant turbo|base] [--weights full|eightBit] [--clip ID] [--input FILE] [--crossfade N] [--trim N]
-  ///           [--cancel-at PERCENT] --export DIR [--quit]
+  ///           [--kandinsky-vsr-folder DIR] [--cancel-at PERCENT] --export DIR [--quit]
+  ///
+  /// `--kandinsky-vsr-folder DIR` reads Kandinsky VSR's files from DIR, as for `--upscale-check`.
   ///
   /// `--cancel-at` stops the export once it's that far along and checks that nothing was written.
   static func timelineExportCheck(_ model: CreateModel) {
@@ -344,25 +485,36 @@ extension Automation {
         try? await Task.sleep(for: .milliseconds(100))
       }
       model.timelines.load()
+      if let folder = value("--kandinsky-vsr-folder") {
+        guard let url = kandinskyVSRFolder(folder, model: model, log: log) else { return finish() }
+        KandinskyVSRFiles.folderForChecks = url
+        KandinskyVSRDownload.shared.refresh()
+      } else if value("--method") == ClipUpscale.Method.kandinskyVSR.rawValue {
+        log("FAIL --method kandinskyVSR needs --kandinsky-vsr-folder DIR (the files are never read from the models folder here)")
+        return finish()
+      }
+      let factor = value("--scale").flatMap(Double.init)
       if let input = value("--input"), let directory = value("--export") {
         // A file as the canvas takes it when dropped: its name and frames, then the Queue.
         do {
           let file = URL(fileURLWithPath: input)
           let composition = try await TimelineComposition.make(file: file)
           let method = value("--method").flatMap(ClipUpscale.Method.init(rawValue:)) ?? .system
+          let split = ClipUpscale.split(factor ?? 2)
           let upscale = TimelineUpscale(
-            method: method, scale: value("--scale").flatMap(Int.init) ?? 2,
+            method: method, scale: split.scale,
             variant: value("--variant").flatMap(FlashVSRFiles.Variant.init(rawValue:)) ?? .turbo,
-            weights: value("--weights").flatMap(ReCaVSRFiles.Weights.init(rawValue:)) ?? .full)
+            weights: value("--weights").flatMap(ReCaVSRFiles.Weights.init(rawValue:)) ?? .full,
+            fractionalScale: split.fractionalScale)
           log("file: \(composition.frameCount) frames at \(composition.width)x\(composition.height), \(composition.framesPerSecond) fps")
           if let problem = ClipUpscale.problem(
-            width: composition.width, height: composition.height, scale: upscale.scale,
+            width: composition.width, height: composition.height, scale: upscale.factor,
             method: method, variant: upscale.variant, weights: upscale.weights)
           {
             log("FAIL \(problem)")
             return finish()
           }
-          let url = URL(fileURLWithPath: directory).appending(path: "file-\(method.rawValue)-\(upscale.scale)x.mp4")
+          let url = URL(fileURLWithPath: directory).appending(path: "file-\(method.rawValue)-\(upscale.factor)x.mp4")
           let exportStarted = Date()
           model.queue(
             TimelineExportJob(
@@ -408,10 +560,12 @@ extension Automation {
       let layout = TimelineLayout(timeline, item: model.history.item(tensorId:))
       let none = value("--method") == "none"
       let method = value("--method").flatMap(ClipUpscale.Method.init(rawValue:)) ?? .system
+      let split = ClipUpscale.split(factor ?? (method == .system ? 4 : 2))
       let upscale = TimelineUpscale(
-        method: method, scale: value("--scale").flatMap(Int.init) ?? (method == .system ? 4 : 2),
+        method: method, scale: split.scale,
         variant: value("--variant").flatMap(FlashVSRFiles.Variant.init(rawValue:)) ?? .turbo,
-        weights: value("--weights").flatMap(ReCaVSRFiles.Weights.init(rawValue:)) ?? .full)
+        weights: value("--weights").flatMap(ReCaVSRFiles.Weights.init(rawValue:)) ?? .full,
+        fractionalScale: split.fractionalScale)
       do {
         var files: [URL] = []
         for segment in layout.segments {
@@ -436,10 +590,10 @@ extension Automation {
         }
         let size = upscale.outputSize(width: composition.width, height: composition.height)
         log(
-          "timeline \(timeline.name): \(composition.frameCount) frames at \(composition.width)x\(composition.height), runs \(composition.runs), \(method.rawValue) \(upscale.scale)x to \(size.width)x\(size.height), estimate \(Int(upscale.estimatedSeconds(frames: composition.frameCount, width: composition.width, height: composition.height)))s"
+          "timeline \(timeline.name): \(composition.frameCount) frames at \(composition.width)x\(composition.height), runs \(composition.runs), \(method.rawValue) \(upscale.factor)x to \(size.width)x\(size.height), estimate \(Int(upscale.estimatedSeconds(frames: composition.frameCount, width: composition.width, height: composition.height)))s"
         )
         let url = URL(fileURLWithPath: directory).appending(
-          path: "\(clip == nil ? "timeline" : "clip")-\(method.rawValue)-\(upscale.scale)x.mp4")
+          path: "\(clip == nil ? "timeline" : "clip")-\(method.rawValue)-\(upscale.factor)x.mp4")
         let exportStarted = Date()
         // Through the Queue, as Export Upscaled Video… runs it.
         model.queue(
@@ -659,6 +813,130 @@ extension Automation {
           "\(ok ? "PASS" : "FAIL") \(name): \"\(ours.0)\" -> \"\(ours.1)\""
             + (ok ? "" : " (expected \"\(theirs.0)\" -> \"\(theirs.1)\")"))
       }
+    }
+    try? manager.removeItem(at: root)
+    return failed
+  }
+  /// `count` frames of the video at `input` from frame `start` (at `size` when given) saved into
+  /// the open project as a clip of its own, made with the selected model's settings, for checks
+  /// that upscale a clip: an imported video isn't one (`HistoryItem.notUpscaled`).
+  @MainActor static func saveInputClip(
+    _ input: String, model: CreateModel, start: Int, count: Int, size: [Int]?
+  ) async throws -> HistoryItem {
+    let (images, fps) = try await Task.detached {
+      try readVideoFrames(input, start: start, limit: count, size: size)
+    }.value
+    let tensors = images.compactMap(ImageTensor.tensor(from:))
+    guard let first = images.first, tensors.count == images.count, var configuration = model.settings,
+          let file = model.selectedModel
+    else { throw ClipVideoError.noFrames }
+    configuration.width = first.width
+    configuration.height = first.height
+    let request = GenerationEngine.Request(
+      model: file, prompt: "a clip for an upscale check", negativePrompt: "", seed: 7, configuration: configuration)
+    var output = GenerationEngine.Output(frames: tensors)
+    output.framesPerSecond = fps
+    return try await model.history.save(output, request: request, startedAt: Date(), finishedAt: Date())
+  }
+
+  /// `--kandinsky-vsr-folder`'s folder, refused when it's in a models folder (they're never read
+  /// here); nil after logging why.
+  @MainActor static func kandinskyVSRFolder(_ folder: String, model: CreateModel, log: (String) -> Void) -> URL? {
+    let path = URL(fileURLWithPath: folder).standardizedFileURL.path
+    let modelFolders = ([model.modelsDirectory] + model.additionalModelsDirectories).map {
+      URL(fileURLWithPath: $0).standardizedFileURL.path
+    }
+    guard !modelFolders.contains(where: { path == $0 || path.hasPrefix($0 + "/") }) else {
+      log("FAIL --kandinsky-vsr-folder \(folder) is in a models folder; pass a copy or a scratch folder")
+      return nil
+    }
+    return URL(fileURLWithPath: path, isDirectory: true)
+  }
+
+  /// `--kandinsky-vsr-states`: each state of Kandinsky VSR's folder against what the video upscale
+  /// controls should show for each weights: the Download title and whether it's enabled, Make 8-bit
+  /// Copy's title and whether it's enabled, and the problem. Returns whether anything was wrong.
+  @MainActor static func kandinskyVSRStates(in root: URL, log: (String) -> Void) -> Bool {
+    typealias Files = KandinskyVSRFiles
+    let manager = FileManager.default
+    func sparse(_ path: String, _ bytes: Int64) throws {
+      let url = root.appending(path: path)
+      try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      manager.createFile(atPath: url.path, contents: nil)
+      let handle = try FileHandle(forWritingTo: url)
+      try handle.truncate(atOffset: UInt64(bytes))
+      try handle.close()
+    }
+    func bytes(_ count: Int64) -> String { ByteCountFormatter.string(fromByteCount: count, countStyle: .file) }
+    let companions = Files.companions.map { ($0.path, $0.bytes) }
+    let published = Files.required.map { ($0.path, $0.bytes) }
+    let all = Files.totalBytes, companionBytes = Files.companionBytes
+    let copy = KandinskyVSRDownload.eightBitBytes
+    let part: Int64 = 2_000_000_000
+    let download = "Download Kandinsky VSR"
+    let make = "Make 8-bit Copy"
+    let missing = KandinskyVSRFiles.Failure.missing.localizedDescription
+    let noCopy = KandinskyVSRFiles.Failure.missingEightBit.localizedDescription
+    let noCompanions = KandinskyVSRFiles.Failure.missingCompanions.localizedDescription
+    // A shown control: its title and whether it's enabled.
+    typealias Shown = (title: String, enabled: Bool)
+    // Name, files, then for Full and for 8-bit: Download, then the problem (nil: none); and Make 8-bit Copy.
+    let states: [(String, [(String, Int64)], (Shown, String?), (Shown, String?), Shown)] = [
+      ("nothing", [], (("\(download) (\(bytes(all)))", true), missing), (("\(download) (\(bytes(all)))", true), noCopy),
+       ("\(make) (\(bytes(copy)))", false)),
+      ("companions", companions, (("\(download) (\(bytes(all - companionBytes)))", true), missing),
+       (("\(download) (\(bytes(all - companionBytes)))", true), noCopy), ("\(make) (\(bytes(copy)))", false)),
+      ("the published files", published, (("\(download) (\(bytes(0)))", false), nil),
+       (("\(download) (\(bytes(0)))", false), noCopy), ("\(make) (\(bytes(copy)))", true)),
+      ("a stopped copy", published + [(Files.eightBitName + ".part", part)], (("\(download) (\(bytes(0)))", false), nil),
+       (("\(download) (\(bytes(0)))", false), noCopy), ("\(make) (\(bytes(copy - part)))", true)),
+      ("the 8-bit copy only", [(Files.eightBitName, copy)], (("\(download) (\(bytes(all)))", true), missing),
+       (("\(download) (\(bytes(companionBytes)))", true), noCompanions), ("\(make) (\(bytes(copy)))", false)),
+      ("the 8-bit copy and companions", companions + [(Files.eightBitName, copy)],
+       (("\(download) (\(bytes(all - companionBytes)))", true), missing), (("\(download) (\(bytes(0)))", false), nil),
+       ("\(make) (\(bytes(copy)))", false)),
+      ("everything", published + [(Files.eightBitName, copy)], (("\(download) (\(bytes(0)))", false), nil),
+       (("\(download) (\(bytes(0)))", false), nil), ("\(make) (\(bytes(copy)))", false)),
+    ]
+    let saved = Files.folderForChecks
+    defer {
+      Files.folderForChecks = saved
+      KandinskyVSRDownload.shared.refresh()
+    }
+    Files.folderForChecks = root
+    let kandinsky = KandinskyVSRDownload.shared
+    var failed = false
+    for (name, files, full, eightBit, copyButton) in states {
+      do {
+        try? manager.removeItem(at: root)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        for (path, size) in files { try sparse(path, size) }
+      } catch {
+        log("FAIL \(name): couldn't lay out the files: \(error.localizedDescription)")
+        failed = true
+        continue
+      }
+      kandinsky.refresh()
+      for (weights, (downloadButton, problem)) in zip(UpscaleWeights.allCases, [full, eightBit]) {
+        // As `UpscaleControls` decides them, on this Mac with no server.
+        let shown: Shown = (
+          UpscaleControls.kandinskyDownloadTitle(weights, kandinsky), (kandinsky.remaining[weights] ?? 0) > 0
+        )
+        let made = ClipUpscale.problem(
+          width: 768, height: 512, scale: 2, method: .kandinskyVSR, weights: weights,
+          kandinskyMissing: { kandinsky.missing[$0] })
+        let ok = shown == downloadButton && made == problem
+        if !ok { failed = true }
+        log(
+          "\(ok ? "PASS" : "FAIL") \(name), \(weights.title): \"\(shown.title)\" \(shown.enabled ? "enabled" : "disabled"), problem \(made ?? "none")"
+            + (ok ? "" : " (expected \"\(downloadButton.title)\" \(downloadButton.enabled ? "enabled" : "disabled"), \(problem ?? "none"))"))
+      }
+      let copyShown: Shown = (UpscaleControls.kandinskyCopyTitle(kandinsky), kandinsky.canMakeCopy)
+      let ok = copyShown == copyButton
+      if !ok { failed = true }
+      log(
+        "\(ok ? "PASS" : "FAIL") \(name): \"\(copyShown.title)\" \(copyShown.enabled ? "enabled" : "disabled")"
+          + (ok ? "" : " (expected \"\(copyButton.title)\" \(copyButton.enabled ? "enabled" : "disabled"))"))
     }
     try? manager.removeItem(at: root)
     return failed

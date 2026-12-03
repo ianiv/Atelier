@@ -136,6 +136,11 @@ nonisolated enum ProjectMapping {
     /// Empty Picture's step count (`empty_picture_steps`), only for a MiniMax H3 Image text-to-image
     /// step that ran with it (`ProjectMapping.takesEmptyPicture`). Draw Things has no such setting.
     var emptyPictureSteps: Int?
+    /// The step's size (`size`, width and height), only when it's off the 64-pixel grid the
+    /// node's `start_width`/`start_height` count in: an upscale to 864×576 (Kandinsky VSR's ×2.25)
+    /// or 1920×1080 would otherwise read back as 832×576 or 1920×1024, and a later upscale or
+    /// export would take that size. Draw Things reads the node's.
+    var size: [Int]?
 
     /// The band entry keys come from: above the audio tensors' (`Project.append`), so a key is
     /// never a tensor's id.
@@ -170,8 +175,9 @@ nonisolated enum ProjectMapping {
       timings: [Timing] = [], refine: RefineRecord? = nil, colorMatch: ColorMatch.Record? = nil,
       edit: Edit.Record? = nil, depthMap: DepthMap.Record? = nil, entryKey: Int64? = nil, entryMask: CanvasMask? = nil,
       inputEntry: Bool? = nil, sketch: Bool? = nil, scheduler: String? = nil, media: Media.Record? = nil,
-      selfRefine: SelfRefineRecord? = nil, emptyPictureSteps: Int? = nil
+      selfRefine: SelfRefineRecord? = nil, emptyPictureSteps: Int? = nil, size: [Int]? = nil
     ) {
+      self.size = size
       self.media = media
       self.selfRefine = selfRefine
       self.emptyPictureSteps = emptyPictureSteps
@@ -194,7 +200,7 @@ nonisolated enum ProjectMapping {
     private enum CodingKeys: String, CodingKey {
       case timings, duration, inputTensorId, parentTensorId, inputAudioId, refineRect, refineScale, refineOffset
       case refineMask, colorMatch, edit, depthMap, entryKey, entryMask, inputEntry, sketch, scheduler, media
-      case selfRefine, emptyPictureSteps
+      case selfRefine, emptyPictureSteps, size
     }
 
     /// Lenient past `duration`: a key that doesn't read (written by a later version, say) is left
@@ -224,6 +230,7 @@ nonisolated enum ProjectMapping {
       media = lenient(Media.Record.self, .media).flatMap { $0.isValid ? $0 : nil }
       selfRefine = lenient(SelfRefineRecord.self, .selfRefine).flatMap(\.validated)
       emptyPictureSteps = lenient(Int.self, .emptyPictureSteps).flatMap { (1...1_000).contains($0) ? $0 : nil }
+      size = lenient([Int].self, .size).flatMap { $0.count == 2 && $0.allSatisfy { (1...65_536).contains($0) } ? $0 : nil }
     }
 
     init?(_ bytes: [UInt8]) {
@@ -342,7 +349,8 @@ nonisolated enum ProjectMapping {
           ).validated : nil,
         emptyPictureSteps: takesEmptyPicture(
           model: step.model, hasInput: step.inputTensorId != nil, moodboardCount: step.moodboardCount)
-          && d.int("emptyPictureSteps", 0) > 0 ? min(d.int("emptyPictureSteps", 0), 1_000) : nil
+          && d.int("emptyPictureSteps", 0) > 0 ? min(d.int("emptyPictureSteps", 0), 1_000) : nil,
+        size: offGrid(width: d.int("width", 1024), height: d.int("height", 1024))
       ).bytes,
       teaCacheStart: i32("teaCacheStart", 5), teaCacheEnd: i32("teaCacheEnd", -1),
       teaCacheThreshold: d.float("teaCacheThreshold", 0.06), teaCache: d.bool("teaCache", false),
@@ -413,6 +421,19 @@ nonisolated enum ProjectMapping {
 
   /// A node's settings in the history dump format (`JSONValue.fields(of: configuration)`): MGK's
   /// field names, enums as their DataModels case names.
+  /// `[width, height]` when either is off the 64-pixel grid (`Profile.size`); nil when the node's
+  /// own fields hold them.
+  static func offGrid(width: Int, height: Int) -> [Int]? {
+    guard width > 0, height > 0, width % 64 != 0 || height % 64 != 0 else { return nil }
+    return [width, height]
+  }
+
+  /// The step's size: `Profile.size` when it has one, else the node's 64-pixel units.
+  static func size(of node: TensorHistoryNode, profile: Profile? = nil) -> (width: Int, height: Int) {
+    if let size = (profile ?? Profile(node.profileData))?.size { return (size[0], size[1]) }
+    return (Int(node.startWidth) * 64, Int(node.startHeight) * 64)
+  }
+
   static func dump(of node: TensorHistoryNode) -> [String: JSONValue] {
     func n<T: BinaryInteger>(_ value: T) -> JSONValue { .number(Double(value)) }
     func f(_ value: Float) -> JSONValue { JSONValue(value) }
@@ -420,6 +441,8 @@ nonisolated enum ProjectMapping {
     func e(_ value: Any?) -> JSONValue { value.map { JSONValue($0) } ?? .null }
     let causal = node.causalInferenceEnabled
     let profile = Profile(node.profileData)
+    // The settings keep the grid's size (Use Settings puts it in the inspector); the exact size,
+    // when off the grid, is the sidecar's (`size(of:)`).
     var dump: [String: JSONValue] = [
       "model": s(node.model),
       "width": n(Int(node.startWidth) * 64),

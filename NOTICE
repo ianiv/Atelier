@@ -84,6 +84,35 @@ can write an 8-bit copy of the transformer beside them, from the published trans
 INT8 ConvRot release (same license), which it downloads only to make the copy and then deletes.
 
 -------------------------------------------------------------------------------
+Kandinsky 6.0 VSR 2.0
+https://github.com/kandinskylab/kandinsky-video-sr
+https://huggingface.co/kandinskylab/Kandinsky-6.0-VSR-2.0-distilled2steps-Diffusers
+Copyright (c) 2026 kandinskylab
+Licensed under the MIT License:
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+  and associated documentation files (the "Software"), to deal in the Software without
+  restriction, including without limitation the rights to use, copy, modify, merge, publish,
+  distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+  Software is furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all copies or
+  substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+  BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+  NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+  DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+The video upscaler behind Upscale ▸ Kandinsky and Export Video's Kandinsky: the super-resolution
+DiT, the KVAE video autoencoder and the ×2/×4 latent upscalers, all in the bundle above (its
+Hugging Face page is MIT too). Atelier's version (Sources/Atelier/Upscale/Kandinsky/VSR) is
+written in Swift on the Draw Things engine, following the reference inference code. Atelier
+doesn't ship the weights; it downloads them, or you place them, in a "Kandinsky-VSR-2.0" folder of
+your models folder, and can write an 8-bit copy of the networks beside them.
+
+-------------------------------------------------------------------------------
 FLUX.1 autoencoder
 https://huggingface.co/black-forest-labs/FLUX.1-schnell
 Copyright Black Forest Labs. Licensed under the Apache License, Version 2.0.

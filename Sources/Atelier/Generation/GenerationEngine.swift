@@ -608,7 +608,8 @@ actor GenerationEngine {
   }
 
   /// Upscales a clip's `frames` as `request.upscale` says, to `request.configuration`'s size
-  /// (FlashVSR+ or ReCaVSR, with the request's seed) or by its scale (Apple Super Resolution).
+  /// (FlashVSR+ or ReCaVSR, with the request's seed) or by its scale (Apple Super Resolution,
+  /// Kandinsky VSR, which seeds each window's tiles from the request's seed).
   func upscale(
     _ request: Request, frames: [CGImage],
     progress: @escaping @Sendable (Progress) -> Void
@@ -666,6 +667,49 @@ actor GenerationEngine {
         ) { tensors.append($0) }
         return Output(frames: tensors)
       }
+    case .kandinskyVSR:
+      // A queued job may come from a saved queue or another device: its files may have gone, and
+      // its size is checked against this Mac's memory.
+      if let problem = ClipUpscale.problem(
+        width: first.width, height: first.height, scale: upscale.factor, method: .kandinskyVSR,
+        weights: upscale.weights ?? .full)
+      {
+        throw KandinskyVSRUpscaler.Failure.cantRun(problem)
+      }
+      guard let scale = ClipUpscale.kandinskyScale(upscale.factor) else { throw ProjectError.badImage }
+      // Every frame is here at once, as images, and every result until it's handed back: a clip
+      // upscale, or another device's export sent here. Its length is checked too, worded for
+      // either (the sheet already offered Export Video… for a clip too long here).
+      let budget = ClipUpscale.kandinskyVSRMemoryBudget
+      guard KandinskyVSRUpscaler.fits(
+        width: first.width, height: first.height, scale: scale, frames: frames.count, holdsClip: true, budget: budget)
+      else {
+        let most = KandinskyVSRUpscaler.clipFrameLimit(width: first.width, height: first.height, scale: scale, budget: budget)
+        throw KandinskyVSRUpscaler.Failure.cantRun(
+          "This video is too long for Kandinsky VSR on this Mac, which holds all its frames at once: about \(most) frames of this size fit. Upscale a shorter part.")
+      }
+      var job = KandinskyVSRUpscaler(
+        files: try KandinskyVSRFiles.forJob(upscale.weights ?? .full), width: first.width, height: first.height,
+        scale: scale, seed: UInt64(request.seed))
+      job.holdsClip = true
+      let upscaler = job
+      return try await onEngineQueue { shouldContinue in
+        var tensors: [Tensor<FloatType>] = []
+        // Once it's started, a network loading for the next pass doesn't send the Queue back to
+        // Preparing: it stays upscaling at the units done.
+        var started = false
+        try upscaler.run(
+          count: frames.count, frame: { FlashVSRImages.rgb(frames[$0]) },
+          // Every unit of its work (each window's encode, each tile's DiT and decode), weighted by
+          // time, so the Queue's time left follows it.
+          progress: { phase, done, total in
+            if phase == .upscaling { started = true }
+            progress(.state(started ? .generating(step: done, totalSteps: total) : .preparing))
+          },
+          shouldContinue: shouldContinue
+        ) { tensors.append($0) }
+        return Output(frames: tensors)
+      }
     }
   }
 
@@ -682,11 +726,10 @@ actor GenerationEngine {
         try await composition.writeWithSystemSuperResolution(to: url, codec: codec, scale: upscale.scale) {
           progress(Double($0) / frames)
         }
-      case .flashVSR, .recaVSR:
+      case .flashVSR, .recaVSR, .kandinskyVSR:
         try await self.onEngineQueue { shouldContinue in
-          try composition.writeStreamed(to: url, codec: codec, upscale: upscale, shouldContinue: shouldContinue) {
-            progress(Double($0) / frames)
-          }
+          try composition.writeStreamed(
+            to: url, codec: codec, upscale: upscale, shouldContinue: shouldContinue, progress: progress)
         }
       }
     }

@@ -3123,10 +3123,10 @@ final class CreateModel {
   }
 
   /// Queues upscaling `item`, a clip, `scale` times with `method` (FlashVSR+ as `variant`, ReCaVSR
-  /// with `weights`). The
-  /// result is a new clip after it, with its model, prompt, seed and settings at the new size.
+  /// and Kandinsky VSR with `weights`; ×2.25 only for Kandinsky VSR). The result is a new clip
+  /// after it, with its model, prompt, seed and settings at the new size.
   func upscale(
-    _ item: HistoryItem, method: ClipUpscale.Method, scale: Int,
+    _ item: HistoryItem, method: ClipUpscale.Method, scale: Double,
     variant: FlashVSRFiles.Variant = .turbo, weights: ReCaVSRFiles.Weights = .full, frameLimit: Int? = nil
   ) async {
     guard item.isVideo else { return }
@@ -3142,17 +3142,19 @@ final class CreateModel {
       return
     }
     SettingsRegistry.apply(dump: sidecar.configuration, to: &configuration)
-    let size = ClipUpscale.outputSize(
-      width: sidecar.width, height: sidecar.height, scale: scale, method: method)
+    let source = Self.clipSize(of: item)
+    let size = ClipUpscale.outputSize(width: source.width, height: source.height, scale: scale, method: method)
     configuration.width = size.width
     configuration.height = size.height
     var request = GenerationEngine.Request(
       model: model, prompt: sidecar.prompt, negativePrompt: sidecar.negativePrompt,
       seed: sidecar.seed, configuration: configuration)
     request.parentTensorId = HistoryStore.tip(of: item)
+    let split = ClipUpscale.split(scale)
     request.upscale = ClipUpscale(
-      method: method, scale: scale, sourceTensorId: item.tensorId, frameLimit: frameLimit,
-      variant: method == .flashVSR ? variant : nil, weights: method == .recaVSR ? weights : nil)
+      method: method, scale: split.scale, sourceTensorId: item.tensorId, frameLimit: frameLimit,
+      variant: method == .flashVSR ? variant : nil,
+      weights: method == .recaVSR || method == .kandinskyVSR ? weights : nil, fractionalScale: split.fractionalScale)
     statusNote = nil
     queue.append([request], currentTensorId: history.currentTensorId, target: target, project: history.project.name)
     runNext()
