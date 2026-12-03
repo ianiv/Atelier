@@ -70,6 +70,6 @@ Core flow:
 - **Pure SwiftUI.** All AppKit use is confined to `App/MacPlatform.swift`; Mac-vs-iPad modifier shims live in `App/PlatformViews.swift` (iPad counterparts in `iPadPlatform.swift`). Don't add AppKit/UIKit elsewhere. Platform differences use `#if os(macOS)` / `#if os(iOS)`; changes must build for both `mac` and `ipad-sim`.
 - The Mac target is macOS 26, so anything newer needs a fallback; the compiler reports it. `ARCHS` is arm64 for the Mac because below macOS 27 Xcode would also build Intel, which has no `Float16`.
 - Formatting: 2-space indent, no line limit (see `.swiftformat`). `redundantSelf` and `preferForLoop` are disabled deliberately — enabling them broke the build.
-- Doc comments explain *why* and name the engine code being followed; match that style.
+- Doc comments explain *why* the code is the way it is now and name the engine code being followed; match that style. Never comment on a change (what it replaced, what used to go wrong, which bug, report or commit it fixes): that goes in the commit message. Write a comment only when it tells a reader something the code doesn't.
 - User-facing docs live in `docs/` and `MCP.md`; update them when behavior they describe changes.
 - Releases: `set-version.sh` first, so builds from the tagged source (source zips have no git history) report the release's version; `release.sh` and `build.sh` set the build number to the commit count (Sparkle compares it); attach both the zip and `appcast.xml` to a `v<version>` GitHub release.
