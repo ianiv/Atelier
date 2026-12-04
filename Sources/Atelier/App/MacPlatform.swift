@@ -302,6 +302,62 @@ struct ShareAnchorView: NSViewRepresentable {
   }
 }
 
+/// Turns a mouse wheel's scrolling over the view it's behind into zooming (`View.onScrollWheelZoom`).
+/// SwiftUI reports no scroll wheel outside a scroll view, so this watches the window's events.
+/// Only a wheel's line-by-line scrolling counts: a trackpad's or Magic Mouse's precise scrolling
+/// goes on as before. Wheel forward zooms in whichever way scrolling is set to go. Over anything
+/// that scrolls (the moodboard column over the canvas) the wheel scrolls it.
+struct ScrollWheelZoom: NSViewRepresentable {
+  var action: (Double, CGPoint) -> Void
+
+  /// How much one line of wheel scrolling zooms by.
+  static let factorPerLine = 1.15
+
+  func makeNSView(context _: Context) -> Probe { Probe(action: action) }
+  func updateNSView(_ view: Probe, context _: Context) { view.action = action }
+
+  final class Probe: NSView {
+    var action: (Double, CGPoint) -> Void
+    private var monitor: Any?
+
+    init(action: @escaping (Double, CGPoint) -> Void) {
+      self.action = action
+      super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder _: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { true }
+
+    /// Only watches: clicks go to the view it's behind.
+    override func hitTest(_: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      if let monitor { NSEvent.removeMonitor(monitor) }
+      monitor = nil
+      guard window != nil else { return }
+      monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+        let zoomed = MainActor.assumeIsolated { self?.zoom(event) ?? false }
+        return zoomed ? nil : event
+      }
+    }
+
+    private func zoom(_ event: NSEvent) -> Bool {
+      guard !event.hasPreciseScrollingDeltas, event.scrollingDeltaY != 0,
+            let window, event.window === window, !isHiddenOrHasHiddenAncestor
+      else { return false }
+      let point = convert(event.locationInWindow, from: nil)
+      guard bounds.contains(point) else { return false }
+      if let hit = window.contentView?.hitTest(event.locationInWindow), hit.enclosingScrollView != nil { return false }
+      let lines = event.isDirectionInvertedFromDevice ? -event.scrollingDeltaY : event.scrollingDeltaY
+      action(pow(ScrollWheelZoom.factorPerLine, lines), point)
+      return true
+    }
+  }
+}
+
 /// The views Share pickers open at, by anchor id, held weakly: a view that goes away (a History
 /// cell scrolled off) drops out on its own. The newest view with an id wins.
 @MainActor

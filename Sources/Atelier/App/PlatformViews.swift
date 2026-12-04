@@ -169,6 +169,17 @@ extension View {
     #endif
   }
 
+  /// Zooms with a mouse's scroll wheel on the Mac (`ScrollWheelZoom`): `action` gets the factor to
+  /// scale by and the pointer's location in this view. A trackpad's scrolling isn't a wheel; it
+  /// pinches to zoom. iPad leaves the wheel alone.
+  func onScrollWheelZoom(perform action: @escaping (_ factor: Double, _ location: CGPoint) -> Void) -> some View {
+    #if os(macOS)
+      background(ScrollWheelZoom(action: action))
+    #else
+      self
+    #endif
+  }
+
   /// A tool's pointer over the image on the Mac (`ToolPointer`). iPad keeps its own pointer (the
   /// trackpad's dot is small and its shape isn't ours to change without UIKit); a brush's outline
   /// draws beside it.

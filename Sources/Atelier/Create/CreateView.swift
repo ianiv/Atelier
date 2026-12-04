@@ -385,6 +385,12 @@ struct CanvasView: View {
       .gesture(
         dragGesture(canvas, points: points, center: center, zoom: zoom, frame: frameRect, bounds: geometry.size)
           .simultaneously(with: zoomGesture(canvas, frame: frameRect, points: points, in: geometry.size)))
+      .onScrollWheelZoom { factor, location in
+        guard gestureStart == nil else { return }
+        canvas.zoom(
+          to: canvas.effectiveScale * factor,
+          around: CGPoint(x: (location.x - frameRect.midX) / points, y: (location.y - frameRect.midY) / points))
+      }
       #if os(macOS)
         .focusable(model.canPaintMask || model.canPaintColor)
         .focusEffectDisabled()

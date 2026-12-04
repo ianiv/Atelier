@@ -650,6 +650,12 @@ private struct EditPane: View {
           // Moving: no window renders start until the gesture ends; what's up is drawn scaled
           // and moved meanwhile.
           .updating($moving) { _, moving, _ in moving = true })
+      .onScrollWheelZoom { factor, location in
+        guard gestureStart == nil, !cropDrag.isDragging, !healDrag.isActive else { return }
+        canvas.zoom(
+          to: canvas.effectiveScale * factor,
+          around: CGPoint(x: location.x - geometry.size.width / 2, y: location.y - geometry.size.height / 2))
+      }
       #if os(macOS)
         .focusable(edit.tool != .move)
         .focusEffectDisabled()
