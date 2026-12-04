@@ -331,6 +331,13 @@ extension Automation {
       check(
         state?["fitted"] as? Bool == true && same(rect(state?["region"]), CGRect(x: 0, y: 0, width: width, height: height)),
         "fit shows the whole image")
+      state = try? await call("set_canvas_region", ["fill": true])
+      let fillScale = max(frame.width / width, frame.height / height)
+      let covered = CGSize(width: frame.width / fillScale, height: frame.height / fillScale)
+      check(
+        same(rect(state?["region"]), CGRect(x: (width - covered.width) / 2, y: (height - covered.height) / 2, width: covered.width, height: covered.height))
+          && state?["extends_past_image"] as? Bool == false,
+        "fill covers the frame with the image, centered (\(state?["region"] ?? "?"))")
       // size_to_region: a square region makes the output square, one undo step.
       state = try? await call("set_canvas_region", ["region": ["x": 0, "y": 0, "width": height, "height": height], "size_to_region": true])
       let square = model.settings.map { $0.width == $0.height } ?? false
@@ -344,6 +351,7 @@ extension Automation {
       await expectError("set_canvas_region", ["region": ["x": width + 50, "y": 0, "width": 10, "height": 10]], "overlap", "a region off the image")
       await expectError("set_canvas_region", ["fit": true, "actual_size": true], "one of", "two choices")
       await expectError("set_canvas_region", ["actual_size": true, "size_to_region": true], "size_to_region", "size_to_region without a region")
+      await expectError("set_canvas_region", ["fill": true, "size_to_region": true], "size_to_region", "size_to_region with fill")
 
       // get_create_screen's canvas, and set_create_screen's canvas fields.
       _ = try? await call("set_create_screen", ["merge_into_image": false, "canvas_mode": "generate"])

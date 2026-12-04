@@ -1140,7 +1140,7 @@ struct CanvasView: View {
       do {
         switch try await CanvasDrop.load(provider) {
         case .image(let image):
-          model.setCanvasImage(image.image, metadata: image.metadata)
+          model.setCanvasImage(image.image, metadata: image.metadata, filling: true)
         case .video(let url, let name):
           model.importVideo(url, name: name, moving: true)
         case nil: break

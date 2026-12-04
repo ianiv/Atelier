@@ -388,7 +388,8 @@ final class AgentTools {
         it does: an Edit run then regenerates just that region, at the frame's full resolution, \
         and with Merge into Image puts it back into the whole image. Pass one of: `region` \
         (source pixels from the top left; grown about its center to the frame's shape, never \
-        cropped), `fit`, `actual_size` (1 image pixel per frame pixel, keeping the center), or \
+        cropped), `fit`, `fill` (covering the frame, centered, the longer side cropped), \
+        `actual_size` (1 image pixel per frame pixel, keeping the center), or \
         `scale` (frame pixels per image pixel) with an optional `center`. The frame size stays \
         unless `size_to_region` is true. Returns the canvas, with the region the frame actually \
         shows: larger or smaller than asked when the zoom needed is outside 0.05×–32×. To frame \
@@ -403,6 +404,7 @@ final class AgentTools {
             "properties": ["x": ["type": "number"], "y": ["type": "number"], "width": ["type": "number"], "height": ["type": "number"]],
           ],
           "fit": ["type": "boolean", "description": "Fit the whole image in the frame."],
+          "fill": ["type": "boolean", "description": "Cover the frame with the image, centered, cropping its longer side (how images opened, pasted or dropped are placed)."],
           "actual_size": ["type": "boolean", "description": "Actual size, keeping what's in the middle."],
           "scale": ["type": "number", "description": "Frame pixels per image pixel, 0.05–32."],
           "center": ["type": "array", "items": ["type": "number"], "description": "With scale: the image point [x, y] to put in the middle of the frame. Default: what's there now."],
@@ -2314,13 +2316,14 @@ final class AgentTools {
     let sourceRect = CGRect(origin: .zero, size: sourceSize)
     let regionArgument = arguments["region"]
     let fit = arguments["fit"] as? Bool == true
+    let fill = arguments["fill"] as? Bool == true
     let actualSize = arguments["actual_size"] as? Bool == true
     let scale = Self.double(arguments["scale"])
-    guard [regionArgument != nil, fit, actualSize, scale != nil].filter(\.self).count == 1 else {
-      throw ToolError("Pass one of `region`, `fit`, `actual_size` or `scale`.")
+    guard [regionArgument != nil, fit, fill, actualSize, scale != nil].filter(\.self).count == 1 else {
+      throw ToolError("Pass one of `region`, `fit`, `fill`, `actual_size` or `scale`.")
     }
     let sizeToRegion = arguments["size_to_region"] as? Bool == true
-    if sizeToRegion, actualSize || scale != nil {
+    if sizeToRegion, fill || actualSize || scale != nil {
       throw ToolError("size_to_region goes with `region` or `fit`, which name the area to size the output to.")
     }
     var result: [String: Any] = [:]
@@ -2363,6 +2366,8 @@ final class AgentTools {
     } else if fit {
       size(to: sourceSize)
       create.canvas.zoomToFit()
+    } else if fill {
+      create.zoomCanvasToFill(image)
     } else if actualSize {
       create.canvas.zoom(to: 1)
     } else if let scale {

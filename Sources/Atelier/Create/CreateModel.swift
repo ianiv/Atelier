@@ -976,7 +976,7 @@ final class CreateModel {
         guard let frame = await whileLoadingCanvasImage({ await history.frame(index, of: item) }) else {
           return canvasImageDidNotLoad("The video's frame couldn't be read from its file.")
         }
-        setCanvasImage(frame)
+        setCanvasImage(frame, filling: true)
         canvasMode = .edit
       }
       return
@@ -996,7 +996,7 @@ final class CreateModel {
       showsFrame = true
       lastSavedTensorId = nil
       image = frame
-      canvas.zoomToFit()
+      zoomCanvasToFill(frame)
       canvasMode = .edit
       await restoreCanvasMask()
     }
@@ -1288,6 +1288,18 @@ final class CreateModel {
     return canEdit ? canvasMode : .generate
   }
 
+  /// Zooms the canvas so `image` covers the frame (`CanvasState.zoomToFill`). The canvas updates
+  /// its fit and fill scales only once it lays out a new image, so they're worked out here the way
+  /// it does, from the frame (the output size) and the image.
+  func zoomCanvasToFill(_ image: CGImage) {
+    let frame = settings.flatMap { $0.width > 0 && $0.height > 0 ? CGSize(width: $0.width, height: $0.height) : nil }
+      ?? CGSize(width: image.width, height: image.height)
+    let across = frame.width / Double(image.width), down = frame.height / Double(image.height)
+    canvas.fitScale = min(across, down)
+    canvas.fillScale = max(across, down)
+    canvas.zoomToFill()
+  }
+
   /// Puts an image from outside the project on the canvas, fitted to the frame (or covering it,
   /// `filling`), and switches to Edit so the next run starts from it. Settings it carries
   /// (`metadata`) can then be loaded.
@@ -1311,14 +1323,7 @@ final class CreateModel {
       statusNote = "This image carries its generation settings: Load Settings from Image applies them."
     }
     if filling {
-      // The canvas updates its fit and fill scales only once it lays out the new image, so they're
-      // worked out here the way it does, from the frame (the output size) and the image.
-      let frame = settings.flatMap { $0.width > 0 && $0.height > 0 ? CGSize(width: $0.width, height: $0.height) : nil }
-        ?? CGSize(width: newImage.width, height: newImage.height)
-      let across = frame.width / Double(newImage.width), down = frame.height / Double(newImage.height)
-      canvas.fitScale = min(across, down)
-      canvas.fillScale = max(across, down)
-      canvas.zoomToFill()
+      zoomCanvasToFill(newImage)
     } else {
       canvas.zoomToFit()
     }
@@ -1440,9 +1445,9 @@ final class CreateModel {
 
   func pasteImage() {
     if let data = Clipboard.imageData, let image = ImageLoader.image(from: data) {
-      setCanvasImage(image, metadata: ImageMetadata.embedded(in: data))
+      setCanvasImage(image, metadata: ImageMetadata.embedded(in: data), filling: true)
     } else if let url = Clipboard.fileURL, let image = ImageLoader.image(at: url) {
-      setCanvasImage(image, metadata: ImageMetadata.embedded(at: url))
+      setCanvasImage(image, metadata: ImageMetadata.embedded(at: url), filling: true)
     }
   }
 
@@ -1791,7 +1796,7 @@ final class CreateModel {
   /// stays as it was.
   func openThumbnail(_ image: CGImage, source: ThumbnailSource, undoManager: UndoManager?) {
     let mode = canvasMode
-    setCanvasImage(image)
+    setCanvasImage(image, filling: true)
     canvasMode = mode
     importedSettings = (image, source.metadata)
     loadCanvasImageSettings(undoManager: undoManager)

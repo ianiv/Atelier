@@ -965,7 +965,7 @@ private struct MoodboardThumbnail: View {
     .contextMenu {
       switch item.kind {
       case .image:
-        Button("Show on Canvas") { model.setCanvasImage(item.image) }
+        Button("Show on Canvas") { model.setCanvasImage(item.image, filling: true) }
       case .clip(let project, let tensorId):
         let clip = project == model.history.project.name ? model.history.item(tensorId: tensorId) : nil
         Button("Show on Canvas") { if let clip { model.show(clip) } }
