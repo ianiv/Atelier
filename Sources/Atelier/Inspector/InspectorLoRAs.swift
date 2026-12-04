@@ -207,8 +207,9 @@ struct LoRAEditor: View {
 }
 
 /// A LoRA's trigger words under its row, each a toggle: the ones on go in front of the prompt a run
-/// sends (`CreateModel.generationPrompts`). Disabled where they wouldn't be added: a JSON prompt,
-/// which text in front would break, or a LoRA the engine skips with this model (its row says so).
+/// sends (`CreateModel.generationPrompts`); each one's context menu copies it. Disabled where they
+/// wouldn't be added: a JSON prompt, which text in front would break, or a LoRA the engine skips
+/// with this model (its row says so).
 struct TriggerWordChips: View {
   let source: TriggerWords.Source
   /// The styled prompt, before any words go in.
@@ -235,9 +236,13 @@ struct TriggerWordChips: View {
           .controlSize(.small)
           .help(help(word, on: on))
           .accessibilityLabel("Trigger word \(word)")
+          .disabled(json || !source.applies)
+          // Outside `.disabled`, so a dimmed word can still be copied into a JSON prompt's caption.
+          .contextMenu {
+            Button("Copy Trigger", systemImage: "doc.on.doc") { Clipboard.copy(word) }
+          }
         }
       }
-      .disabled(json || !source.applies)
       if json {
         Text("Not added to a JSON prompt; put them in the caption.")
           .font(.caption).foregroundStyle(.secondary)
