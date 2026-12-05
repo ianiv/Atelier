@@ -229,23 +229,11 @@ extension ModelLibrary {
 
   // MARK: - Imports
 
-  /// Lists an imported model in `folder`'s custom.json and with the running engine. The first
-  /// folder goes through ModelZoo as it always has; another folder gets the entry written there
-  /// directly, since ModelZoo writes only to the first.
+  /// Lists an imported model in `folder`'s Atelier file (`ModelRegistry`), beside its files, and
+  /// with the running engine.
   func registerImported(_ specification: ModelZoo.Specification, in folder: URL) throws {
-    if isEngineFolder(folder) {
-      backUpModelRegistryOnce()
-      // custom.json resolves to ~/Documents/Models unless external URLs are preferred, which MGK
-      // leaves off. Prefer them just for this call (on the main thread, as the engine requires).
-      let preferred = ModelZoo.isExternalUrlsPreferred
-      ModelZoo.isExternalUrlsPreferred = true
-      ModelZoo.appendCustomSpecification(specification)
-      ModelZoo.isExternalUrlsPreferred = preferred
-    } else {
-      backUpModelRegistryOnce(in: folder)
-      try Self.addToCustomJSON(specification, in: folder)
-    }
-    Self.loadCustomSpecificationsNow(in: directories)
+    let entry = try ModelRegistry.entry(specification)
+    try Self.editRegistry(in: folder) { $0.upsert(entry, .model, origin: "imported") }
   }
 }
 

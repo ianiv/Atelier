@@ -75,12 +75,23 @@
           specification.autoencoder = file == one || file == copy ? vae : encoder
           specification.clipEncoder = encoder
           specification.additionalClipEncoders = nil
-          try? ModelLibrary.addToCustomJSON(specification, in: a)
+          if let entry = try? ModelRegistry.entry(specification) {
+            _ = try? ModelRegistry.edit(folder: a) { $0.upsert(entry, .model) }
+          }
         }
-        let loraJSON = loraFiles.enumerated().map { index, file in
-          #"{"name": "Batch Check \#(index + 1)", "file": "\#(file)", "prefix": "", "version": "sdxl_base_v0.9"}"#
+        for (index, file) in loraFiles.enumerated() {
+          let specification = LoRAZoo.Specification(name: "Batch Check \(index + 1)", file: file, prefix: "", version: .sdxlBase)
+          if let entry = try? ModelRegistry.entry(specification) { _ = try? ModelRegistry.edit(folder: a) { $0.upsert(entry, .lora) } }
         }
-        try? "[\(loraJSON.joined(separator: ","))]".write(to: a.appendingPathComponent("custom_lora.json"), atomically: true, encoding: .utf8)
+        // Draw Things' lists, which Atelier must never write: stand-ins checked byte for byte at the end.
+        var drawThingsLists: [URL: Data] = [:]
+        for folder in [a, b] {
+          for name in ["custom.json", "custom_lora.json"] {
+            let data = Data(#"[{"name": "Canary", "file": "batch_check_canary.ckpt", "version": "sdxl_base_v0.9", "prefix": ""}]"#.utf8)
+            fm.createFile(atPath: folder.appendingPathComponent(name).path, contents: data)
+            drawThingsLists[folder.appendingPathComponent(name)] = data
+          }
+        }
         await model.reloadModels()
         await library.refresh()
 
@@ -89,10 +100,8 @@
           await library.refresh()
         }
         func here(_ file: String, _ folder: URL) -> Bool { fm.fileExists(atPath: folder.appendingPathComponent(file).path) }
-        func registered(_ registry: String, _ folder: URL) -> [String] {
-          struct Entry: Decodable { var file: String }
-          let data = fm.contents(atPath: folder.appendingPathComponent(registry).path) ?? Data("[]".utf8)
-          return ((try? JSONDecoder().decode([Entry].self, from: data)) ?? []).map(\.file).sorted()
+        func registered(_ kind: ModelRegistry.Kind, _ folder: URL) -> [String] {
+          (((try? ModelRegistry.read(folder: folder)) ?? nil)?.entries(kind).compactMap(\.file) ?? []).filter { !$0.contains("canary") }.sorted()
         }
         @MainActor func entries(_ files: [String]) -> [MediaGenerationResolvedModel] {
           files.compactMap { file in library.catalog.first { $0.file == file } }
@@ -116,8 +125,8 @@
           batch.items[0].copied == [encoder] && batch.items[1].copied.isEmpty,
           "the shared encoder is copied once, by the first: \(batch.items.map(\.copied))")
         check(
-          batch.items.allSatisfy { !$0.moved.contains(encoder) } && batch.items.allSatisfy { $0.registry == "custom.json" },
-          "the encoder isn't moved, and both custom.json entries go")
+          batch.items.allSatisfy { !$0.moved.contains(encoder) } && batch.items.allSatisfy(\.movesEntry),
+          "the encoder isn't moved, and both entries in Atelier's list go")
         log(library.describe(batch))
         library.runMoves(batch)
         check(library.moving?.count == 2 && library.moving?.index == 0, "the move runs as one batch of 2")
@@ -132,7 +141,7 @@
         check(
           fm.contents(atPath: b.appendingPathComponent(two).path) == Data((0..<(3 << 20)).map { UInt8(truncatingIfNeeded: $0) }),
           "the moved file is intact")
-        check(registered("custom.json", b) == [two, three] && registered("custom.json", a) == [one, copy], "the entries moved")
+        check(registered(.model, b) == [two, three] && registered(.model, a) == [one, copy], "the entries moved")
 
         // Models already in B are left out of a later batch; one B has a copy of is skipped.
         // Create may pick model 1 after the reread and load it, which holds a move off.
@@ -160,7 +169,7 @@
           await wait()
           check(loraFiles.prefix(2).allSatisfy { here($0, b) && !here($0, a) }, "the LoRAs are in B")
           check(
-            registered("custom_lora.json", b) == Array(loraFiles.prefix(2)) && registered("custom_lora.json", a) == [loraFiles[2]],
+            registered(.lora, b) == Array(loraFiles.prefix(2)) && registered(.lora, a) == [loraFiles[2]],
             "their entries moved; the missing one's stayed")
         } else {
           check(false, "no LoRA plan: \(library.errorMessage ?? "")")
@@ -192,7 +201,7 @@
           "model 1 takes its VAE, which only its copy, also going, names: \(trash.items.map(\.companions))")
         check(ModelLibrary.trashTitle(trash) == "Move 4 models to the Trash?", "the title counts them")
         log(ModelLibrary.trashMessage(trash))
-        check(ModelLibrary.trashMessage(trash).contains("4 imported models are also removed from custom.json."), "the message says custom.json")
+        check(ModelLibrary.trashMessage(trash).contains("4 imported models are also removed from Atelier's model list."), "the message says Atelier's model list")
         // A locked file can't go to the Trash: the rest still do.
         let lockedURL = b.appendingPathComponent(three)
         try? fm.setAttributes([.immutable: true], ofItemAtPath: lockedURL.path)
@@ -205,8 +214,8 @@
         check(library.errorMessage?.hasPrefix("Couldn't move 1 of 4 to the Trash") == true, "one alert: \(library.errorMessage ?? "")")
         check(![one, copy, vae].contains { here($0, a) } && !here(two, b) && !here(two + "-tensordata", b), "their files went")
         check(here(encoder, a) && here(encoder, b), "the shared encoder stays")
-        check(registered("custom.json", a).isEmpty && registered("custom.json", b) == [three], "custom.json keeps only the one that stayed")
-        check(fm.fileExists(atPath: a.appendingPathComponent("custom.json.bak-atelier").path), "custom.json was backed up")
+        check(registered(.model, a).isEmpty && registered(.model, b) == [three], "the Atelier files keep only the one that stayed")
+        check(!fm.fileExists(atPath: a.appendingPathComponent("custom.json.bak-atelier").path), "no backup was written beside Draw Things' list")
         try? fm.setAttributes([.immutable: false], ofItemAtPath: lockedURL.path)
         locked = nil
         library.errorMessage = nil
@@ -218,27 +227,28 @@
         if let entry = remaining, let single = library.planTrash([entry]) {
           check(
             ModelLibrary.trashTitle(single) == "Move \(entry.name) to the Trash?"
-              && ModelLibrary.trashMessage(single).hasPrefix("\(three) is moved to the Trash and removed from custom.json."),
+              && ModelLibrary.trashMessage(single).hasPrefix("\(three) is moved to the Trash and removed from Atelier's model list."),
             "one model reads as before")
           trashed += await library.trash(single).trashedURLs
         }
-        check(!here(three, b) && registered("custom.json", b).isEmpty, "then it goes too")
+        check(!here(three, b) && registered(.model, b).isEmpty, "then it goes too")
 
         // LoRAs: the two in B and the one with no file, in one batch.
         let allLoRAs = library.loras.filter { loraFiles.contains($0.file) }
         if let loraTrash = library.planTrash(allLoRAs) {
           check(
-            loraTrash.items.count == 3 && ModelLibrary.trashMessage(loraTrash).contains("1 only loses its custom_lora.json entry"),
+            loraTrash.items.count == 3 && ModelLibrary.trashMessage(loraTrash).contains("1 only loses its entry in Atelier's model list"),
             "three LoRAs, one only an entry")
           let loraResult = library.trashLoRAs(loraTrash)
           trashed += loraResult.trashedURLs
           check(loraResult.failed.isEmpty && loraResult.trashed.count == 3, "all three went: \(loraResult.failed)")
           check(!loraFiles.contains { here($0, a) || here($0, b) }, "the LoRA files went")
-          check(registered("custom_lora.json", a).isEmpty && registered("custom_lora.json", b).isEmpty, "both custom_lora.json files are empty")
+          check(registered(.lora, a).isEmpty && registered(.lora, b).isEmpty, "both Atelier files list no LoRAs")
           check(!library.loras.contains { loraFiles.contains($0.file) }, "the list dropped them")
         } else {
           check(false, "no LoRA trash plan")
         }
+        check(drawThingsLists.allSatisfy { fm.contents(atPath: $0.key.path) == $0.value }, "Draw Things' lists in A and B are byte for byte as they were")
         finish()
       }
     }

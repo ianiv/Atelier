@@ -378,7 +378,7 @@ struct LoRAImportSheet: View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Import LoRAs").font(.headline)
       Text(
-        "Each file is converted into the folder below and added to its custom_lora.json. Leave the name empty to use the file name and the detected model family. The number after the trigger words is the scale factor, which multiplies the LoRA's effect; 1 keeps it as trained."
+        "Each file is converted into the folder below and listed in Atelier's model list there. Leave the name empty to use the file name and the detected model family. The number after the trigger words is the scale factor, which multiplies the LoRA's effect; 1 keeps it as trained."
       )
       .font(.callout).foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)

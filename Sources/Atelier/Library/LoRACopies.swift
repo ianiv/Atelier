@@ -1,15 +1,16 @@
 import Foundation
 
 extension ModelLibrary {
-  /// Draw Things' 8-bit conversion deletes the original LoRA's file but leaves its custom_lora.json
-  /// entry, and the copy's new entry has no trigger words. So a file that's gone and a file that's
+  /// Draw Things' 8-bit conversion deletes the original LoRA's file but leaves its entry in its
+  /// list, and the copy's new entry has no trigger words. So a file that's gone and a file that's
   /// here, in the same family with the same name apart from the precision, are one LoRA: it's shown
-  /// once, as the copy, with the original's trigger words if it has none. Only in memory: this
-  /// file is Draw Things' too, and saving an edit in the LoRAs screen is what writes them down.
+  /// once, as the copy, with the original's trigger words if it has none. Only in memory: saving
+  /// an edit in the LoRAs screen is what writes them down, in Atelier's file. A Draw Things
+  /// original without its file is listed only for this (`ModelRegistry.merge`).
   ///
   /// Each LoRA present takes the first missing one (in list order) that matches. The keys are
   /// worked out once per LoRA and the missing ones indexed by family and key, rather than comparing
-  /// every pair: with hundreds of each (a heavy Draw Things user's custom_lora.json) the pairwise
+  /// every pair: with hundreds of each (a heavy Draw Things user's LoRA list) the pairwise
   /// version took seconds.
   nonisolated static func linkingLoRACopies(_ loras: [LoRA]) -> [LoRA] {
     let present = loras.filter(\.isDownloaded)

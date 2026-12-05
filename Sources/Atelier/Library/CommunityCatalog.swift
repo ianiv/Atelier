@@ -18,7 +18,7 @@ enum CommunityCatalog {
 
   /// The list, once a fetch here has worked. Never the shipped copy.
   private static var fetched: [ModelZoo.Specification]?
-  /// What `ModelLibrary.loadCustomSpecifications(in:)` adds: empty unless MGK's fetch failed.
+  /// What `ModelLibrary.applyRegistries` adds: empty unless MGK's fetch failed.
   private(set) static var fallback: [ModelZoo.Specification] = []
   /// Counts the times `fallback` was filled, so a caller can tell the listing just changed.
   private(set) static var generation = 0

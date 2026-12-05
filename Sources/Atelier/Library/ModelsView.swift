@@ -178,7 +178,7 @@ struct ModelsView: View {
             Task { await library.refresh(rereadingModelLists: true) }
           }
           .disabled(library.isLoadingCatalog)
-          .help("Reload the model catalog, the models folder, custom.json and custom_lora.json")
+          .help("Reload the model catalog, the models folders and the model lists, Atelier's and Draw Things'")
         }
         ToolbarItem {
           Menu {
@@ -818,7 +818,7 @@ struct ModelImportSheet: View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Import Models").font(.headline)
       Text(
-        "Each checkpoint is converted into the folder below and added to its custom.json, then the text encoders and VAE it needs are downloaded there. Leave the name empty to use the file name."
+        "Each checkpoint is converted into the folder below and listed in Atelier's model list there, then the text encoders and VAE it needs are downloaded there. Leave the name empty to use the file name."
       )
       .font(.callout).foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)

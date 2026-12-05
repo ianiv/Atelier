@@ -2,7 +2,7 @@
 import Foundation
 @preconcurrency import ModelZoo
 
-/// LoRAs listed for more than one model family. custom_lora.json gives a LoRA one `version`, and
+/// LoRAs listed for more than one model family. A LoRA's entry gives it one `version`, and
 /// the engine applies a LoRA only to a model or refiner of that version (`LocalImageGenerator`
 /// filters with `LoRAZoo.versionForModel(file) == modelVersion`). MiniMax H3 Image and H3 video
 /// LoRAs have the same weight names and shapes, and the engine's `LoRAImporter` converts them the
@@ -12,13 +12,13 @@ import Foundation
 /// converted as H3 video works with both.
 ///
 /// Such a LoRA is listed once, as H3 video, with Atelier's own `atelier_also_versions` key naming
-/// the other version. Draw Things reads it as an H3 video LoRA, and drops the key whenever it
-/// writes the file itself (`LoRAZoo.appendCustomSpecification` encodes only its own fields), after
-/// which the LoRA is listed for H3 video only until it's imported again here. Before each run,
-/// `prepare` points the engine's entry for the LoRA (`LoRAZoo.overrideMapping`, looked up before
-/// custom_lora.json's) at the version of the run's model, so the engine's filter keeps it.
+/// the other version, in Atelier's file (`ModelRegistry`), which keeps it. The key also counts on
+/// an entry in a Draw Things list, but Draw Things drops it whenever it writes that list itself
+/// (`LoRAZoo.appendCustomSpecification` encodes only its own fields). Before each run, `prepare`
+/// points the engine's entry for the LoRA (`LoRAZoo.overrideMapping`, looked up before the
+/// lists') at the version of the run's model, so the engine's filter keeps it.
 nonisolated enum LoRAVersions {
-  /// The custom_lora.json key, a list of `ModelVersion` raw values.
+  /// The entry's key, a list of `ModelVersion` raw values.
   static let key = "atelier_also_versions"
 
   /// The only versions one LoRA may be listed for together. The key comes from a file anyone can
@@ -32,7 +32,7 @@ nonisolated enum LoRAVersions {
   /// LoRA import sheet's Model family, Draw Things import's Model Family). Not a `ModelVersion`.
   static let bothChoice = "atelier_minimax_h3_image_and_video"
 
-  /// A custom_lora.json entry as Atelier reads it: the engine's fields and the other versions it's
+  /// A LoRA entry as Atelier reads it: the engine's fields and the other versions it's
   /// listed for, already checked (`alsoVersions(primary:raw:)`).
   struct Entry {
     var specification: LoRAZoo.Specification
@@ -70,43 +70,15 @@ nonisolated enum LoRAVersions {
     return ([primary] + also).map(ModelLibrary.familyName).joined(separator: " and ")
   }
 
-  /// `specifications` as custom_lora.json entries, each keeping the `atelier_` keys of its file's
-  /// entry in `existing` (the file as it was): LoRAZoo's encoding knows only the engine's fields.
-  /// `setting` replaces one file's `key`, removing it when the list is empty.
-  static func entries(
-    _ specifications: [LoRAZoo.Specification], existing: [[String: Any]], setting: (file: String, also: [String])? = nil
-  ) throws -> [[String: Any]] {
-    var kept: [String: [String: Any]] = [:]
-    for entry in existing {
-      guard let file = entry["file"] as? String, kept[file] == nil else { continue }
-      kept[file] = entry.filter { $0.key.hasPrefix("atelier_") }
-    }
-    // Same encoding LoRAZoo uses for custom_lora.json.
-    let encoder = JSONEncoder()
-    encoder.keyEncodingStrategy = .convertToSnakeCase
-    return try specifications.map { specification in
-      guard var entry = try JSONSerialization.jsonObject(with: encoder.encode(specification)) as? [String: Any] else {
-        throw CocoaError(.coderInvalidValue)
-      }
-      for (key, value) in kept[specification.file] ?? [:] where entry[key] == nil {
-        entry[key] = value
-      }
-      if let setting, setting.file == specification.file {
-        entry[Self.key] = setting.also.isEmpty ? nil : setting.also
-      }
-      return entry
-    }
-  }
-
   // MARK: - The engine's entries
 
-  /// Each listed LoRA with other versions, by file, as `ModelLibrary.loadCustomLoRAs` last read
-  /// custom_lora.json.
+  /// Each listed LoRA with other versions, by file, as `ModelLibrary.applyRegistries` last set
+  /// them.
   @MainActor private static var listed: [String: Entry] = [:]
   /// The version `prepare` set in `LoRAZoo.overrideMapping` for each file it set.
   @MainActor private static var overridden: [String: String] = [:]
 
-  /// Takes the LoRAs `ModelLibrary.loadCustomLoRAs` read. Only the table changes: that can happen
+  /// Takes the LoRAs `ModelLibrary.applyRegistries` listed. Only the table changes: that can happen
   /// during a run (an import, a rename, Refresh), while the engine reads `LoRAZoo.overrideMapping`,
   /// so the engine's entries are brought up to date by the next `prepare`, between runs.
   @MainActor static func load(_ entries: [Entry]) {

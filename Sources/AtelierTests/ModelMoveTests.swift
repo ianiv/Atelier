@@ -14,12 +14,13 @@ struct ModelMoveTests {
   }
 
   private func move(
-    _ file: String, moved: [String], copied: [String] = [], registry: String? = nil, from source: URL, to destination: URL,
+    _ file: String, moved: [String], copied: [String] = [], movesEntry: Bool = false, kind: ModelLibrary.Move.Kind = .model,
+    from source: URL, to destination: URL,
     sameVolume: Bool
   ) -> ModelLibrary.Move {
     ModelLibrary.Move(
-      kind: .model, name: file, file: file, source: source, destination: destination, moved: moved, copied: copied,
-      registry: registry, movedBytes: 0, copiedBytes: 0, sameVolume: sameVolume)
+      kind: kind, name: file, file: file, source: source, destination: destination, moved: moved, copied: copied,
+      movesEntry: movesEntry, movedBytes: 0, copiedBytes: 0, sameVolume: sameVolume)
   }
 
   @Test func sharedFilesAreCopiedAndTheRestMoves() {
@@ -73,10 +74,12 @@ struct ModelMoveTests {
     write("weights", source.appending(path: "m.ckpt"))
     write("data", source.appending(path: "m.ckpt-tensordata"))
     write("encoder", source.appending(path: "te.ckpt"))
-    write(#"[{"file":"m.ckpt","name":"M","extra":1},{"file":"other.ckpt","name":"O"}]"#, source.appending(path: "custom.json"))
+    write(#"{"models": [{"file":"m.ckpt","name":"M","extra":1},{"file":"other.ckpt","name":"O"}]}"#, ModelRegistry.url(in: source))
+    let drawThings = #"[{"file":"m.ckpt","name":"Draw Things'"}]"#
+    write(drawThings, source.appending(path: "custom.json"))
     try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
     let plan = move(
-      "m.ckpt", moved: ["m.ckpt", "m.ckpt-tensordata"], copied: ["te.ckpt"], registry: "custom.json", from: source,
+      "m.ckpt", moved: ["m.ckpt", "m.ckpt-tensordata"], copied: ["te.ckpt"], movesEntry: true, from: source,
       to: destination, sameVolume: false)
     try await ModelLibrary.transfer(plan) { _ in }
     #expect(read(destination.appending(path: "m.ckpt")) == "weights")
@@ -85,11 +88,13 @@ struct ModelMoveTests {
     #expect(read(source.appending(path: "te.ckpt")) == "encoder")
     #expect(!FileManager.default.fileExists(atPath: source.appending(path: "m.ckpt").path))
     #expect(!FileManager.default.fileExists(atPath: source.appending(path: "m.ckpt-tensordata").path))
-    let moved = try JSONSerialization.jsonObject(with: Data(contentsOf: destination.appending(path: "custom.json"))) as? [[String: Any]]
-    let left = try JSONSerialization.jsonObject(with: Data(contentsOf: source.appending(path: "custom.json"))) as? [[String: Any]]
-    #expect(moved?.map { $0["file"] as? String } == ["m.ckpt"])
-    #expect(moved?.first?["extra"] as? Int == 1)
-    #expect(left?.map { $0["file"] as? String } == ["other.ckpt"])
+    let moved = try ModelRegistry.read(folder: destination)?.models
+    #expect(moved?.map(\.file) == ["m.ckpt"])
+    #expect(moved?.first?["extra"] == .number(1))
+    #expect(try ModelRegistry.read(folder: source)?.models.map(\.file) == ["other.ckpt"])
+    // Draw Things' list stays as it was, and nothing of its goes to the destination.
+    #expect(read(source.appending(path: "custom.json")) == drawThings)
+    #expect(!FileManager.default.fileExists(atPath: destination.appending(path: "custom.json").path))
     let leftovers = try FileManager.default.contentsOfDirectory(atPath: destination.path).filter { $0.hasSuffix(".part") }
     #expect(leftovers.isEmpty)
   }
@@ -99,14 +104,14 @@ struct ModelMoveTests {
     defer { try? FileManager.default.removeItem(at: root) }
     let source = root.appending(path: "A"), destination = root.appending(path: "B")
     write("lora", source.appending(path: "l.ckpt"))
-    write(#"[{"file":"z.ckpt","name":"Zed"}]"#, destination.appending(path: "custom_lora.json"))
-    write(#"[{"file":"l.ckpt","name":"Alpha"}]"#, source.appending(path: "custom_lora.json"))
-    let plan = move("l.ckpt", moved: ["l.ckpt"], registry: "custom_lora.json", from: source, to: destination, sameVolume: true)
+    write(#"{"loras": [{"file":"z.ckpt","name":"Zed"}]}"#, ModelRegistry.url(in: destination))
+    write(#"{"loras": [{"file":"l.ckpt","name":"Alpha"}]}"#, ModelRegistry.url(in: source))
+    let plan = move("l.ckpt", moved: ["l.ckpt"], movesEntry: true, kind: .lora, from: source, to: destination, sameVolume: true)
     try await ModelLibrary.transfer(plan) { _ in }
     #expect(read(destination.appending(path: "l.ckpt")) == "lora")
     #expect(!FileManager.default.fileExists(atPath: source.appending(path: "l.ckpt").path))
-    let entries = try JSONSerialization.jsonObject(with: Data(contentsOf: destination.appending(path: "custom_lora.json"))) as? [[String: Any]]
-    #expect(entries?.map { $0["name"] as? String } == ["Alpha", "Zed"])
+    #expect(try ModelRegistry.read(folder: destination)?.loras.map { $0["name"]?.string } == ["Zed", "Alpha"])
+    #expect(try ModelRegistry.read(folder: source)?.loras.isEmpty == true)
   }
 
   @Test func anUnreadableRegistryStopsTheMoveBeforeAnythingIsDeleted() async throws {
@@ -114,12 +119,13 @@ struct ModelMoveTests {
     defer { try? FileManager.default.removeItem(at: root) }
     let source = root.appending(path: "A"), destination = root.appending(path: "B")
     write("weights", source.appending(path: "m.ckpt"))
-    write(#"[{"file":"m.ckpt"}]"#, source.appending(path: "custom.json"))
-    write("not json", destination.appending(path: "custom.json"))
-    let plan = move("m.ckpt", moved: ["m.ckpt"], registry: "custom.json", from: source, to: destination, sameVolume: false)
+    write(#"{"models": [{"file":"m.ckpt"}]}"#, ModelRegistry.url(in: source))
+    write("not json", ModelRegistry.url(in: destination))
+    let plan = move("m.ckpt", moved: ["m.ckpt"], movesEntry: true, from: source, to: destination, sameVolume: false)
     await #expect(throws: ModelLibrary.MoveFailure.self) { try await ModelLibrary.transfer(plan) { _ in } }
     #expect(read(source.appending(path: "m.ckpt")) == "weights")
-    #expect(read(destination.appending(path: "custom.json")) == "not json")
+    #expect(read(ModelRegistry.url(in: destination)) == "not json")
+    #expect(try ModelRegistry.read(folder: source)?.models.map(\.file) == ["m.ckpt"])
   }
 
   @Test func aCancelledMoveLeavesTheSourceAndNoPartFiles() async throws {

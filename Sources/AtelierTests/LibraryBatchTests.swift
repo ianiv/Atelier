@@ -55,9 +55,13 @@ struct LibraryBatchTests {
     #expect(Library.trashTitle(model) == "Move Alpha to the Trash?")
     #expect(
       Library.trashMessage(model)
-        == "alpha_f16.ckpt is moved to the Trash and removed from custom.json. Shared files such as text encoders and VAEs stay in the models folder.")
+        == "alpha_f16.ckpt is moved to the Trash and removed from Atelier's model list. Shared files such as text encoders and VAEs stay in the models folder.")
     let lora = Library.TrashBatch(kind: .lora, items: [item("Style", registered: true)], skipped: [], bytes: 10)
-    #expect(Library.trashMessage(lora) == "style_f16.ckpt is moved to the Trash and removed from custom_lora.json.")
+    #expect(Library.trashMessage(lora) == "style_f16.ckpt is moved to the Trash and removed from Atelier's model list.")
+    var theirs = item("Theirs")
+    theirs.isDrawThingsListed = true
+    let drawThings = Library.TrashBatch(kind: .lora, items: [theirs], skipped: [], bytes: 10)
+    #expect(Library.trashMessage(drawThings) == "theirs_f16.ckpt is moved to the Trash. Draw Things' list is left as it is.")
   }
 
   @Test func severalItemsAreCountedWithWhatStays() {
@@ -68,8 +72,9 @@ struct LibraryBatchTests {
     #expect(Library.trashTitle(batch) == "Move 4 models to the Trash?")
     let message = Library.trashMessage(batch)
     #expect(message.contains("Their files, "))
-    #expect(message.contains("2 imported models are also removed from custom.json."))
-    #expect(message.contains("1 only loses its custom.json entry (its file is missing)."))
+    #expect(message.contains("2 imported models are also removed from Atelier's model list."))
+    #expect(message.contains("1 only loses its entry in Atelier's model list (its file is missing)."))
+    #expect(!message.contains("Draw Things"))
     #expect(message.contains("Shared files such as text encoders and VAEs stay"))
     #expect(message.hasSuffix("Not moved: SDXL Base (used by a queued job)."))
 
@@ -77,7 +82,7 @@ struct LibraryBatchTests {
       kind: .lora, items: [item("A", registered: true), item("B", registered: true, entryOnly: true), item("C", registered: true, entryOnly: true)],
       skipped: [], bytes: 0)
     #expect(Library.trashTitle(loras) == "Move 3 LoRAs to the Trash?")
-    #expect(Library.trashMessage(loras).contains("2 only lose their custom_lora.json entries (their files are missing)."))
+    #expect(Library.trashMessage(loras).contains("2 only lose their entries in Atelier's model list (their files are missing)."))
     #expect(!Library.trashMessage(loras).contains("Shared files"))
   }
 

@@ -281,17 +281,15 @@ struct DrawThingsImportTests {
     let existing = #"[{"file": "other.ckpt", "field_this_engine_does_not_know": 7}]"#
     try Data(existing.utf8).write(to: models.appendingPathComponent("custom.json"))
     let template = try #require(DrawThingsImporter.templates(from: catalog())[ModelVersion.zImage.rawValue])
-    try ModelLibrary.addToCustomJSON(ModelLibrary.specification(for: "mine_f16.ckpt", template: template), in: models)
+    let entry = try ModelRegistry.entry(ModelLibrary.specification(for: "mine_f16.ckpt", template: template))
+    try ModelRegistry.edit(folder: models) { $0.upsert(entry, .model, origin: "listed") }
     // Again, as choosing another family would: it replaces the entry.
-    try ModelLibrary.addToCustomJSON(ModelLibrary.specification(for: "mine_f16.ckpt", template: template), in: models)
-    let data = try Data(contentsOf: models.appendingPathComponent("custom.json"))
-    let raw = try #require(JSONSerialization.jsonObject(with: data) as? [[String: Any]])
-    #expect(raw.compactMap { $0["file"] as? String } == ["other.ckpt", "mine_f16.ckpt"])
-    #expect(raw[0]["field_this_engine_does_not_know"] as? Int == 7)
-    let decoder = JSONDecoder()
-    decoder.keyDecodingStrategy = .convertFromSnakeCase
-    let entries = try decoder.decode([FailableDecodable<ModelZoo.Specification>].self, from: data).compactMap(\.value)
-    let mine = try #require(entries.first { $0.file == "mine_f16.ckpt" })
+    try ModelRegistry.edit(folder: models) { $0.upsert(entry, .model, origin: "listed") }
+    // Draw Things' list is left as it was.
+    #expect(String(decoding: try Data(contentsOf: models.appendingPathComponent("custom.json")), as: UTF8.self) == existing)
+    let file = try #require(try ModelRegistry.read(folder: models))
+    #expect(file.models.compactMap(\.file) == ["mine_f16.ckpt"])
+    let mine = try #require(ModelRegistry.decodeModels(file.models).first ?? nil)
     #expect(mine.version == .zImage)
     #expect(mine.name == "mine_f16")
     #expect(mine.textEncoder == template.textEncoder)

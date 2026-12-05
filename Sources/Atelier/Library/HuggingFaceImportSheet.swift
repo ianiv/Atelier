@@ -35,7 +35,7 @@ struct HuggingFaceImportSheet: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Import from Hugging Face").font(.headline)
-      Text("Paste a link to a model repo, a folder in it or one of its files. The file is downloaded, then imported as usual: converted into the folder below and listed in its custom.json.")
+      Text("Paste a link to a model repo, a folder in it or one of its files. The file is downloaded, then imported as usual: converted into the folder below and listed in Atelier's model list there.")
         .font(.callout).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
       linkRow

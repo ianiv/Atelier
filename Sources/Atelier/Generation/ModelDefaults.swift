@@ -36,7 +36,7 @@ nonisolated enum ModelDefaults {
   /// `downloadSources`, on Hugging Face: neither ModelZoo's built-in list nor models.drawthings.ai
   /// has them, and draw-things-cli can't resolve
   /// them without an entry of its own either. Added to `ModelZoo.availableSpecifications` by
-  /// `ModelLibrary.loadCustomSpecifications(in:)`, unless a catalog or custom.json has the file.
+  /// `ModelLibrary.applyRegistries`, unless a catalog or a model list has the file.
   static var uncatalogedSpecifications: [ModelZoo.Specification] {
     [
       longCatSpecification(name: "LongCat-Video Avatar 1.5 DMD (8-bit S)", file: "longcat_video_avatar_1.5_dmd_i8x.ckpt"),

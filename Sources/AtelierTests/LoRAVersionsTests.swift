@@ -31,7 +31,7 @@ struct LoRAVersionsTests {
     #expect(LoRAVersions.alsoVersions(primary: h3, raw: [h3Image, 3] as [Any]).isEmpty)
   }
 
-  @Test func entriesAreReadLeniently() {
+  @Test func entriesAreReadLeniently() throws {
     let json = """
     [
       {"name": "Both", "file": "both_lora_f16.ckpt", "prefix": "", "version": "minimax_h3", "atelier_also_versions": ["minimax_h3_image"]},
@@ -41,9 +41,10 @@ struct LoRAVersionsTests {
       {"name": "Video", "file": "video_lora_f16.ckpt", "prefix": "", "version": "minimax_h3", "is_lo_ha": false}
     ]
     """
-    let entries = ModelLibrary.loraEntries(from: Data(json.utf8))
-    #expect(entries.map(\.specification.file) == ["both_lora_f16.ckpt", "broken_lora_f16.ckpt", "flux_lora_f16.ckpt", "video_lora_f16.ckpt"])
-    #expect(entries.map(\.also) == [[h3Image], [], [], []])
+    let entries = try #require(ModelRegistry.parseDrawThingsList(Data(json.utf8)))
+    let decoded = ModelRegistry.decodeLoRAs(entries).compactMap(\.self)
+    #expect(decoded.map(\.specification.file) == ["both_lora_f16.ckpt", "broken_lora_f16.ckpt", "flux_lora_f16.ckpt", "video_lora_f16.ckpt"])
+    #expect(decoded.map(\.also) == [[h3Image], [], [], []])
   }
 
   // MARK: - The run's version
@@ -137,79 +138,42 @@ struct LoRAVersionsTests {
     #expect(ModelVersion(rawValue: LoRAVersions.bothChoice) == nil)
   }
 
-  // MARK: - Writing custom_lora.json
-
-  @Test func rewritingKeepsTheKey() throws {
-    let existing: [[String: Any]] = [
-      ["name": "Both", "file": "both.ckpt", "prefix": "", "version": h3, LoRAVersions.key: [h3Image], "atelier_other": 1, "unknown": true],
-      ["name": "Video", "file": "video.ckpt", "prefix": "", "version": h3],
-    ]
-    let both = LoRAZoo.Specification(name: "Both", file: "both.ckpt", prefix: "", version: .minimaxH3)
-    let video = LoRAZoo.Specification(name: "Video", file: "video.ckpt", prefix: "", version: .minimaxH3)
-    let added = LoRAZoo.Specification(name: "Added", file: "added.ckpt", prefix: "", version: .flux1)
-
-    // Another entry added: both keep theirs; only Atelier's keys carry over.
-    let afterAdd = try LoRAVersions.entries([added, both, video], existing: existing)
-    #expect(afterAdd[1][LoRAVersions.key] as? [String] == [h3Image])
-    #expect(afterAdd[1]["atelier_other"] as? Int == 1)
-    #expect(afterAdd[1]["unknown"] == nil)
-    #expect(afterAdd[0][LoRAVersions.key] == nil && afterAdd[2][LoRAVersions.key] == nil)
-
-    // A rename (no `setting`) keeps it too.
-    var renamed = both
-    renamed.name = "Renamed"
-    renamed.prefix = "word"
-    let afterRename = try LoRAVersions.entries([renamed, video], existing: existing)
-    #expect(afterRename[0]["name"] as? String == "Renamed")
-    #expect(afterRename[0]["prefix"] as? String == "word")
-    #expect(afterRename[0][LoRAVersions.key] as? [String] == [h3Image])
-
-    // Setting it adds or removes it for that file only.
-    let set = try LoRAVersions.entries([both, video], existing: existing, setting: ("video.ckpt", [h3Image]))
-    #expect(set[1][LoRAVersions.key] as? [String] == [h3Image])
-    #expect(set[0][LoRAVersions.key] as? [String] == [h3Image])
-    let cleared = try LoRAVersions.entries([both, video], existing: existing, setting: ("both.ckpt", []))
-    #expect(cleared[0][LoRAVersions.key] == nil)
-
-    // Read back as written.
-    let data = try JSONSerialization.data(withJSONObject: afterRename)
-    #expect(ModelLibrary.loraEntries(from: data).map(\.also) == [[h3Image], []])
-  }
+  // MARK: - Writing Atelier's file
 
   @Test func registeringInAFolderKeepsOtherEntriesKeys() throws {
     try withTestFolder { folder in
-      let url = folder.appendingPathComponent("custom_lora.json")
       let json = """
-      [
-        {"name": "Both", "file": "both.ckpt", "prefix": "", "version": "minimax_h3", "atelier_also_versions": ["minimax_h3_image"], "atelier_note": "kept"},
+      {"loras": [
+        {"name": "Both", "file": "both.ckpt", "prefix": "", "version": "minimax_h3", "atelier_also_versions": ["minimax_h3_image"], "atelier_note": "kept", "unknown": true},
         "not an entry",
         {"name": "Video", "file": "video.ckpt", "prefix": "", "version": "minimax_h3"}
-      ]
+      ]}
       """
-      try Data(json.utf8).write(to: url)
+      try Data(json.utf8).write(to: ModelRegistry.url(in: folder))
+      let added = try ModelRegistry.entry(LoRAZoo.Specification(name: "Added", file: "added.ckpt", prefix: "", version: .minimaxH3))
+      // A new LoRA listed: the others are kept as written, the stray element too.
+      try ModelRegistry.edit(folder: folder) { $0.upsert(added, .lora, alsoVersions: [h3Image]) }
+      var file = try #require(try ModelRegistry.read(folder: folder))
+      #expect(file.loras.map(\.file) == ["both.ckpt", nil, "video.ckpt", "added.ckpt"])
+      #expect(file.loras[1] == .string("not an entry"))
+      #expect(file.loras[0]["unknown"] == .bool(true))
+      #expect(ModelRegistry.decodeLoRAs(file.loras).map { $0?.also } == [[h3Image], nil, [], [h3Image]])
 
-      // A new LoRA listed: the others keep their Atelier keys, the stray element goes.
-      try ModelLibrary.writeLoRAEntry(
-        LoRAZoo.Specification(name: "Added", file: "added.ckpt", prefix: "", version: .minimaxH3), alsoVersions: [h3Image], in: folder)
-      var entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
-      #expect(entries.map { $0["file"] as? String } == ["added.ckpt", "both.ckpt", "video.ckpt"])
-      #expect(entries[0][LoRAVersions.key] as? [String] == [h3Image])
-      #expect(entries[1][LoRAVersions.key] as? [String] == [h3Image])
-      #expect(entries[1]["atelier_note"] as? String == "kept")
-      #expect(entries[2][LoRAVersions.key] == nil)
-
-      // A rename (no versions given) keeps its own key.
-      try ModelLibrary.writeLoRAEntry(
-        LoRAZoo.Specification(name: "Zed", file: "both.ckpt", prefix: "word", version: .minimaxH3), in: folder)
-      entries = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
-      #expect(entries.map { $0["file"] as? String } == ["added.ckpt", "video.ckpt", "both.ckpt"])
-      #expect(entries[2][LoRAVersions.key] as? [String] == [h3Image])
-      #expect(entries[2]["atelier_note"] as? String == "kept")
-      #expect(ModelLibrary.readLoRAEntries(in: folder).map(\.also) == [[h3Image], [], [h3Image]])
+      // A rename (no versions given) keeps its own key and the rest of the entry.
+      let renamed = try ModelRegistry.entry(LoRAZoo.Specification(name: "Zed", file: "both.ckpt", prefix: "word", version: .minimaxH3))
+      try ModelRegistry.edit(folder: folder) { $0.upsert(renamed, .lora) }
+      file = try #require(try ModelRegistry.read(folder: folder))
+      #expect(file.loras[0]["name"] == .string("Zed"))
+      #expect(file.loras[0][LoRAVersions.key] == .array([.string(h3Image)]))
+      #expect(file.loras[0]["atelier_note"] == .string("kept"))
+      // Setting none removes it for that file only.
+      try ModelRegistry.edit(folder: folder) { $0.upsert(renamed, .lora, alsoVersions: []) }
+      file = try #require(try ModelRegistry.read(folder: folder))
+      #expect(ModelRegistry.decodeLoRAs(file.loras).map { $0?.also } == [[], nil, [], [h3Image]])
     }
   }
 
-  @Test func aStrayElementCostsOnlyItself() {
+  @Test func aStrayElementCostsOnlyItself() throws {
     let json = """
     [
       {"name": "Both", "file": "both.ckpt", "prefix": "", "version": "minimax_h3", "atelier_also_versions": ["minimax_h3_image"]},
@@ -218,9 +182,10 @@ struct LoRAVersionsTests {
       {"name": "Image", "file": "image.ckpt", "prefix": "", "version": "minimax_h3_image", "atelier_also_versions": ["minimax_h3"]}
     ]
     """
-    let entries = ModelLibrary.loraEntries(from: Data(json.utf8))
-    #expect(entries.map(\.specification.file) == ["both.ckpt", "image.ckpt"])
-    #expect(entries.map(\.also) == [[h3Image], [h3]])
+    let entries = try #require(ModelRegistry.parseDrawThingsList(Data(json.utf8)))
+    let decoded = ModelRegistry.decodeLoRAs(entries).compactMap(\.self)
+    #expect(decoded.map(\.specification.file) == ["both.ckpt", "image.ckpt"])
+    #expect(decoded.map(\.also) == [[h3Image], [h3]])
   }
 
   // MARK: - Remote

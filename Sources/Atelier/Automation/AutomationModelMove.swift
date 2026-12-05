@@ -61,10 +61,20 @@
           specification.autoencoder = file == moving ? vae : encoder
           specification.clipEncoder = encoder
           specification.additionalClipEncoders = nil
-          try? ModelLibrary.addToCustomJSON(specification, in: a)
+          if let entry = try? ModelRegistry.entry(specification) { _ = try? ModelRegistry.edit(folder: a) { $0.upsert(entry, .model) } }
         }
-        try? #"[{"name": "Move Check", "file": "\#(lora)", "prefix": "", "version": "sdxl_base_v0.9"}]"#.write(
-          to: a.appendingPathComponent("custom_lora.json"), atomically: true, encoding: .utf8)
+        if let entry = try? ModelRegistry.entry(LoRAZoo.Specification(name: "Move Check", file: lora, prefix: "", version: .sdxlBase)) {
+          _ = try? ModelRegistry.edit(folder: a) { $0.upsert(entry, .lora) }
+        }
+        // Draw Things' lists, which Atelier must never write: stand-ins checked byte for byte at the end.
+        var drawThingsLists: [URL: Data] = [:]
+        for folder in [a, b] {
+          for name in ["custom.json", "custom_lora.json"] {
+            let data = Data(#"[{"name": "Canary", "file": "move_check_canary.ckpt", "version": "sdxl_base_v0.9", "prefix": ""}]"#.utf8)
+            fm.createFile(atPath: folder.appendingPathComponent(name).path, contents: data)
+            drawThingsLists[folder.appendingPathComponent(name)] = data
+          }
+        }
         await model.reloadModels()
         await library.refresh()
 
@@ -73,10 +83,8 @@
           await library.refresh()
         }
         func here(_ file: String, _ folder: URL) -> Bool { fm.fileExists(atPath: folder.appendingPathComponent(file).path) }
-        func registered(_ registry: String, _ folder: URL) -> [String] {
-          struct Entry: Decodable { var file: String }
-          let data = fm.contents(atPath: folder.appendingPathComponent(registry).path) ?? Data("[]".utf8)
-          return ((try? JSONDecoder().decode([Entry].self, from: data)) ?? []).map(\.file)
+        func registered(_ kind: ModelRegistry.Kind, _ folder: URL) -> [String] {
+          (((try? ModelRegistry.read(folder: folder)) ?? nil)?.entries(kind).compactMap(\.file) ?? []).filter { !$0.contains("canary") }
         }
 
         guard let entry = library.catalog.first(where: { $0.file == moving }) else {
@@ -90,7 +98,7 @@
           return finish()
         }
         check(
-          Set(plan.moved) == [moving, moving + "-tensordata", vae] && plan.copied == [encoder] && plan.registry == "custom.json",
+          Set(plan.moved) == [moving, moving + "-tensordata", vae] && plan.copied == [encoder] && plan.movesEntry,
           "the plan moves the model and its VAE and copies the shared encoder: \(plan.moved), \(plan.copied)")
         log(library.describe(plan))
         library.runMove(plan)
@@ -104,11 +112,11 @@
         check(
           fm.contents(atPath: b.appendingPathComponent(moving).path) == Data((0..<(3 << 20)).map { UInt8(truncatingIfNeeded: $0) }),
           "the moved file is intact")
-        check(registered("custom.json", b) == [moving] && registered("custom.json", a) == [other], "the custom.json entry moved")
+        check(registered(.model, b) == [moving] && registered(.model, a) == [other], "the entry in Atelier's list moved")
         check(library.folders[moving]?.standardizedFileURL == b.standardizedFileURL, "the library lists the model in B")
         check(ModelZoo.specificationForModel(moving) != nil, "the engine still knows the model")
         check(ModelZoo.isModelDownloaded(moving, memorizedBy: []), "the engine finds the model")
-        check(fm.fileExists(atPath: a.appendingPathComponent("custom.json.bak-atelier").path), "A's custom.json was backed up")
+        check(!fm.fileExists(atPath: a.appendingPathComponent("custom.json.bak-atelier").path), "no backup was written beside Draw Things' list")
 
         guard let loraEntry = library.loras.first(where: { $0.file == lora }),
               let loraPlan = library.planMove(loraEntry, to: b)
@@ -119,7 +127,7 @@
         library.runMove(loraPlan)
         await wait()
         check(here(lora, b) && !here(lora, a), "the LoRA moved to B")
-        check(registered("custom_lora.json", b) == [lora] && registered("custom_lora.json", a).isEmpty, "its entry moved")
+        check(registered(.lora, b) == [lora] && registered(.lora, a).isEmpty, "its entry moved")
         check(
           library.loras.first { $0.file == lora }?.folder?.standardizedFileURL == b.standardizedFileURL,
           "the library lists the LoRA in B")
@@ -128,8 +136,9 @@
           library.runMove(back)
           await wait()
         }
-        check(here(lora, a) && !here(lora, b) && registered("custom_lora.json", a) == [lora], "the LoRA moved back")
+        check(here(lora, a) && !here(lora, b) && registered(.lora, a) == [lora], "the LoRA moved back")
         check(library.planMove(entry, to: b) == nil, "a folder that has the file can't be chosen again")
+        check(drawThingsLists.allSatisfy { fm.contents(atPath: $0.key.path) == $0.value }, "Draw Things' lists in A and B are byte for byte as they were")
         finish()
       }
     }

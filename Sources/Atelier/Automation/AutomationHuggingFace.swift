@@ -243,8 +243,9 @@
               library.runImports(version: nil, asksH3: false)
               await waitUntil { !library.isImporting }
               if let message = library.errorMessage { log("FAIL import: \(message)") }
-              let registry = fm.contents(atPath: scratch.appendingPathComponent("custom_lora.json").path).flatMap { String(data: $0, encoding: .utf8) } ?? ""
-              check(registry.contains("lcm-lora-sdv1-5"), "listed in SCRATCH's custom_lora.json")
+              let registry = fm.contents(atPath: ModelRegistry.url(in: scratch).path).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+              check(registry.contains("lcm-lora-sdv1-5"), "listed in SCRATCH's Atelier file")
+              check(!fm.fileExists(atPath: scratch.appendingPathComponent("custom_lora.json").path), "no custom_lora.json was written")
               check(library.loras.contains { $0.file.hasPrefix("lcm_lora_sdv1_5") && $0.source.folder.standardizedFileURL.path == scratch.path }, "the LoRA is in the library")
               check(!fm.fileExists(atPath: key), "the staging folder is deleted after the import")
             }
@@ -273,20 +274,21 @@
                 library.runModelImports()
                 await waitUntil { !library.isImportingModels }
                 if let message = library.errorMessage { log("  import message: \(message)") }
-                let registry = fm.contents(atPath: scratch.appendingPathComponent("custom.json").path).flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                check(registry.contains("stable-diffusion-v1-5"), "listed in SCRATCH's custom.json")
+                let registry = fm.contents(atPath: ModelRegistry.url(in: scratch).path).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                check(registry.contains("stable-diffusion-v1-5"), "listed in SCRATCH's Atelier file")
+                check(!fm.fileExists(atPath: scratch.appendingPathComponent("custom.json").path), "no custom.json was written")
                 check(!fm.fileExists(atPath: key), "the staging folder is deleted after the import")
                 await waitUntil { library.downloads.isEmpty }
                 // The file is named by the importer (stable_diffusion_v1_5_f16.ckpt); take it from
                 // the registry rather than guess.
-                if let file = ModelLibrary.readCustomModels(in: scratch).first,
+                if let file = ModelLibrary.atelierModels(in: scratch).first,
                    let specification = ModelZoo.specificationForModel(file)
                 {
                   log("  imported as \(file)")
                   let missing = ModelZoo.filesToDownload(specification).map(\.file).filter { !fm.fileExists(atPath: scratch.appendingPathComponent($0).path) }
                   check(missing.isEmpty, "its text encoder and VAE downloaded into SCRATCH (missing: \(missing))")
                 } else {
-                  log("FAIL the imported model isn't in SCRATCH's custom.json or the engine doesn't know it")
+                  log("FAIL the imported model isn't in SCRATCH's Atelier file or the engine doesn't know it")
                 }
               }
             }
@@ -370,7 +372,7 @@
             check(fm.fileExists(atPath: scratch.appendingPathComponent(Fibo2TextEncoderImporter.file).path), "the text encoder was converted into SCRATCH")
             check(!fm.fileExists(atPath: key), "the staging folder is deleted after the import")
             await waitUntil { library.downloads.isEmpty }
-            if let file = ModelLibrary.readCustomModels(in: scratch).first,
+            if let file = ModelLibrary.atelierModels(in: scratch).first,
                let specification = ModelZoo.specificationForModel(file)
             {
               log("  imported as \(file)")
@@ -378,7 +380,7 @@
               let missing = ModelZoo.filesToDownload(specification).map(\.file).filter { !fm.fileExists(atPath: scratch.appendingPathComponent($0).path) }
               check(missing.isEmpty, "everything it needs is in SCRATCH (missing: \(missing))")
             } else {
-              log("FAIL the imported model isn't in SCRATCH's custom.json or the engine doesn't know it")
+              log("FAIL the imported model isn't in SCRATCH's Atelier file or the engine doesn't know it")
             }
           } else {
             log("FAIL briaai/Fibo-2.0-edit-turbo's transformer isn't listed")

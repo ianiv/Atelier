@@ -13,9 +13,9 @@ import Observation
 ///
 /// `ModelZoo`, `ModelOp` and `Diffusion` aren't products of the engine package, but they're built
 /// as dependencies of `_MediaGenerationKit` and import fine from the pinned revision. They're
-/// needed for what MGK doesn't cover: registering an imported model or LoRA with the running engine
-/// (`ModelZoo`/`LoRAZoo.appendCustomSpecification`), checkpoint import, and the LoRA importer's
-/// LoHa flag.
+/// needed for what MGK doesn't cover: giving the running engine the model lists (`ModelZoo`'s
+/// and `LoRAZoo`'s tables, `applyRegistries`), checkpoint import, and the LoRA importer's LoHa
+/// flag.
 @MainActor
 @Observable
 final class ModelLibrary {
@@ -30,10 +30,10 @@ final class ModelLibrary {
     var source: ModelRegistry.Source
     /// The models folder its file is in (the first that has it), if any has.
     var folder: URL?
-    /// The weight and slider range custom_lora.json gives it, if it gives any (Draw Things' LoRA
-    /// Config Editor script sets them, for example).
+    /// The weight and slider range its entry gives it, if it gives any (Draw Things' LoRA Config
+    /// Editor script sets them, for example).
     var weight: Weight?
-    /// The other `ModelVersion` raw values it's listed for, from Atelier's own custom_lora.json key
+    /// The other `ModelVersion` raw values it's listed for, from Atelier's own key on its entry
     /// (`LoRAVersions`): MiniMax H3 Image for a "Both" H3 LoRA. Usually none.
     var alsoVersions: [String] = []
 
@@ -59,7 +59,7 @@ final class ModelLibrary {
     var weightRange: ClosedRange<Double> { weight?.range ?? Weight.defaultRange }
   }
 
-  /// A LoRA's `weight` entry in custom_lora.json, read as Draw Things reads it
+  /// A LoRA entry's `weight`, read as Draw Things reads it
   /// (`LoRAZoo.weightForModel`): no value means 1, the default of every LoRA.
   nonisolated struct Weight: Codable, Hashable, Sendable {
     /// `LoRAZoo.Specification.WeightRange`'s range when an entry doesn't give one.
@@ -258,7 +258,7 @@ final class ModelLibrary {
     create.onModelsReloaded = { [weak self] in
       guard let self else { return }
       Task { await self.reloadLoRAs() }
-      // A catalog read before the folders (and their custom.json) were loaded leaves out every
+      // A catalog read before the folders (and their model lists) were loaded leaves out every
       // imported model, and the Models screen only rereads an empty catalog. Once one has been
       // asked for, reread it whenever the folders are.
       if catalogRequested { Task { await self.refresh() } }
@@ -521,7 +521,7 @@ final class ModelLibrary {
   }
 
   /// Moves the model's own files to the Trash. Shared files (text encoders, VAEs) stay. An
-  /// imported model also loses its custom.json entry and the companion files its import wrote, and
+  /// imported model also loses its entry in Atelier's list and the companion files its import wrote, and
   /// a model with a hidden refiner (LongCat-Video Avatar 1.6's OPSD half) loses that file too.
   /// A batch of one (`trash(_:)`, in LibraryBatch.swift).
   func delete(_ model: MediaGenerationResolvedModel) async {
@@ -650,8 +650,8 @@ final class ModelLibrary {
     importingModels.removeAll()
   }
 
-  /// Converts the queued checkpoints one by one into `addFolder`, registers each in
-  /// custom.json and with the running engine, then downloads the text encoders and VAE it needs.
+  /// Converts the queued checkpoints one by one into `addFolder`, lists each in that folder's
+  /// Atelier file and with the running engine, then downloads the text encoders and VAE it needs.
   func runModelImports() {
     guard modelImportTask == nil, importingModels.contains(where: \.canImport) else { return }
     errorMessage = nil
@@ -1485,44 +1485,65 @@ final class ModelLibrary {
     return suffixes.map { stem + $0 }.filter { named.contains($0) && !shared.contains($0) }
   }
 
-  /// Removes the custom.json entries of `files` in every models folder, keeping every other entry
-  /// as written, one write per folder, and drops them from the running engine's model list. A
-  /// folder whose custom.json can't be read or written doesn't stop the others; the error names
-  /// each such file, and the engine's list loses the entries anyway, since their files are gone.
+  /// Takes `files` off the model lists: removes their entries from every Atelier file that has
+  /// them, keeping every other entry as written, one write per folder, and stops listing Draw
+  /// Things' entries for those whose file is gone (Draw Things' lists are left as they are). A
+  /// folder whose file can't be read or written doesn't stop the others; the error names each,
+  /// and the engine's list loses the entries anyway, since their files are gone.
   func unregisterModels(_ files: Set<String>) throws {
     guard !files.isEmpty else { return }
-    var failures: [String] = []
-    for directory in directories where !Set(Self.readCustomModels(in: directory)).isDisjoint(with: files) {
-      backUpModelRegistryOnce(in: directory)
-      let url = directory.appendingPathComponent("custom.json")
-      do {
-        guard let entries = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]] else {
-          throw MoveFailure.unreadableRegistry(url.path)
-        }
-        try JSONSerialization.data(
-          withJSONObject: Self.removingEntries(files, from: entries), options: [.prettyPrinted, .withoutEscapingSlashes]
-        ).write(to: url, options: .atomic)
-      } catch {
-        failures.append("\(url.path): \(error.localizedDescription)")
-      }
-    }
-    ModelZoo.availableSpecifications.removeAll { files.contains($0.file) }
-    for file in files {
-      ModelZoo.fallbackMapping[file] = nil
-      if Self.overriddenFiles.remove(file) != nil { ModelZoo.overrideMapping[file] = nil }
-    }
-    Self.loadCustomSpecificationsNow(in: directories)
+    let failures = Self.removeFromRegistries(files, .model, in: directories)
     if !failures.isEmpty {
       throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "Couldn't update " + failures.joined(separator: "; ")])
     }
+  }
+
+  /// Removes `files`' entries of `kind` from each of `directories`' Atelier files that lists one,
+  /// then applies the lists without them and without Draw Things' entries whose file is gone. A
+  /// folder whose file can't be changed still loses them in memory. Returns what couldn't be
+  /// written.
+  static func removeFromRegistries(_ files: Set<String>, _ kind: ModelRegistry.Kind, in directories: [URL]) -> [String] {
+    var failures: [String] = []
+    var inputs = registry.inputs
+    for directory in directories {
+      guard var file = inputs.atelierFile(directory), file.entries(kind).contains(where: { $0.file.map(files.contains) == true }) else { continue }
+      do {
+        file = try ModelRegistry.edit(folder: directory) { $0.remove(files: files, kind) }
+      } catch {
+        failures.append("\(ModelRegistry.url(in: directory).path): \(error.localizedDescription)")
+        file.remove(files: files, kind)
+      }
+      inputs = inputs.replacing(directory, with: file)
+    }
+    inputs.present.subtract(files.filter { folder(of: $0, in: directories) == nil })
+    applyRegistries(inputs)
+    return failures
+  }
+
+  /// Changes `folder`'s Atelier file (`ModelRegistry.edit`) and gives the engine the lists with
+  /// the file as written.
+  static func editRegistry(in folder: URL, _ change: (inout RegistryFile) throws -> Void) throws {
+    let file = try ModelRegistry.edit(folder: folder, change)
+    applyRegistries(registry.inputs.replacing(folder, with: file))
+  }
+
+  /// The origin an entry Atelier writes for `file` gets: `drawthings` when it copies one a Draw
+  /// Things list has, else `fallback`.
+  static func origin(of file: String, _ kind: ModelRegistry.Kind, else fallback: String) -> String {
+    let fromDrawThings =
+      kind == .model
+        ? registry.merged.models.contains { $0.specification.file == file && !$0.source.isAtelier }
+        : registry.merged.loras.contains { $0.entry.specification.file == file && !$0.source.isAtelier }
+    return fromDrawThings ? "drawthings" : fallback
   }
 
   /// Lists a model file already in `directory` that nothing explains, from what its owner says it
   /// is. The file can't say: `template`, a catalog model of the same family, supplies the text
   /// encoders, VAE and defaults. Goes in the file's own folder, like everything else about it.
   func registerConverted(file: String, in directory: URL, template: ModelZoo.Specification) throws {
-    backUpModelRegistryOnce(in: directory)
-    try Self.addToCustomJSON(Self.specification(for: file, template: template), in: directory)
+    let entry = try ModelRegistry.entry(Self.specification(for: file, template: template))
+    let origin = Self.origin(of: file, .model, else: "listed")
+    try Self.editRegistry(in: directory) { $0.upsert(entry, .model, origin: origin) }
   }
 
   /// Lists a LoRA file already in `directory` under the family its owner says it's for, and the
@@ -1531,7 +1552,8 @@ final class ModelLibrary {
     let name = (file as NSString).deletingPathExtension
     try register(
       LoRAZoo.Specification(name: name, file: file, prefix: "", version: version, isLoHa: false),
-      alsoVersions: LoRAVersions.alsoVersions(primary: version.rawValue, raw: alsoVersions), in: directory)
+      alsoVersions: LoRAVersions.alsoVersions(primary: version.rawValue, raw: alsoVersions), in: directory,
+      origin: Self.origin(of: file, .lora, else: "listed"))
   }
 
   /// `template` as the entry for `file`, without what describes only the template's own model.
@@ -1545,27 +1567,6 @@ final class ModelLibrary {
     // Some checkpoints carry their own encoder (LTX's Gemma features, for one).
     if template.clipEncoder == template.file { specification.clipEncoder = file }
     return specification
-  }
-
-  /// Adds an entry to a folder's custom.json as raw JSON, so the entries already there keep fields
-  /// this engine doesn't know, and an entry for the same file is replaced.
-  nonisolated static func addToCustomJSON(_ specification: ModelZoo.Specification, in directory: URL) throws {
-    let url = directory.appendingPathComponent("custom.json")
-    let existing = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [[String: Any]] } ?? []
-    let encoder = JSONEncoder()
-    encoder.keyEncodingStrategy = .convertToSnakeCase
-    let entry = try JSONSerialization.jsonObject(with: encoder.encode(specification))
-    let entries = existing.filter { $0["file"] as? String != specification.file } + [entry]
-    try JSONSerialization.data(withJSONObject: entries, options: [.prettyPrinted, .withoutEscapingSlashes])
-      .write(to: url, options: .atomic)
-  }
-
-  /// Copies a folder's custom.json aside before the app first changes it in a session.
-  private var backedUpModelFolders: Set<URL> = []
-  func backUpModelRegistryOnce(in directory: URL? = nil) {
-    let directory = directory ?? self.directory
-    guard backedUpModelFolders.insert(directory).inserted else { return }
-    Self.backUp("custom.json", in: directory)
   }
 
   // MARK: - LoRAs
@@ -1874,22 +1875,32 @@ final class ModelLibrary {
       LoRAZoo.Specification(
         name: name, file: file, prefix: item.prefix, version: detected,
         isLoHa: isLoHa, modifier: isEdit && detected == .mossImage ? .kontext : nil),
-      alsoVersions: also, in: folder)
+      alsoVersions: also, in: folder, origin: "imported")
     succeeded = true
   }
 
-  /// Renames a LoRA or changes its trigger words; other fields in custom_lora.json are kept,
-  /// Atelier's own keys too (`register`).
+  /// Renames a LoRA or changes its trigger words, keeping every other field of its entry. A LoRA
+  /// Draw Things lists gets a full copy of its entry, with the change, in the Atelier file of the
+  /// folder its file is in, which wins from then on: Draw Things' list is left as it is.
   func update(_ lora: LoRA, name: String, prefix: String) {
-    guard
-      var specification = Self.readLoRASpecifications(in: lora.source.folder).first(where: {
-        $0.file == lora.file
-      })
-    else { return }
-    specification.name = name
-    specification.prefix = prefix
     do {
-      try register(specification, in: lora.source.folder)
+      switch lora.source {
+      case .atelier(let folder):
+        try Self.editRegistry(in: folder) { file in
+          let found = file.update(lora.file, .lora) { fields in
+            fields["name"] = .string(name)
+            fields["prefix"] = .string(prefix)
+          }
+          if !found { throw CocoaError(.fileNoSuchFile) }
+        }
+      case .drawThings:
+        guard let folder = lora.folder,
+              var fields = Self.registry.merged.loras.first(where: { $0.entry.specification.file == lora.file })?.raw.object
+        else { throw CocoaError(.fileNoSuchFile) }
+        fields["name"] = .string(name)
+        fields["prefix"] = .string(prefix)
+        try Self.editRegistry(in: folder) { $0.upsert(.object(fields), .lora, origin: "drawthings") }
+      }
       invalidateLoRAReads()
       // Shown at once; the reread (which also re-sorts) lands a moment later.
       if let index = loras.firstIndex(where: { $0.file == lora.file }) {
@@ -1902,29 +1913,17 @@ final class ModelLibrary {
     Task { await reloadLoRAs() }
   }
 
-  /// Writes `specification` to `directory`'s custom_lora.json (sorted by name, as LoRAZoo keeps
-  /// it) and reloads the running engine's LoRA table. Written here rather than by LoRAZoo, which
-  /// writes to the first folder that has a custom_lora.json, not necessarily this one. Every entry
-  /// keeps the Atelier keys it had (`LoRAVersions.entries`); `alsoVersions`, when given, replaces
-  /// `specification`'s `LoRAVersions.key`.
-  private func register(_ specification: LoRAZoo.Specification, alsoVersions: [String]? = nil, in directory: URL) throws {
-    backUpLoRARegistryOnce(in: directory)
-    try Self.writeLoRAEntry(specification, alsoVersions: alsoVersions, in: directory)
-    Self.loadCustomSpecificationsNow(in: directories)
+  /// Lists `specification` in `directory`'s Atelier file, replacing the entry for its file but
+  /// keeping that entry's Atelier keys, and gives the running engine the change. `alsoVersions`,
+  /// when given, replaces its `LoRAVersions.key`.
+  private func register(
+    _ specification: LoRAZoo.Specification, alsoVersions: [String]? = nil, in directory: URL, origin: String
+  ) throws {
+    let entry = try ModelRegistry.entry(specification)
+    try Self.editRegistry(in: directory) { $0.upsert(entry, .lora, alsoVersions: alsoVersions, origin: origin) }
   }
 
-  /// `register`'s change to the file: `specification` replaces its file's entry in `directory`'s
-  /// custom_lora.json, the entries sorted by name.
-  nonisolated static func writeLoRAEntry(_ specification: LoRAZoo.Specification, alsoVersions: [String]? = nil, in directory: URL) throws {
-    let specifications =
-      (readLoRASpecifications(in: directory).filter { $0.file != specification.file }
-        + [specification])
-      .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    try writeLoRASpecifications(
-      specifications, setting: alsoVersions.map { (specification.file, $0) }, in: directory)
-  }
-
-  /// Moves the LoRA file to the Trash and removes its custom_lora.json entry. A batch of one
+  /// Moves the LoRA file to the Trash and removes its entry from Atelier's list. A batch of one
   /// (`trashLoRAs(_:)`, in LibraryBatch.swift).
   func delete(_ lora: LoRA) {
     guard let batch = planTrash([lora]) else { return }
@@ -1936,24 +1935,6 @@ final class ModelLibrary {
   func unlistLoRAs(_ files: Set<String>) {
     invalidateLoRAReads()
     loras.removeAll { files.contains($0.file) }
-  }
-
-  /// Copies a folder's custom_lora.json aside before the app first changes it in a session.
-  private var backedUpLoRAFolders: Set<URL> = []
-  func backUpLoRARegistryOnce(in directory: URL) {
-    guard backedUpLoRAFolders.insert(directory).inserted else { return }
-    Self.backUp("custom_lora.json", in: directory)
-  }
-
-  /// Copies a registry file to `<name>.bak-atelier`, replacing an older copy.
-  private static func backUp(_ name: String, in directory: URL) {
-    let registry = directory.appendingPathComponent(name)
-    let backup = directory.appendingPathComponent(name + ".bak-atelier")
-    guard FileManager.default.fileExists(atPath: registry.path) else { return }
-    try? FileManager.default.removeItem(at: backup)
-    Log.attempt(Log.library, "Backing up \(name)") {
-      try FileManager.default.copyItem(at: registry, to: backup)
-    }
   }
 
   // MARK: - Files
@@ -2002,12 +1983,9 @@ final class ModelLibrary {
     return candidate
   }
 
-  static func readCustomModels(in directory: URL) -> [String] {
-    struct Entry: Decodable { var file: String }
-    guard let data = try? Data(contentsOf: directory.appendingPathComponent("custom.json")),
-          let entries = try? JSONDecoder().decode([Lenient<Entry>].self, from: data)
-    else { return [] }
-    return entries.compactMap(\.value?.file)
+  /// The model files `directory`'s Atelier file lists, read now.
+  nonisolated static func atelierModels(in directory: URL) -> [String] {
+    ((try? ModelRegistry.read(folder: directory)) ?? nil)?.models.compactMap(\.file) ?? []
   }
 
   /// Every file a folder's model lists name (its Atelier file and its custom*.json files), with the
@@ -2066,11 +2044,14 @@ final class ModelLibrary {
   /// after the models folder changed, and other folders were never read. The files are read off
   /// the main actor; the tables are set on it.
   static func loadCustomSpecifications(in directories: [URL]) async {
-    // A write applied, or another read landed, while this one read: what it read may be older,
-    // so it reads again.
+    registryRequest += 1
+    let request = registryRequest
+    // A newer request (other folders, say) owns the tables. A write applied, or another read
+    // landed, while this one read: what it read may be older, so it reads again.
     while true {
       let generation = registryGeneration
       let inputs = await readRegistries(in: directories)
+      guard request == registryRequest else { return }
       if generation == registryGeneration {
         applyRegistries(inputs)
         return
@@ -2080,14 +2061,11 @@ final class ModelLibrary {
 
   /// Counts `applyRegistries` calls, so a read that started before one doesn't undo it.
   private static var registryGeneration = 0
+  /// Counts `loadCustomSpecifications(in:)` calls, so only the newest one applies what it read.
+  private static var registryRequest = 0
 
   @concurrent nonisolated static func readRegistries(in directories: [URL]) async -> ModelRegistry.Inputs {
     ModelRegistry.read(directories: directories)
-  }
-
-  /// `loadCustomSpecifications(in:)` reading on the main actor, for a change just written.
-  static func loadCustomSpecificationsNow(in directories: [URL]) {
-    applyRegistries(ModelRegistry.read(directories: directories))
   }
 
   /// Whether the lists' stamps (and with `includingFolders`, the models folders' too) differ from
@@ -2152,63 +2130,6 @@ final class ModelLibrary {
           let entries = try? decoder.decode([Lenient<Value>].self, from: data)
     else { return [] }
     return entries.compactMap(\.value)
-  }
-
-  private nonisolated static func readLoRASpecifications(in directory: URL) -> [LoRAZoo.Specification] {
-    decodeRegistry(LoRAZoo.Specification.self, "custom_lora.json", in: directory)
-  }
-
-  /// A folder's custom_lora.json entries with the other versions each is listed for, read
-  /// leniently as `registeredFiles(in:)` reads its entries: a `LoRAVersions.key` that isn't a list
-  /// of strings, or names versions that can't share a LoRA, counts as none.
-  nonisolated static func readLoRAEntries(in directory: URL) -> [LoRAVersions.Entry] {
-    guard let data = try? Data(contentsOf: directory.appendingPathComponent("custom_lora.json")) else { return [] }
-    return loraEntries(from: data)
-  }
-
-  /// `readLoRAEntries(in:)` for the file's `data`.
-  nonisolated static func loraEntries(from data: Data) -> [LoRAVersions.Entry] {
-    struct AlsoVersions: Decodable {
-      struct Key: CodingKey {
-        var stringValue: String
-        var intValue: Int? { nil }
-        init(stringValue: String) { self.stringValue = stringValue }
-        init?(intValue _: Int) { nil }
-      }
-
-      var versions: [String]?
-      init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: Key.self)
-        versions = try? container.decodeIfPresent([String].self, forKey: Key(stringValue: LoRAVersions.key))
-      }
-    }
-    let decoder = JSONDecoder()
-    decoder.keyDecodingStrategy = .convertFromSnakeCase
-    guard let specifications = try? decoder.decode([Lenient<LoRAZoo.Specification>].self, from: data) else { return [] }
-    // Read apart, without the snake-case conversion; the same entries in the same order.
-    let extras = (try? JSONDecoder().decode([Lenient<AlsoVersions>].self, from: data)) ?? []
-    return specifications.indices.compactMap { index in
-      guard let specification = specifications[index].value else { return nil }
-      let raw = extras.indices.contains(index) ? extras[index].value?.versions : nil
-      return LoRAVersions.Entry(
-        specification: specification, also: LoRAVersions.alsoVersions(primary: specification.version.rawValue, raw: raw))
-    }
-  }
-
-  /// Writes `specifications` as `directory`'s custom_lora.json, in LoRAZoo's encoding, keeping each
-  /// entry's Atelier keys from the file as it was and applying `setting` (`LoRAVersions.entries`).
-  /// Written as raw JSON for that, like `addToCustomJSON`; LoRAZoo's own writer would drop them.
-  /// Entries are matched to `specifications` by file name, so an element that isn't an object (which
-  /// the decode skipped too) costs only itself.
-  private nonisolated static func writeLoRASpecifications(
-    _ specifications: [LoRAZoo.Specification], setting: (file: String, also: [String])?, in directory: URL
-  ) throws {
-    let url = directory.appendingPathComponent("custom_lora.json")
-    let json = (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) }
-    let existing = (json as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
-    let entries = try LoRAVersions.entries(specifications, existing: existing, setting: setting)
-    try JSONSerialization.data(withJSONObject: entries, options: [.prettyPrinted, .withoutEscapingSlashes])
-      .write(to: url, options: .atomic)
   }
 }
 

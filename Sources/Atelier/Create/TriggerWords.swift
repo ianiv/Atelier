@@ -1,6 +1,6 @@
 import Foundation
 
-/// A LoRA's trigger words: the `prefix` its custom_lora.json entry gives (`LoRAZoo`'s
+/// A LoRA's trigger words: the `prefix` its list entry gives (`LoRAZoo`'s
 /// `Specification.prefix`, which Draw Things only shows), split into words the Create screen
 /// turns on or off and puts in front of the prompt a run sends. Pure, so it's tested on its own.
 nonisolated enum TriggerWords {

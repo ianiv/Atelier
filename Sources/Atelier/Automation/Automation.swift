@@ -1044,8 +1044,8 @@ enum Automation {
 
       if let file = value("--delete-lora"), let lora = library.loras.first(where: { $0.file == file }) {
         library.delete(lora)
-        let registry = (try? String(contentsOfFile: model.modelsDirectory + "/custom_lora.json", encoding: .utf8)) ?? ""
-        check(!library.loras.contains { $0.file == file } && !registry.contains(file), "deleted \(file) and its custom_lora.json entry")
+        let registry = (try? String(contentsOfFile: ModelRegistry.url(in: URL(fileURLWithPath: model.modelsDirectory)).path, encoding: .utf8)) ?? ""
+        check(!library.loras.contains { $0.file == file } && !registry.contains(file), "deleted \(file) and its entry in Atelier's list")
         check(!FileManager.default.fileExists(atPath: model.modelsDirectory + "/" + file), "file moved to the Trash")
       }
 
@@ -1117,18 +1117,18 @@ enum Automation {
           canImport ? added.count == 1 : added.isEmpty,
           String(format: "import of %@ in %.1fs: %@", source.lastPathComponent, Date().timeIntervalSince(importStart), added.map { "\($0.file) (\($0.name), \($0.version ?? "?"))" }.joined()))
         if let entry = added.first {
-          // Imports go to the add folder, which needn't be the main one: read the custom.json of the
+          // Imports go to the add folder, which needn't be the main one: read the Atelier file of the
           // folder the file landed in, and on failure say which folders' lists have it.
           func registry(_ folder: URL) -> String {
-            (try? String(contentsOf: folder.appendingPathComponent("custom.json"), encoding: .utf8)) ?? ""
+            (try? String(contentsOf: ModelRegistry.url(in: folder), encoding: .utf8)) ?? ""
           }
           let landed = library.folders[entry.file] ?? library.addFolder
           let registered = library.isCustom(entry) && registry(landed).contains(entry.file)
           let listing = library.directories.filter { registry($0).contains(entry.file) }.map(\.path)
           check(
             registered,
-            "registered in \(landed.path)/custom.json as Imported"
-              + (registered ? "" : " (isCustom \(library.isCustom(entry)); listed in: \(listing.isEmpty ? "no folder's custom.json" : listing.joined(separator: ", ")))"))
+            "registered in \(landed.path)/\(ModelRegistry.fileName) as Imported"
+              + (registered ? "" : " (isCustom \(library.isCustom(entry)); listed in: \(listing.isEmpty ? "no folder's Atelier file" : listing.joined(separator: ", ")))"))
           while library.downloads[entry.file] != nil {
             if let progress = library.downloads[entry.file] { log("dependencies: \(ModelStatus.describe(progress))") }
             try? await Task.sleep(for: .seconds(2))

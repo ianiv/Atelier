@@ -192,7 +192,7 @@ struct LoRAEditor: View {
     .task { await library.reloadLoRAsIfRegistriesChanged() }
   }
 
-  /// The slider range custom_lora.json gives the LoRA, widened to take a weight typed or loaded
+  /// The slider range the LoRA's entry gives it, widened to take a weight typed or loaded
   /// outside it, so the slider doesn't pin it to an end.
   private func weightRange(_ item: Item) -> ClosedRange<Double> {
     let range = model.availableLoRAs(in: library).first { $0.file == item.file }?.weightRange

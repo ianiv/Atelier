@@ -9,8 +9,9 @@ import Foundation
 /// A model takes along the files it needs (`files(of:)`, the list the engine downloads with it),
 /// except that one another model also needs, outside the destination, is copied: that model keeps
 /// working with the destination's drive disconnected. A file the destination already has stays
-/// put. The model's or LoRA's custom.json / custom_lora.json entry moves when it's in the source
-/// folder's file, so each folder keeps describing its own files.
+/// put. The model's or LoRA's entry in Atelier's list (`ModelRegistry`) moves when the source
+/// folder's Atelier file has it, so each folder keeps describing its own files. Draw Things'
+/// entries are never touched: its lists name files wherever they are.
 ///
 /// It runs in the engine's turn with nothing loaded (`GenerationEngine.movingModelFiles`), so it
 /// never moves a file the engine is reading. Across drives, every file is copied beside its
@@ -29,8 +30,8 @@ extension ModelLibrary {
     var moved: [String]
     /// Files other models need too, copied to `destination`.
     var copied: [String]
-    /// The registry file in `source` whose entry for `file` moves along.
-    var registry: String?
+    /// `source`'s Atelier file lists `file`, and that entry moves along.
+    var movesEntry: Bool
     var movedBytes: Int64
     var copiedBytes: Int64
     /// Source and destination are on one volume, where a move is a rename.
@@ -208,7 +209,7 @@ extension ModelLibrary {
     let items = zip(candidates, sorted.items).map { candidate, files in
       move(
         .model, name: candidate.model.name, file: candidate.model.file, files: files,
-        registry: Self.readCustomModels(in: candidate.source).contains(candidate.model.file) ? "custom.json" : nil,
+        movesEntry: Self.registry.inputs.atelierFile(candidate.source)?.lists(candidate.model.file, .model) == true,
         from: candidate.source, to: destination)
     }
     let shared = sorted.shared.map { entry in
@@ -235,8 +236,8 @@ extension ModelLibrary {
         continue
       }
       let files = Self.sortFiles(own: [lora.file], needs: [], neededElsewhere: [], from: source, to: destination)
-      let registry = lora.source.folder.standardizedFileURL == source.standardizedFileURL ? "custom_lora.json" : nil
-      items.append(move(.lora, name: lora.name, file: lora.file, files: files, registry: registry, from: source, to: destination))
+      let movesEntry = Self.registry.inputs.atelierFile(source)?.lists(lora.file, .lora) == true
+      items.append(move(.lora, name: lora.name, file: lora.file, files: files, movesEntry: movesEntry, from: source, to: destination))
     }
     return batch(.lora, items: items, skipped: skipped, to: destination)
   }
@@ -249,12 +250,12 @@ extension ModelLibrary {
   }
 
   private func move(
-    _ kind: Move.Kind, name: String, file: String, files: (moved: [String], copied: [String]), registry: String?,
+    _ kind: Move.Kind, name: String, file: String, files: (moved: [String], copied: [String]), movesEntry: Bool,
     from source: URL, to destination: URL
   ) -> Move {
     Move(
       kind: kind, name: name, file: file, source: source, destination: destination, moved: files.moved,
-      copied: files.copied, registry: registry, movedBytes: Self.bytes(files.moved, in: source),
+      copied: files.copied, movesEntry: movesEntry, movedBytes: Self.bytes(files.moved, in: source),
       copiedBytes: Self.bytes(files.copied, in: source), sameVolume: Self.sameVolume(source, destination))
   }
 
@@ -363,7 +364,7 @@ extension ModelLibrary {
     if !copied.isEmpty {
       text += " Copies \(copied.joined(separator: ", ")) (\(ModelsView.bytes(move.copiedBytes))), which other models use too."
     }
-    if let registry = move.registry { text += " Its \(registry) entry moves too." }
+    if move.movesEntry { text += " Its entry in Atelier's model list moves too." }
     if !move.sameVolume {
       text += " Each file is checked after it's copied, and the original deleted only then. Keep both drives connected until it finishes."
     }
@@ -389,9 +390,9 @@ extension ModelLibrary {
       if !copied.isEmpty {
         text += " Copies \(Self.nameList(copied)), which other models use too."
       }
-      let registries = batch.items.compactMap(\.registry)
-      if let registry = registries.first {
-        text += registries.count == 1 ? " One \(registry) entry moves too." : " \(registries.count) \(registry) entries move too."
+      let entries = batch.items.count(where: \.movesEntry)
+      if entries > 0 {
+        text += entries == 1 ? " One entry in Atelier's model list moves too." : " \(entries) entries in Atelier's model list move too."
       }
       if batch.items.contains(where: { !$0.sameVolume }) {
         text += " Each file is checked after it's copied, and the original deleted only then. Keep both drives connected until it finishes."
@@ -417,12 +418,6 @@ extension ModelLibrary {
     errorMessage = nil
     let items = batch.items
     moving = MoveProgress(files: items.map(\.file), destination: batch.destination)
-    for move in items {
-      guard let registry = move.registry else { continue }
-      for folder in [move.source, move.destination] {
-        if registry == "custom.json" { backUpModelRegistryOnce(in: folder) } else { backUpLoRARegistryOnce(in: folder) }
-      }
-    }
     // Progress is the share of the batch's bytes that cross; renames on one drive count nothing.
     let weights = items.map { Double(($0.sameVolume ? 0 : $0.movedBytes) + $0.copiedBytes) }
     let total = weights.reduce(0, +)
@@ -543,8 +538,14 @@ extension ModelLibrary {
           at: move.source.appendingPathComponent(file), to: move.destination.appendingPathComponent(file))
       }
     }
-    if let registry = move.registry {
-      try moveRegistryEntry(move.file, in: registry, from: move.source, to: move.destination)
+    if move.movesEntry {
+      do {
+        try ModelRegistry.moveEntry(file: move.file, move.kind == .model ? .model : .lora, from: move.source, to: move.destination)
+      } catch let error as ModelRegistry.RegistryError {
+        switch error {
+        case .unreadable(let path), .newerFormat(let path): throw MoveFailure.unreadableRegistry(path)
+        }
+      }
     }
     if !move.sameVolume {
       for file in move.moved { try fileManager.removeItem(at: move.source.appendingPathComponent(file)) }
@@ -585,36 +586,5 @@ extension ModelLibrary {
       if original.isEmpty { break }
       progress(Int64(original.count))
     }
-  }
-
-  /// Moves `file`'s entries from `source`'s registry file to `destination`'s, as raw JSON so fields
-  /// this engine doesn't know survive, replacing an entry the destination had for it. The
-  /// destination is written first: a failure in between leaves the entry in both, which the
-  /// engine reads once (`firstOfEachFile`). custom_lora.json stays sorted by name, as LoRAZoo keeps it.
-  nonisolated static func moveRegistryEntry(_ file: String, in registry: String, from source: URL, to destination: URL) throws {
-    func read(_ url: URL) throws -> [[String: Any]] {
-      guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-      guard let entries = try? JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]] else {
-        throw MoveFailure.unreadableRegistry(url.path)
-      }
-      return entries
-    }
-    func write(_ entries: [[String: Any]], to url: URL) throws {
-      try JSONSerialization.data(withJSONObject: entries, options: [.prettyPrinted, .withoutEscapingSlashes])
-        .write(to: url, options: .atomic)
-    }
-    let sourceURL = source.appendingPathComponent(registry)
-    let destinationURL = destination.appendingPathComponent(registry)
-    let entries = try read(sourceURL)
-    let moving = entries.filter { $0["file"] as? String == file }
-    guard !moving.isEmpty else { return }
-    var arrived = try read(destinationURL).filter { $0["file"] as? String != file } + moving
-    if registry == "custom_lora.json" {
-      arrived.sort {
-        ($0["name"] as? String ?? "").localizedStandardCompare($1["name"] as? String ?? "") == .orderedAscending
-      }
-    }
-    try write(arrived, to: destinationURL)
-    try write(entries.filter { $0["file"] as? String != file }, to: sourceURL)
   }
 }

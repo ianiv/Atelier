@@ -5,7 +5,7 @@ import Foundation
 /// Working on several models or LoRAs at once: the Models and LoRAs screens' multi-selections.
 /// Move To runs as one `MoveBatch` (ModelMove.swift); Move to Trash as one `TrashBatch` here, so
 /// the catalog, sizes and Create's model list are reread once rather than after every file, and
-/// each folder's custom.json or custom_lora.json is rewritten once. A file that can't go is
+/// each folder's Atelier file (`ModelRegistry`) is rewritten once. A file that can't go is
 /// reported and the rest carry on. The pure helpers (wording, totals, which commands fit) are
 /// static, for the unit tests.
 extension ModelLibrary {
@@ -27,14 +27,17 @@ extension ModelLibrary {
   nonisolated struct TrashItem: Hashable, Sendable {
     var name: String
     var file: String
-    /// Listed in custom.json (a model) or custom_lora.json (a LoRA), whose entry goes too.
+    /// Listed in Atelier's own list (`ModelRegistry`), whose entry goes too.
     var isRegistered: Bool
     /// Its file is missing: only its entry goes ("Remove from Library").
     var entryOnly: Bool
     /// Files that go with it: an import's own VAE and encoders, a hidden refiner. As planned:
     /// `trash(_:)` works the import's out again from what actually went.
     var companions: [String] = []
-    /// A LoRA's models folder whose custom_lora.json lists it.
+    /// Listed only by Draw Things, whose list is left as it is: the entry stops showing once
+    /// the file is gone.
+    var isDrawThingsListed = false
+    /// A LoRA's models folder whose Atelier file lists it.
     var registry: URL?
   }
 
@@ -91,20 +94,17 @@ extension ModelLibrary {
   nonisolated static func trashMessage(_ batch: TrashBatch) -> String {
     var text: String
     let shared = "Shared files such as text encoders and VAEs stay in the models folder."
+    let drawThings = "Draw Things' list is left as it is."
     if batch.items.count == 1 {
       let item = batch.items[0]
-      text =
-        switch batch.kind {
-        case .model:
-          item.isRegistered
-            ? "\(item.file) is moved to the Trash and removed from custom.json. \(shared)"
-            : "\(item.file) is moved to the Trash. \(shared)"
-        case .lora: "\(item.file) is moved to the Trash and removed from custom_lora.json."
-        }
+      let listed =
+        item.isRegistered
+          ? "\(item.file) is moved to the Trash and removed from Atelier's model list."
+          : item.isDrawThingsListed ? "\(item.file) is moved to the Trash. \(drawThings)" : "\(item.file) is moved to the Trash."
+      text = batch.kind == .model ? "\(listed) \(shared)" : listed
     } else {
       let withFiles = batch.items.filter { !$0.entryOnly }
       let entryOnly = batch.items.count - withFiles.count
-      let registry = batch.kind == .model ? "custom.json" : "custom_lora.json"
       var sentences: [String] = []
       if !withFiles.isEmpty {
         sentences.append(
@@ -112,21 +112,17 @@ extension ModelLibrary {
             ? "Its file, \(ModelsView.bytes(batch.bytes)), is moved to the Trash."
             : "Their files, \(ModelsView.bytes(batch.bytes)), are moved to the Trash.")
       }
-      switch batch.kind {
-      case .model:
-        let imported = withFiles.count(where: \.isRegistered)
-        if imported > 0 {
-          sentences.append(
-            "\(counted(imported, "imported model")) \(imported == 1 ? "is" : "are") also removed from custom.json.")
-        }
-      case .lora:
-        if !withFiles.isEmpty { sentences.append("Their entries are removed from custom_lora.json.") }
+      let listed = withFiles.count(where: \.isRegistered)
+      if listed > 0 {
+        let noun = batch.kind == .model ? "imported model" : "LoRA"
+        sentences.append("\(counted(listed, noun)) \(listed == 1 ? "is" : "are") also removed from Atelier's model list.")
       }
+      if withFiles.contains(where: \.isDrawThingsListed) { sentences.append(drawThings) }
       if entryOnly > 0 {
         sentences.append(
           entryOnly == 1
-            ? "1 only loses its \(registry) entry (its file is missing)."
-            : "\(entryOnly) only lose their \(registry) entries (their files are missing).")
+            ? "1 only loses its entry in Atelier's model list (its file is missing)."
+            : "\(entryOnly) only lose their entries in Atelier's model list (their files are missing).")
       }
       if batch.kind == .model { sentences.append(shared) }
       text = sentences.joined(separator: " ")
@@ -284,13 +280,15 @@ extension ModelLibrary {
     let goingFiles = Set(going.map(\.file))
     var taken = Set<String>()
     var bytes: Int64 = 0
+    let atelier = Self.registry.merged.atelierModelFiles
     let items = going.map { model in
-      let registered = isCustom(model)
-      let companions = ((registered ? Self.importedCompanions(of: model.file, excluding: goingFiles) : [])
+      let listed = isCustom(model)
+      let companions = ((listed ? Self.importedCompanions(of: model.file, excluding: goingFiles) : [])
         + Self.hiddenCompanions(of: model.file)).filter { !goingFiles.contains($0) && taken.insert($0).inserted }
       bytes += (sizes[model.file] ?? 0) + companions.reduce(0) { $0 + (Self.size(of: $1, in: directories) ?? 0) }
       return TrashItem(
-        name: model.name, file: model.file, isRegistered: registered, entryOnly: !model.isDownloaded, companions: companions)
+        name: model.name, file: model.file, isRegistered: atelier.contains(model.file), entryOnly: !model.isDownloaded,
+        companions: companions, isDrawThingsListed: listed && !atelier.contains(model.file))
     }
     return TrashBatch(kind: .model, items: items, skipped: skipped, bytes: bytes)
   }
@@ -305,7 +303,9 @@ extension ModelLibrary {
         continue
       }
       items.append(
-        TrashItem(name: lora.name, file: lora.file, isRegistered: true, entryOnly: !lora.isDownloaded, registry: lora.source.folder))
+        TrashItem(
+          name: lora.name, file: lora.file, isRegistered: lora.source.isAtelier, entryOnly: !lora.isDownloaded,
+          isDrawThingsListed: !lora.source.isAtelier, registry: lora.source.atelierFolder))
     }
     guard !items.isEmpty else { return nil }
     return TrashBatch(kind: .lora, items: items, skipped: skipped, bytes: loras.reduce(0) { $0 + ($1.size ?? 0) })
@@ -332,19 +332,19 @@ extension ModelLibrary {
           }
         }
         result.trashed.append(item.file)
-        if item.isRegistered { unregister.insert(item.file) }
+        unregister.insert(item.file)
       } catch {
         result.failed.append(BatchFailure(name: item.name, message: error.localizedDescription))
         failedNames.insert(item.name)
         // Its own file went before its refiner failed: the entry goes with it.
-        if item.isRegistered, Self.folder(of: item.file, in: directories) == nil { unregister.insert(item.file) }
+        if Self.folder(of: item.file, in: directories) == nil { unregister.insert(item.file) }
       }
     }
     // Then the files imports wrote, worked out against what actually went: one an 8-bit copy
     // still names, because it was in use or couldn't go, stays.
     let went = Set(result.trashed)
     var taken = Set<String>()
-    for item in batch.items where item.isRegistered && went.contains(item.file) {
+    for item in batch.items where (item.isRegistered || item.isDrawThingsListed) && went.contains(item.file) {
       for file in Self.importedCompanions(of: item.file, excluding: went) where !went.contains(file) && taken.insert(file).inserted {
         do {
           for url in Self.files(of: file, in: directories) {
@@ -360,7 +360,7 @@ extension ModelLibrary {
     do {
       try unregisterModels(unregister)
     } catch {
-      result.failed.append(BatchFailure(name: "custom.json", message: error.localizedDescription))
+      result.failed.append(BatchFailure(name: ModelRegistry.fileName, message: error.localizedDescription))
     }
     report(result, of: batch)
     await afterChange()
@@ -368,39 +368,25 @@ extension ModelLibrary {
   }
 
   /// `trash(_:)` for LoRAs, which runs at once: each present file goes to the Trash, then each
-  /// folder's custom_lora.json loses the entries of the ones that went, in one write.
+  /// folder's Atelier file loses the entries of the ones that went, in one write. A LoRA only
+  /// Draw Things lists just loses its file; its entry stops showing with it.
   func trashLoRAs(_ batch: TrashBatch) -> TrashResult {
     errorMessage = nil
     var result = TrashResult()
-    var removed: [URL: Set<String>] = [:]
     for item in batch.items {
-      guard moving?.files.contains(item.file) != true, let registry = item.registry else { continue }
+      guard moving?.files.contains(item.file) != true else { continue }
       do {
         for url in Self.files(of: item.file, in: directories) {
           result.trashedURLs.append(try Self.moveToTrash(url))
         }
-        removed[registry, default: []].insert(item.file)
         result.trashed.append(item.file)
       } catch {
         result.failed.append(BatchFailure(name: item.name, message: error.localizedDescription))
       }
     }
-    for (registry, files) in removed {
-      backUpLoRARegistryOnce(in: registry)
-      let url = registry.appendingPathComponent("custom_lora.json")
-      do {
-        guard FileManager.default.fileExists(atPath: url.path) else { continue }
-        guard let entries = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]] else {
-          throw MoveFailure.unreadableRegistry(url.path)
-        }
-        try JSONSerialization.data(
-          withJSONObject: Self.removingEntries(files, from: entries), options: [.prettyPrinted, .withoutEscapingSlashes]
-        ).write(to: url, options: .atomic)
-      } catch {
-        result.failed.append(BatchFailure(name: url.path, message: error.localizedDescription))
-      }
+    for failure in Self.removeFromRegistries(Set(result.trashed), .lora, in: directories) {
+      result.failed.append(BatchFailure(name: ModelRegistry.fileName, message: failure))
     }
-    Self.loadCustomSpecificationsNow(in: directories)
     unlistLoRAs(Set(result.trashed))
     report(result, of: batch)
     Task { await reloadLoRAs() }

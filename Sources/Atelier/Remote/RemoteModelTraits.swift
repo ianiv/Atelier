@@ -5,12 +5,11 @@ import Foundation
 @preconcurrency import ModelZoo
 import Synchronization
 
-/// What a client needs to know about a model it may not have: a community model from the server's
-/// custom.json isn't in this device's `ModelZoo`, which would call it an image model with no
-/// special inputs. `ModelZoo` can only learn a model by writing it into this device's custom.json,
-/// which would list a model the folder doesn't have, so what servers say is kept beside it instead,
-/// on disk, since clips saved from such a model need its sample rate later too. `ModelZoo` still
-/// answers for every model it knows.
+/// What a client needs to know about a model it may not have: a model from the server's model
+/// lists isn't in this device's `ModelZoo`, which would call it an image model with no special
+/// inputs. Giving `ModelZoo` the server's entry would list a model this device's folders don't
+/// have, so what servers say is kept beside it instead, on disk, since clips saved from such a
+/// model need its sample rate later too. `ModelZoo` still answers for every model it knows.
 nonisolated struct RemoteModelTraits: Codable, Hashable, Sendable {
   var version: String
   var modifier: String
