@@ -47,6 +47,7 @@
 		B7A1F0C2B3D4A59687786202 /* HistoryGraphTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A1F0C2B3D4A59687786302 /* HistoryGraphTests.swift */; };
 		A9C3E5F70B1D2E3F40516276 /* ModelMoveTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9C3E5F70B1D2E3F40516275 /* ModelMoveTests.swift */; };
 		D82D859563EA0FFFB0908780 /* ModelRegistryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95E6FAB9119806F7BC9775AB /* ModelRegistryTests.swift */; };
+		8156C69764226304C97138AA /* ModelRegistryMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F2A4A8D47394F3BF2125DE4 /* ModelRegistryMigrationTests.swift */; };
 		B7D1E2F3A4B5C6D7E8F90006 /* LibraryBatchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7D1E2F3A4B5C6D7E8F90005 /* LibraryBatchTests.swift */; };
 		D693B32CA7045CE418942D36 /* LoRACopiesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5C56096D693B32CA7045CE4 /* LoRACopiesTests.swift */; };
 		A1B2C3D4E5F60718293A4B04 /* LoRAVersionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B03 /* LoRAVersionsTests.swift */; };
@@ -226,6 +227,7 @@
 		1A2A67114ED9030A8948E8ED /* InspectorSize.swift in Sources */ = {isa = PBXBuildFile; fileRef = 767CBEA7FD85E530CA5726C1 /* InspectorSize.swift */; };
 		A9C3E5F70B1D2E3F40516274 /* ModelMove.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9C3E5F70B1D2E3F40516273 /* ModelMove.swift */; };
 		3073A1BE9875CDD3A4268F7D /* ModelRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97AA85AF001E8B29CCD3F733 /* ModelRegistry.swift */; };
+		0D64D1ABFC231EBC5A034806 /* ModelRegistryMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6354185B54C2EB037B0FA3E /* ModelRegistryMigration.swift */; };
 		B7D1E2F3A4B5C6D7E8F90004 /* LibrarySelectionSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7D1E2F3A4B5C6D7E8F90003 /* LibrarySelectionSummary.swift */; };
 		B7D1E2F3A4B5C6D7E8F90002 /* LibraryBatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7D1E2F3A4B5C6D7E8F90001 /* LibraryBatch.swift */; };
 		79B323C9DF45E28D4AC8C438 /* LoRACopies.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CB306D579B323C9DF45E28D /* LoRACopies.swift */; };
@@ -464,6 +466,7 @@
 		B7A1F0C2B3D4A59687786302 /* HistoryGraphTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HistoryGraphTests.swift; sourceTree = "<group>"; };
 		A9C3E5F70B1D2E3F40516275 /* ModelMoveTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelMoveTests.swift; sourceTree = "<group>"; };
 		95E6FAB9119806F7BC9775AB /* ModelRegistryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelRegistryTests.swift; sourceTree = "<group>"; };
+		1F2A4A8D47394F3BF2125DE4 /* ModelRegistryMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelRegistryMigrationTests.swift; sourceTree = "<group>"; };
 		B7D1E2F3A4B5C6D7E8F90005 /* LibraryBatchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryBatchTests.swift; sourceTree = "<group>"; };
 		B5C56096D693B32CA7045CE4 /* LoRACopiesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoRACopiesTests.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F60718293A4B03 /* LoRAVersionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoRAVersionsTests.swift; sourceTree = "<group>"; };
@@ -638,6 +641,7 @@
 		767CBEA7FD85E530CA5726C1 /* InspectorSize.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorSize.swift; sourceTree = "<group>"; };
 		A9C3E5F70B1D2E3F40516273 /* ModelMove.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelMove.swift; sourceTree = "<group>"; };
 		97AA85AF001E8B29CCD3F733 /* ModelRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelRegistry.swift; sourceTree = "<group>"; };
+		E6354185B54C2EB037B0FA3E /* ModelRegistryMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelRegistryMigration.swift; sourceTree = "<group>"; };
 		B7D1E2F3A4B5C6D7E8F90003 /* LibrarySelectionSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySelectionSummary.swift; sourceTree = "<group>"; };
 		B7D1E2F3A4B5C6D7E8F90001 /* LibraryBatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryBatch.swift; sourceTree = "<group>"; };
 		3CB306D579B323C9DF45E28D /* LoRACopies.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoRACopies.swift; sourceTree = "<group>"; };
@@ -1106,6 +1110,7 @@
 				DAFF310E4AA538AA8C02FC77 /* LibraryErrorAlert.swift */,
 				A9C3E5F70B1D2E3F40516273 /* ModelMove.swift */,
 				97AA85AF001E8B29CCD3F733 /* ModelRegistry.swift */,
+				E6354185B54C2EB037B0FA3E /* ModelRegistryMigration.swift */,
 				B7D1E2F3A4B5C6D7E8F90003 /* LibrarySelectionSummary.swift */,
 				B7D1E2F3A4B5C6D7E8F90001 /* LibraryBatch.swift */,
 				3CB306D579B323C9DF45E28D /* LoRACopies.swift */,
@@ -1285,6 +1290,7 @@
 				5A4E1C0D2B3F4A6E8D9C7B03 /* ShareTests.swift */,
 				A9C3E5F70B1D2E3F40516275 /* ModelMoveTests.swift */,
 				95E6FAB9119806F7BC9775AB /* ModelRegistryTests.swift */,
+				1F2A4A8D47394F3BF2125DE4 /* ModelRegistryMigrationTests.swift */,
 				B7D1E2F3A4B5C6D7E8F90005 /* LibraryBatchTests.swift */,
 				B5C56096D693B32CA7045CE4 /* LoRACopiesTests.swift */,
 				A1B2C3D4E5F60718293A4B03 /* LoRAVersionsTests.swift */,
@@ -1865,6 +1871,7 @@
 				FEC22431AE15251468257CA2 /* LibraryErrorAlert.swift in Sources */,
 				A9C3E5F70B1D2E3F40516274 /* ModelMove.swift in Sources */,
 				3073A1BE9875CDD3A4268F7D /* ModelRegistry.swift in Sources */,
+				0D64D1ABFC231EBC5A034806 /* ModelRegistryMigration.swift in Sources */,
 				B7D1E2F3A4B5C6D7E8F90004 /* LibrarySelectionSummary.swift in Sources */,
 				B7D1E2F3A4B5C6D7E8F90002 /* LibraryBatch.swift in Sources */,
 				79B323C9DF45E28D4AC8C438 /* LoRACopies.swift in Sources */,
@@ -1937,6 +1944,7 @@
 				5A4E1C0D2B3F4A6E8D9C7B04 /* ShareTests.swift in Sources */,
 				A9C3E5F70B1D2E3F40516276 /* ModelMoveTests.swift in Sources */,
 				D82D859563EA0FFFB0908780 /* ModelRegistryTests.swift in Sources */,
+				8156C69764226304C97138AA /* ModelRegistryMigrationTests.swift in Sources */,
 				B7D1E2F3A4B5C6D7E8F90006 /* LibraryBatchTests.swift in Sources */,
 				D693B32CA7045CE418942D36 /* LoRACopiesTests.swift in Sources */,
 				A1B2C3D4E5F60718293A4B04 /* LoRAVersionsTests.swift in Sources */,

@@ -2064,8 +2064,11 @@ final class ModelLibrary {
   /// Counts `loadCustomSpecifications(in:)` calls, so only the newest one applies what it read.
   private static var registryRequest = 0
 
+  /// Copies Draw Things' lists into Atelier files where that hasn't happened yet
+  /// (`ModelRegistryMigration`), then reads every list.
   @concurrent nonisolated static func readRegistries(in directories: [URL]) async -> ModelRegistry.Inputs {
-    ModelRegistry.read(directories: directories)
+    ModelRegistryMigration.migrate(directories: directories)
+    return ModelRegistry.read(directories: directories)
   }
 
   /// Whether the lists' stamps (and with `includingFolders`, the models folders' too) differ from
