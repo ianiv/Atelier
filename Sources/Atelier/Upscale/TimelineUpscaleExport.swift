@@ -18,6 +18,8 @@ nonisolated struct TimelineUpscale: Sendable, Hashable {
   var weights: ReCaVSRFiles.Weights = .full
   /// Kandinsky VSR's ×2.25, with `scale` 2 (as `ClipUpscale.fractionalScale`).
   var fractionalScale: Double?
+  /// SeedVR2's model file.
+  var seedVR2Model = ""
 
   /// What it scales by: `fractionalScale`, else `scale`.
   var factor: Double { fractionalScale ?? Double(scale) }
@@ -31,8 +33,9 @@ nonisolated struct TimelineUpscale: Sendable, Hashable {
   /// Turbo grows faster than the size (1.7 s a frame at 1664×1024, 4.2 s at 1920×1152, after
   /// half a minute loading; Base about twice that), Apple Super Resolution with encoding about
   /// 0.04 s a megapixel, ReCaVSR about 0.65 s a frame per megapixel (0.6 s at 1280×720, 1.3 s at
-  /// 1920×1080, either weights) after about 15 s loading and its slower first block, Kandinsky
-  /// VSR as `KandinskyVSRUpscaler.estimatedSeconds` measures it.
+  /// 1920×1080, either weights) after about 15 s loading and its slower first block, SeedVR2
+  /// (7B, 8-bit) about 2.6 s a frame per output megapixel (5.4 s at 1920×1088) after about 10 s
+  /// loading, Kandinsky VSR as `KandinskyVSRUpscaler.estimatedSeconds` measures it.
   func estimatedSeconds(frames: Int, width: Int, height: Int) -> Double {
     let size = outputSize(width: width, height: height)
     let megapixels = Double(size.width * size.height) / 1_000_000
@@ -41,6 +44,7 @@ nonisolated struct TimelineUpscale: Sendable, Hashable {
       return Double(frames) * 0.5 * pow(megapixels, 2.6) * (variant == .turbo ? 1 : 2) + 30
     case .system: return Double(frames) * (0.02 + megapixels * 0.04)
     case .recaVSR: return Double(frames) * 0.65 * megapixels + 15
+    case .seedVR2: return Double(frames) * 2.6 * megapixels + 10
     case .kandinskyVSR:
       guard let scale = ClipUpscale.kandinskyScale(factor) else { return 0 }
       return KandinskyVSRUpscaler.estimatedSeconds(width: width, height: height, scale: scale, frames: frames)
@@ -49,7 +53,7 @@ nonisolated struct TimelineUpscale: Sendable, Hashable {
 }
 
 /// An upscaler that restores a clip as one stream, frames read in order and handed out as they're
-/// restored: FlashVSR+, ReCaVSR and Kandinsky VSR, for upscaled exports. `progress` gets the
+/// restored: FlashVSR+, ReCaVSR, SeedVR2 and Kandinsky VSR, for upscaled exports. `progress` gets the
 /// fraction done from those that say (`reportsProgress`); for the others the frames written say.
 nonisolated protocol StreamingVideoUpscaler {
   var reportsProgress: Bool { get }
@@ -78,6 +82,22 @@ extension ReCaVSRUpscaler: StreamingVideoUpscaler {
     output: (Tensor<FloatType>) throws -> Void
   ) throws {
     try run(count: count, frame: frame, progress: { _, _, _ in }, shouldContinue: shouldContinue, output: output)
+  }
+}
+
+/// SeedVR2 encodes and restores the whole clip before it decodes a frame, so the frames written
+/// would sit still for most of the run: it says how far it is in its own work units.
+extension SeedVR2VideoUpscaler: StreamingVideoUpscaler {
+  var reportsProgress: Bool { true }
+
+  func stream(
+    count: Int, frame: (Int) -> CGImage?, shouldContinue: () -> Bool, progress: (Double) -> Void,
+    output: (Tensor<FloatType>) throws -> Void
+  ) throws {
+    try run(
+      count: count, frame: frame,
+      progress: { _, done, total in progress(Double(done) / Double(max(total, 1))) },
+      shouldContinue: shouldContinue, output: output)
   }
 }
 
@@ -201,7 +221,7 @@ nonisolated extension TimelineComposition {
     }
   }
 
-  /// A streaming upscaler (FlashVSR+, ReCaVSR or Kandinsky VSR), the whole timeline as one stream,
+  /// A streaming upscaler (FlashVSR+, ReCaVSR, SeedVR2 or Kandinsky VSR), the whole timeline as one stream,
   /// each restored frame written as it's decoded, with the fraction done. Runs on the engine's
   /// queue.
   func writeStreamed(
@@ -217,6 +237,9 @@ nonisolated extension TimelineComposition {
     case .recaVSR:
       let files = try ReCaVSRFiles.forJob(upscale.weights)
       upscaler = ReCaVSRUpscaler(files: files, width: size.width, height: size.height)
+    case .seedVR2:
+      // An export has no seed of its own: the same export makes the same frames.
+      upscaler = SeedVR2VideoUpscaler(model: upscale.seedVR2Model, width: size.width, height: size.height, seed: 0)
     case .kandinskyVSR:
       guard let scale = ClipUpscale.kandinskyScale(upscale.factor) else { throw ClipVideoError.cantWrite }
       if let problem = ClipUpscale.problem(

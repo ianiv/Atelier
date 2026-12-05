@@ -3465,11 +3465,13 @@ final class CreateModel {
   }
 
   /// Queues upscaling `item`, a clip, `scale` times with `method` (FlashVSR+ as `variant`, ReCaVSR
-  /// and Kandinsky VSR with `weights`; ×2.25 only for Kandinsky VSR). The result is a new clip
-  /// after it, with its model, prompt, seed and settings at the new size.
+  /// and Kandinsky VSR with `weights`, SeedVR2 with `seedVR2Model`; ×2.25 only for Kandinsky
+  /// VSR). The result is a new clip after it, with its model, prompt, seed and settings at the
+  /// new size.
   func upscale(
     _ item: HistoryItem, method: ClipUpscale.Method, scale: Double,
-    variant: FlashVSRFiles.Variant = .turbo, weights: ReCaVSRFiles.Weights = .full, frameLimit: Int? = nil
+    variant: FlashVSRFiles.Variant = .turbo, weights: ReCaVSRFiles.Weights = .full, seedVR2Model: String = "",
+    frameLimit: Int? = nil
   ) async {
     guard item.isVideo else { return }
     let sidecar = item.sidecar
@@ -3496,7 +3498,8 @@ final class CreateModel {
     request.upscale = ClipUpscale(
       method: method, scale: split.scale, sourceTensorId: item.tensorId, frameLimit: frameLimit,
       variant: method == .flashVSR ? variant : nil,
-      weights: method == .recaVSR || method == .kandinskyVSR ? weights : nil, fractionalScale: split.fractionalScale)
+      weights: method == .recaVSR || method == .kandinskyVSR ? weights : nil, fractionalScale: split.fractionalScale,
+      seedVR2Model: method == .seedVR2 ? seedVR2Model : nil)
     statusNote = nil
     queue.append([request], currentTensorId: history.currentTensorId, target: target, project: history.project.name)
     runNext()
@@ -3504,6 +3507,22 @@ final class CreateModel {
 
   /// Upscale… on the canvas image is choosing how.
   var upscalingCanvasImage = false
+
+  /// Upscale… on the video playing on the canvas is choosing how.
+  var upscalingCanvasClip: HistoryItem?
+
+  /// Whether Upscale… on the canvas has something to take: a finished image, or a generated video
+  /// (an imported one is upscaled with Export Video…).
+  var canUpscaleCanvas: Bool { canUpscaleCanvasImage || canvasClip.map { !$0.isImported } == true }
+
+  /// Upscale… on the canvas: the video's sheet when one is playing, else the image's.
+  func upscaleCanvas() {
+    if let clip = canvasClip {
+      upscalingCanvasClip = clip
+    } else {
+      upscalingCanvasImage = true
+    }
+  }
 
   /// Whether the canvas holds an image Upscale… can take: a finished one, not a playing video.
   var canUpscaleCanvasImage: Bool { image != nil && !imageIsPreview && canvasClip == nil }

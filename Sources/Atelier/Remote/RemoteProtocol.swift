@@ -76,6 +76,9 @@ nonisolated struct RemoteUpscalers: Codable, Hashable, Sendable {
   /// (`ClipUpscale.kandinskyVSRPixelLimit`). Optional: older servers don't send it, and a client
   /// then sets no limit (the server checks its own when the job arrives).
   var kandinskyVSRPixelLimit: Int?
+  /// The SeedVR2 models it has, by file. Optional: older servers don't send it, and don't take
+  /// SeedVR2 video upscales.
+  var seedVR2: [String]?
 }
 
 nonisolated struct RemoteLoRAInfo: Codable, Hashable, Sendable {

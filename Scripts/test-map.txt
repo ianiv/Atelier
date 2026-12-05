@@ -62,9 +62,10 @@ Sources/Atelier/Queue/       | SavedQueueTests,JobQueueTests | --queue-check,--p
 Sources/Atelier/Remote/      | RemoteFramingTests,RemoteReferenceVideoTests,RemotePairingTests,RemoteFilterTests,RemoteStoreTests,RemoteClientJobsTests,RemoteTraitsTests,RemoteClipTests,RemoteTailnetTests,RemoteStyleLibraryTests | --remote-check,--remote-net-check,--remote-url-check,--remote-tailnet-check,--remote-shots
 Sources/Atelier/Styles/      | StyleTests,StyleLibraryStoreTests,RemoteStyleLibraryTests | --styles-check
 Sources/Atelier/Timeline/    | TimelineLayoutTests,ClipTests | --timeline-check,--timeline-export-check,--playback-check
-Sources/Atelier/Upscale/     | ImageUpscaleTests,KandinskyVSRTests | --upscale-check,--timeline-export-check
+Sources/Atelier/Upscale/     | ImageUpscaleTests,KandinskyVSRTests,SeedVR2VideoUpscalerTests | --upscale-check,--timeline-export-check
 Sources/Atelier/Upscale/FlashVSR/ | none | --flashvsr-check
 Sources/Atelier/Upscale/ReCaVSR/ | ReCaVSRTests | --recavsr-check
+Sources/Atelier/Upscale/SeedVR2/ | SeedVR2VideoUpscalerTests | --upscale-check,--timeline-export-check
 Sources/Atelier/Upscale/Kandinsky/ | KandinskyImageSRTests | --kandinsky-image-check
 Sources/Atelier/Automation/AutomationKandinskyImage.swift | KandinskyImageSRTests | --kandinsky-image-check
 Sources/Atelier/Upscale/Kandinsky/VSR/ | KandinskyVSRTests | --kandinsky-video-check,--upscale-check,--timeline-export-check,--remote-check

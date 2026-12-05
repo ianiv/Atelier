@@ -8,12 +8,15 @@ extension Automation {
   /// or `--clip STEP_TENSOR_ID`) and prints how long it took and what came out. With
   /// `--export DIR`, writes the result as an MP4 there.
   ///
-  ///   Atelier --upscale-check --project NAME [--method flashVSR|recaVSR|kandinskyVSR|system] [--scale 2|2.25|4]
+  ///   Atelier --upscale-check --project NAME [--method flashVSR|recaVSR|kandinskyVSR|seedVR2|system] [--scale 2|2.25|4]
   ///           [--variant turbo|base] [--weights full|eightBit] [--clip ID] [--frames N] [--export DIR]
   ///           [--kandinsky-vsr-folder DIR] [--input-clip FILE [--start N] [--source-size WxH]] [--recheck-sizes]
   ///           [--export-clip ID|latest] [--image] [--upscaler FILE] [--seedvr FILE] [--limit-pixels N]
   ///           [--kandinsky full|eightBit --kandinsky-folder DIR [--creativity N]] [--input-image FILE]
   ///           [--image-sheet-shots DIR --input-image FILE [--kandinsky-folder DIR]] [--upscale-sheet-shots DIR] [--quit]
+  ///
+  /// `--method seedVR2` upscales a clip with `--seedvr FILE`, a SeedVR2 model in the models folder
+  /// (without it, the first there); for an image, `--seedvr FILE` runs that model on it.
   ///
   /// `--kandinsky` upscales the image with Kandinsky ImageSR (`--scale 1|2|4`), reading its files
   /// from DIR instead of the models folder: a folder laid out as the model page publishes it, or
@@ -207,14 +210,14 @@ extension Automation {
             let suffix = (weight.map { "-\($0.rawValue)" } ?? "") + (scale == 2 ? "" : "-\(scale)x")
             let upscaleURL = URL(fileURLWithPath: directory).appending(path: "upscale-\(method.rawValue)\(suffix).png")
             let shot = AutomationWindows.snapshot(
-              UpscaleSheet(item: item).environment(model), size: CGSize(width: 500, height: 440), to: upscaleURL)
+              UpscaleSheet(item: item).environment(model), size: CGSize(width: 500, height: 470), to: upscaleURL)
             log("\(shot ? "PASS" : "FAIL") \(upscaleURL.path)")
             let exportURL = URL(fileURLWithPath: directory).appending(path: "export-\(method.rawValue)\(suffix).png")
             let exportShot = AutomationWindows.snapshot(
               VideoExportSheet(
                 width: item.sidecar.width, height: item.sidecar.height, frameCount: item.clip?.frames.count ?? 0
               ) { _ in }.environment(model),
-              size: CGSize(width: 500, height: 520), to: exportURL)
+              size: CGSize(width: 500, height: 550), to: exportURL)
             log("\(exportShot ? "PASS" : "FAIL") \(exportURL.path)")
           }
         }
@@ -310,12 +313,13 @@ extension Automation {
       let scale = value("--scale").flatMap(Double.init) ?? 2
       let variant = value("--variant").flatMap(FlashVSRFiles.Variant.init(rawValue:)) ?? .turbo
       let weights = value("--weights").flatMap(ReCaVSRFiles.Weights.init(rawValue:)) ?? .full
+      let seedVR2Model = value("--seedvr") ?? ImageUpscale.seedVR2Models(in: model.modelFiles).first?.file ?? ""
       log(
         "source \(source.tensorId): \(clip.frames.count) frames, \(source.sidecar.width)x\(source.sidecar.height), \(source.sidecar.model)"
       )
       if let problem = ClipUpscale.problem(
         width: source.sidecar.width, height: source.sidecar.height, scale: scale, method: method,
-        variant: variant, weights: weights)
+        variant: variant, weights: weights, seedVR2Model: seedVR2Model)
       {
         log("FAIL \(problem)")
         return await finishRemovingScratch()
@@ -325,6 +329,7 @@ extension Automation {
         case .flashVSR: "FlashVSR+ \(variant.title)"
         case .recaVSR: "ReCaVSR \(weights.title)"
         case .kandinskyVSR: "Kandinsky VSR \(weights.title)"
+        case .seedVR2: seedVR2Model
         case .system: "Apple Super Resolution"
         }
       log("upscaling \(ClipUpscale.label(scale)) with \(methodName)")
@@ -332,7 +337,8 @@ extension Automation {
       let upscaleStarted = Date()
       let frameLimit = value("--frames").flatMap(Int.init)
       await model.upscale(
-        source, method: method, scale: scale, variant: variant, weights: weights, frameLimit: frameLimit)
+        source, method: method, scale: scale, variant: variant, weights: weights, seedVR2Model: seedVR2Model,
+        frameLimit: frameLimit)
       var lastPhase = ""
       // What the Queue's progress counted: the largest total and the steps seen.
       var totalSteps = 0
@@ -459,8 +465,8 @@ extension Automation {
   /// `--method none` exports as it is, as Export Video… does without upscaling. `--input FILE`
   /// upscales a video file as dropping it on the canvas does, with no timeline needed.
   ///
-  ///   Atelier --timeline-export-check --project NAME [--method none|system|flashVSR|recaVSR|kandinskyVSR] [--scale 4]
-  ///           [--variant turbo|base] [--weights full|eightBit] [--clip ID] [--input FILE] [--crossfade N] [--trim N]
+  ///   Atelier --timeline-export-check --project NAME [--method none|system|flashVSR|recaVSR|kandinskyVSR|seedVR2] [--scale 4]
+  ///           [--variant turbo|base] [--weights full|eightBit] [--seedvr FILE] [--clip ID] [--input FILE] [--crossfade N] [--trim N]
   ///           [--kandinsky-vsr-folder DIR] [--cancel-at PERCENT] --export DIR [--quit]
   ///
   /// `--kandinsky-vsr-folder DIR` reads Kandinsky VSR's files from DIR, as for `--upscale-check`.
@@ -505,11 +511,12 @@ extension Automation {
             method: method, scale: split.scale,
             variant: value("--variant").flatMap(FlashVSRFiles.Variant.init(rawValue:)) ?? .turbo,
             weights: value("--weights").flatMap(ReCaVSRFiles.Weights.init(rawValue:)) ?? .full,
-            fractionalScale: split.fractionalScale)
+            fractionalScale: split.fractionalScale,
+            seedVR2Model: value("--seedvr") ?? ImageUpscale.seedVR2Models(in: model.modelFiles).first?.file ?? "")
           log("file: \(composition.frameCount) frames at \(composition.width)x\(composition.height), \(composition.framesPerSecond) fps")
           if let problem = ClipUpscale.problem(
             width: composition.width, height: composition.height, scale: upscale.factor,
-            method: method, variant: upscale.variant, weights: upscale.weights)
+            method: method, variant: upscale.variant, weights: upscale.weights, seedVR2Model: upscale.seedVR2Model)
           {
             log("FAIL \(problem)")
             return finish()
@@ -565,7 +572,8 @@ extension Automation {
         method: method, scale: split.scale,
         variant: value("--variant").flatMap(FlashVSRFiles.Variant.init(rawValue:)) ?? .turbo,
         weights: value("--weights").flatMap(ReCaVSRFiles.Weights.init(rawValue:)) ?? .full,
-        fractionalScale: split.fractionalScale)
+        fractionalScale: split.fractionalScale,
+        seedVR2Model: value("--seedvr") ?? ImageUpscale.seedVR2Models(in: model.modelFiles).first?.file ?? "")
       do {
         var files: [URL] = []
         for segment in layout.segments {

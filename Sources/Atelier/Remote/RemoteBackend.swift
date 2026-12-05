@@ -186,7 +186,8 @@ nonisolated struct RemoteBackend: GenerationBackend {
         method: upscale.method, scale: upscale.scale, sourceTensorId: 0,
         variant: upscale.method == .flashVSR ? upscale.variant : nil,
         weights: upscale.method == .recaVSR || upscale.method == .kandinskyVSR ? upscale.weights : nil,
-        fractionalScale: upscale.fractionalScale)
+        fractionalScale: upscale.fractionalScale,
+        seedVR2Model: upscale.method == .seedVR2 ? upscale.seedVR2Model : nil)
       remote.frames = frames
       _ = try await Self.retrying { try await client.request(.submitJob(jobID: job, request: remote)) }
       let ready = try await waitForResult(job: job, updates: updates) { update in

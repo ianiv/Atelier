@@ -1,8 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Upscale… on a clip in History: pick FlashVSR+ (Quality), ReCaVSR, Kandinsky VSR or Apple Super
-/// Resolution (Fast) and a scale, then queue it. The result is a new clip after the source.
+/// Upscale… on a clip in History: pick FlashVSR+ (Quality), ReCaVSR, Kandinsky VSR, a SeedVR2 model
+/// or Apple Super Resolution (Fast) and a scale, then queue it. The result is a new clip after the source.
 struct UpscaleSheet: View {
   @Environment(CreateModel.self) private var create
   @Environment(\.dismiss) private var dismiss
@@ -13,6 +13,7 @@ struct UpscaleSheet: View {
   @AppStorage("upscaleScale") private var scale = 2.0
   @AppStorage("upscaleFlashVSRVariant") private var variant = FlashVSRFiles.Variant.turbo
   @AppStorage("upscaleReCaVSRWeights") private var weights = ReCaVSRFiles.Weights.full
+  @AppStorage("upscaleSeedVR2Model") private var seedVR2Model = ""
 
   var body: some View {
     // The frames' size: an imported video's own, a generated one's exact size (`ProjectMapping.size`).
@@ -20,7 +21,8 @@ struct UpscaleSheet: View {
     let controls = UpscaleControls(
       width: size.width, height: size.height,
       method: Binding(get: { method }, set: { if let new = $0 { method = new } }), scale: $scale,
-      variant: $variant, weights: $weights, heldFrames: item.clip?.frameCount, server: create.runTargetUpscalers)
+      variant: $variant, weights: $weights, seedVR2Model: $seedVR2Model, modelFiles: create.modelFiles,
+      heldFrames: item.clip?.frameCount, server: create.runTargetUpscalers)
     VStack(alignment: .leading, spacing: 12) {
       Text("Upscale Video").font(.headline)
       controls
@@ -29,8 +31,10 @@ struct UpscaleSheet: View {
         Button("Cancel", role: .cancel) { dismiss() }
           .keyboardShortcut(.cancelAction)
         Button("Upscale") {
-          let item = item, method = method, scale = scale, variant = variant, weights = weights
-          Task { await create.upscale(item, method: method, scale: scale, variant: variant, weights: weights) }
+          let item = item, method = method, scale = scale, variant = variant, weights = weights, model = seedVR2Model
+          Task {
+            await create.upscale(item, method: method, scale: scale, variant: variant, weights: weights, seedVR2Model: model)
+          }
           dismiss()
         }
         .keyboardShortcut(.defaultAction)
@@ -38,7 +42,7 @@ struct UpscaleSheet: View {
       }
     }
     .sheetPadding()
-    .sheetFrame(width: 500, height: 440)
+    .sheetFrame(width: 500, height: 470)
   }
 }
 
@@ -132,6 +136,7 @@ struct ImageUpscaleSheet: View {
     case .video(.system, _): "Runs on the Neural Engine in seconds. macOS downloads its model the first time."
     case .video(.recaVSR, _): "ReCaVSR upscales videos, not images."
     case .video(.kandinskyVSR, _): "Kandinsky VSR upscales videos; for images choose Kandinsky ImageSR."
+    case .video(.seedVR2, _): "Choose a SeedVR2 model to upscale an image with it."
     case .seedVR2: "Restores detail with a diffusion model in one step, and can invent texture."
     case .kandinsky:
       "Restores and invents detail in one diffusion step; 1× enhances without enlarging. On iPad, use 8-bit."
@@ -350,6 +355,7 @@ struct VideoExportSheet: View {
   @AppStorage("exportUpscaleScale") private var scale = 2.0
   @AppStorage("upscaleFlashVSRVariant") private var variant = FlashVSRFiles.Variant.turbo
   @AppStorage("upscaleReCaVSRWeights") private var weights = ReCaVSRFiles.Weights.full
+  @AppStorage("upscaleSeedVR2Model") private var seedVR2Model = ""
 
   private var method: ClipUpscale.Method? {
     // Without None, a saved None falls to the method that needs no download.
@@ -360,11 +366,13 @@ struct VideoExportSheet: View {
     let controls = UpscaleControls(
       width: width, height: height,
       method: Binding(get: { method }, set: { upscaleChoice = $0?.rawValue ?? "none" }),
-      scale: $scale, variant: $variant, weights: $weights, offersNone: name == nil, server: create.runTargetUpscalers)
+      scale: $scale, variant: $variant, weights: $weights, seedVR2Model: $seedVR2Model, modelFiles: create.modelFiles,
+      offersNone: name == nil, server: create.runTargetUpscalers)
     let split = ClipUpscale.split(scale)
     let upscale = method.map {
       TimelineUpscale(
-        method: $0, scale: split.scale, variant: variant, weights: weights, fractionalScale: split.fractionalScale)
+        method: $0, scale: split.scale, variant: variant, weights: weights, fractionalScale: split.fractionalScale,
+        seedVR2Model: seedVR2Model)
     }
     let problem = controls.problem
     VStack(alignment: .leading, spacing: 12) {
@@ -395,7 +403,7 @@ struct VideoExportSheet: View {
       }
     }
     .sheetPadding()
-    .sheetFrame(width: 500, height: 520)
+    .sheetFrame(width: 500, height: 550)
   }
 
   private static func duration(_ seconds: Double) -> String {
@@ -404,7 +412,7 @@ struct VideoExportSheet: View {
   }
 }
 
-/// Method, FlashVSR+ variant, ReCaVSR's or Kandinsky VSR's weights and scale for upscaling a
+/// Method, FlashVSR+ variant, ReCaVSR's or Kandinsky VSR's weights, SeedVR2's model and scale for upscaling a
 /// `width`×`height` video, with the size it makes, a Download button for the chosen model when it
 /// isn't there yet, Make 8-bit Copy (ReCaVSR's or Kandinsky VSR's) and ReCaVSR's Import 8-bit
 /// Copy…, and why it can't, if it can't. Every control stays; ones that don't apply are disabled.
@@ -417,6 +425,10 @@ struct UpscaleControls: View {
   @Binding var scale: Double
   @Binding var variant: FlashVSRFiles.Variant
   @Binding var weights: ReCaVSRFiles.Weights
+  /// SeedVR2's model file; kept to one that's offered.
+  @Binding var seedVR2Model: String
+  /// The files in this device's models folders, for its SeedVR2 models.
+  let modelFiles: [String]
   /// A None choice before Quality and Fast, for exporting as it is.
   let offersNone: Bool
   /// The clip's frames, for an upscale into History, which holds them all (Kandinsky VSR's
@@ -433,9 +445,12 @@ struct UpscaleControls: View {
 
   init(
     width: Int, height: Int, method: Binding<ClipUpscale.Method?>, scale: Binding<Double>,
-    variant: Binding<FlashVSRFiles.Variant>, weights: Binding<ReCaVSRFiles.Weights>, offersNone: Bool = false,
+    variant: Binding<FlashVSRFiles.Variant>, weights: Binding<ReCaVSRFiles.Weights>,
+    seedVR2Model: Binding<String> = .constant(""), modelFiles: [String] = [], offersNone: Bool = false,
     heldFrames: Int? = nil, server: (name: String, upscalers: RemoteUpscalers)? = nil
   ) {
+    _seedVR2Model = seedVR2Model
+    self.modelFiles = modelFiles
     self.heldFrames = heldFrames
     self.server = server
     self.width = width
@@ -470,6 +485,11 @@ struct UpscaleControls: View {
     Array(Set((offered.isEmpty ? ClipUpscale.scales.map(Double.init) : offered) + [ClipUpscale.twoAndAQuarter])).sorted()
   }
 
+  /// The SeedVR2 models where it would run: this device's, or the server's.
+  private var seedVR2Models: [(file: String, name: String)] {
+    ImageUpscale.seedVR2Models(in: server.map { $0.upscalers.seedVR2 ?? [] } ?? modelFiles)
+  }
+
   /// An iPad doesn't run ReCaVSR or Kandinsky VSR; it can send them to a paired Mac that has them.
   private var recaVSROffered: Bool { ReCaVSRFiles.runsHere || !(server?.upscalers.recaVSR ?? []).isEmpty }
   private var kandinskyOffered: Bool { KandinskyVSRFiles.runsHere || !(server?.upscalers.kandinskyVSR ?? []).isEmpty }
@@ -499,12 +519,18 @@ struct UpscaleControls: View {
           return "\(server.name) doesn't have Kandinsky VSR \(weights.title). Set it up there."
         }
         return scales.contains(scale) ? nil : "That's too large for Kandinsky VSR on \(server.name)."
+      case .seedVR2:
+        guard (server.upscalers.seedVR2 ?? []).contains(seedVR2Model) else {
+          return "\(server.name) doesn't have a SeedVR2 model. Add one to its models folder."
+        }
+        return scales.contains(scale) ? nil : "That's too large for SeedVR2."
       }
     }
     let kandinsky = kandinsky
     return ClipUpscale.problem(
       width: width, height: height, scale: scale, method: method, variant: variant, weights: weights,
-      frames: heldFrames, kandinskyMissing: { kandinsky.missing[$0] })
+      seedVR2Model: seedVR2Models.contains { $0.file == seedVR2Model } ? seedVR2Model : "", frames: heldFrames,
+      kandinskyMissing: { kandinsky.missing[$0] })
   }
 
   /// The caption under the method picker.
@@ -515,6 +541,8 @@ struct UpscaleControls: View {
       "ReCaVSR restores detail with a large video model, reusing what it made for the frames before. About a second a frame at 1080p."
     case .kandinskyVSR:
       "Kandinsky 6.0 VSR restores detail tile by tile with a video diffusion model in two steps. Slow: several seconds a frame."
+    case .seedVR2:
+      "SeedVR2 restores detail with a diffusion model in one step, many frames at once so they stay steady. Pick a SeedVR2 model from your models folder."
     case .system: "Apple Super Resolution runs on the Neural Engine in seconds. macOS downloads its model the first time."
     case nil: "At its own size."
     }
@@ -544,12 +572,14 @@ struct UpscaleControls: View {
     let kandinskyHere = server == nil && KandinskyVSRFiles.runsHere
     let unoffered = [recaVSROffered ? nil : "ReCaVSR", kandinskyOffered ? nil : "Kandinsky VSR"].compactMap(\.self)
     let offered = scales
+    let seedVR2Models = seedVR2Models
     Group {
       Picker(offersNone ? "Upscale" : "Method", selection: $method) {
         if offersNone { Text("None").tag(ClipUpscale.Method?.none) }
         Text("Quality").tag(ClipUpscale.Method?.some(.flashVSR))
         Text("ReCaVSR").tag(ClipUpscale.Method?.some(.recaVSR)).selectionDisabled(!recaVSROffered)
         Text("Kandinsky").tag(ClipUpscale.Method?.some(.kandinskyVSR)).selectionDisabled(!kandinskyOffered)
+        Text("SeedVR2").tag(ClipUpscale.Method?.some(.seedVR2)).selectionDisabled(seedVR2Models.isEmpty)
         Text("Fast").tag(ClipUpscale.Method?.some(.system))
       }
       .pickerStyle(.menu)
@@ -577,6 +607,13 @@ struct UpscaleControls: View {
       .pickerStyle(.segmented)
       .disabled(!(method == .recaVSR && recaVSROffered || method == .kandinskyVSR && kandinskyOffered))
       .help("8-bit uses less memory and looks nearly the same; it needs the 8-bit copy")
+      Picker("SeedVR2 Model", selection: $seedVR2Model) {
+        if seedVR2Models.isEmpty { Text("None in the models folder").tag(seedVR2Model) }
+        ForEach(seedVR2Models, id: \.file) { Text($0.name).tag($0.file) }
+      }
+      .pickerStyle(.menu)
+      .fixedSize()
+      .disabled(method != .seedVR2 || seedVR2Models.isEmpty)
       HStack {
         if method == .recaVSR {
           if recaVSR.downloading {
@@ -670,12 +707,23 @@ struct UpscaleControls: View {
     // On each control, which is harmless: the first sets things right.
     .onAppear {
       offerScale()
+      offerModel()
       recaVSR.refresh()
       kandinsky.refresh()
     }
     .onChange(of: method) { offerScale() }
     // Another server (or this device) offers other scales: Kandinsky VSR's limit is the server's.
-    .onChange(of: server?.upscalers) { offerScale() }
+    .onChange(of: server?.upscalers) {
+      offerScale()
+      offerModel()
+    }
+    .onChange(of: modelFiles) { offerModel() }
+  }
+
+  /// Keeps SeedVR2's model to one that's offered, when there is one.
+  private func offerModel() {
+    let files = seedVR2Models.map(\.file)
+    if let first = files.first, !files.contains(seedVR2Model) { seedVR2Model = first }
   }
 
   /// Keeps the scale to one the method offers at this size.

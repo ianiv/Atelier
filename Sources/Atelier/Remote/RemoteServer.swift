@@ -660,7 +660,8 @@ final class RemoteServer {
       // An iPad doesn't run ReCaVSR or Kandinsky VSR, so it never offers them.
       recaVSR: ReCaVSRFiles.runsHere ? ReCaVSRFiles.Weights.allCases.filter { ReCaVSRFiles.installed($0) != nil } : [],
       kandinskyVSR: UpscaleWeights.allCases.filter { KandinskyVSRFiles.installed($0) != nil },
-      kandinskyVSRPixelLimit: KandinskyVSRFiles.runsHere ? ClipUpscale.kandinskyVSRPixelLimit : nil)
+      kandinskyVSRPixelLimit: KandinskyVSRFiles.runsHere ? ClipUpscale.kandinskyVSRPixelLimit : nil,
+      seedVR2: ImageUpscale.seedVR2Models(in: create?.modelFiles ?? []).map(\.file))
     return .catalog(
       models: models, loras: loras, files: create?.modelFiles ?? [], upscalers: upscalers,
       features: RemoteProtocol.features)

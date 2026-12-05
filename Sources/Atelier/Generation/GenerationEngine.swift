@@ -763,8 +763,8 @@ actor GenerationEngine {
   }
 
   /// Upscales a clip's `frames` as `request.upscale` says, to `request.configuration`'s size
-  /// (FlashVSR+ or ReCaVSR, with the request's seed) or by its scale (Apple Super Resolution,
-  /// Kandinsky VSR, which seeds each window's tiles from the request's seed).
+  /// (FlashVSR+, ReCaVSR or SeedVR2, with the request's seed) or by its scale (Apple Super
+  /// Resolution, Kandinsky VSR, which seeds each window's tiles from the request's seed).
   func upscale(
     _ request: Request, frames: [CGImage],
     progress: @escaping @Sendable (Progress) -> Void
@@ -818,6 +818,19 @@ actor GenerationEngine {
           progress: { phase, done, total in
             progress(.state(phase == .loading ? .preparing : .generating(step: done, totalSteps: total)))
           },
+          shouldContinue: shouldContinue
+        ) { tensors.append($0) }
+        return Output(frames: tensors)
+      }
+    case .seedVR2:
+      let upscaler = SeedVR2VideoUpscaler(
+        model: upscale.seedVR2Model ?? "", width: request.configuration.width,
+        height: request.configuration.height, seed: request.seed)
+      return try await onEngineQueue { shouldContinue in
+        var tensors: [Tensor<FloatType>] = []
+        try upscaler.run(
+          count: frames.count, frame: { frames[$0] },
+          progress: { _, done, total in progress(.state(.generating(step: done, totalSteps: total))) },
           shouldContinue: shouldContinue
         ) { tensors.append($0) }
         return Output(frames: tensors)
@@ -881,7 +894,7 @@ actor GenerationEngine {
         try await composition.writeWithSystemSuperResolution(to: url, codec: codec, scale: upscale.scale) {
           progress(Double($0) / frames)
         }
-      case .flashVSR, .recaVSR, .kandinskyVSR:
+      case .flashVSR, .recaVSR, .kandinskyVSR, .seedVR2:
         try await self.onEngineQueue { shouldContinue in
           try composition.writeStreamed(
             to: url, codec: codec, upscale: upscale, shouldContinue: shouldContinue, progress: progress)

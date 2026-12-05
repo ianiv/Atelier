@@ -12,7 +12,7 @@ What it does today:
 - Video with LTX-2, MiniMax H3, Wan and the other video models the engine runs: text or an image to video, first and last frames, references, and sound (LTX and H3 make a soundtrack; H3 and LongCat take an audio file). Clips play inline and save as MP4.
 - A video editor to put clips together on a timeline: trim, split, crossfade, continue a new video from any frame, and export one MP4.
 - Image upscaling with ESRGAN models, FlashVSR+, Apple Super Resolution, SeedVR2 or **Kandinsky ImageSR 2.0** (full or 8-bit, with a creativity setting and a 1× enhance).
-- Video upscaling: **Fast** (Apple Super Resolution), **Quality** (FlashVSR+, Turbo or Base), **ReCaVSR** or **Kandinsky 6.0 VSR 2.0** (each full or 8-bit; Kandinsky also at 2.25×, 480p to 1080p), as a new video in History or straight to a file with Export Video….
+- Video upscaling: **Fast** (Apple Super Resolution), **Quality** (FlashVSR+, Turbo or Base), **ReCaVSR**, **Kandinsky 6.0 VSR 2.0** (each full or 8-bit; Kandinsky also at 2.25×, 480p to 1080p) or **SeedVR2**, as a new video in History or straight to a file with Export Video….
 - Styles: prompt templates you pick on the Create screen, with thumbnails, and libraries you can import, export and browse as a web page.
 - Jobs on another device: pair your Macs and iPads, then send images, videos, upscales and exports to whichever one should do the work, over your local network or from anywhere with Atelier's built-in Tailscale. Every connection is encrypted, and results come back to the project you sent them from.
 - Presets and inspector layouts.

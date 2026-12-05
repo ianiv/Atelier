@@ -498,6 +498,7 @@ struct CanvasView: View {
     .sheet(isPresented: Bindable(model).upscalingCanvasImage) {
       ImageUpscaleSheet(width: model.image?.width ?? 0, height: model.image?.height ?? 0)
     }
+    .sheet(item: Bindable(model).upscalingCanvasClip) { UpscaleSheet(item: $0) }
     .sheet(item: Bindable(model).colorMatchSheetItem) { item in
       ColorMatchSheet(item: item, mask: model.colorMatchSheetMask)
     }
@@ -1082,8 +1083,9 @@ struct CanvasView: View {
       exports: model.image.map { [model.canvasShare($0)] } ?? [],
       anchor: ShareAnchor.canvas)
     Divider()
-    Button("Upscale…") { model.upscalingCanvasImage = true }
-      .disabled(!model.canUpscaleCanvasImage)
+    Button("Upscale…") { model.upscaleCanvas() }
+      .disabled(!model.canUpscaleCanvas)
+      .help(model.canvasClip?.isImported == true ? HistoryItem.notUpscaled : "")
     // With a mask on the canvas only the masked area changes, matched to the picture around it.
     Button(model.canvasColorMatchMask == nil ? "Match Colors to Original" : "Match Masked Colors to Surroundings") {
       model.matchCanvasColors()
