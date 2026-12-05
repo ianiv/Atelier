@@ -148,11 +148,6 @@ extension ModelLibrary {
     visible.filter(selection.contains)
   }
 
-  /// A registry's entries without those for `files`, the rest as written and in their order.
-  nonisolated static func removingEntries(_ files: Set<String>, from entries: [[String: Any]]) -> [[String: Any]] {
-    entries.filter { ($0["file"] as? String).map { !files.contains($0) } ?? true }
-  }
-
   /// The multi-selection inspector's totals.
   nonisolated struct SelectionSummary: Equatable, Sendable {
     nonisolated struct FolderCount: Equatable, Sendable {

@@ -494,9 +494,20 @@ nonisolated extension ModelRegistry {
       atelier.first { $0.folder.standardizedFileURL == folder.standardizedFileURL }?.file
     }
 
-    /// With `file` as `folder`'s Atelier file, as just written.
+    /// With `file` as `folder`'s Atelier file, as just written. The stamps of that file and its
+    /// folder are taken again, so the write doesn't read as a change made outside the app.
     func replacing(_ folder: URL, with file: RegistryFile) -> Inputs {
       var inputs = self
+      func same(_ stamp: FileStamp, _ url: URL) -> Bool {
+        URL(fileURLWithPath: stamp.path).standardizedFileURL.path == url.standardizedFileURL.path
+      }
+      let written = ModelRegistry.url(in: folder)
+      if let index = inputs.stamps.lists.firstIndex(where: { same($0, written) }) {
+        inputs.stamps.lists[index] = FileStamp(URL(fileURLWithPath: inputs.stamps.lists[index].path))
+      }
+      if let index = inputs.stamps.folders.firstIndex(where: { same($0, folder) }) {
+        inputs.stamps.folders[index] = FileStamp(URL(fileURLWithPath: inputs.stamps.folders[index].path))
+      }
       inputs.unreadable.removeAll { $0.standardizedFileURL == folder.standardizedFileURL }
       if let index = inputs.atelier.firstIndex(where: { $0.folder.standardizedFileURL == folder.standardizedFileURL }) {
         inputs.atelier[index].file = file

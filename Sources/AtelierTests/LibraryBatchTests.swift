@@ -158,12 +158,4 @@ struct LibraryBatchTests {
     // A copy has no `_f16.ckpt` stem, so nothing is its own.
     #expect(Library.importedCompanions(of: copy.file, specification: copy, others: others, excluding: [model.file, copy.file]).isEmpty)
   }
-
-  @Test func removingEntriesKeepsTheRestAsWritten() throws {
-    let json = #"[{"file":"b.ckpt","name":"Beta","extra":1},{"file":"a.ckpt","name":"Alpha"},{"name":"No file"},{"file":"c.ckpt","name":"Gamma"}]"#
-    let entries = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]])
-    let left = Library.removingEntries(["a.ckpt", "c.ckpt"], from: entries)
-    #expect(left.map { $0["name"] as? String } == ["Beta", "No file"])
-    #expect(left.first?["extra"] as? Int == 1)
-  }
 }

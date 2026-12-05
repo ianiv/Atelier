@@ -94,6 +94,15 @@ struct ModelRegistryTests {
     }
   }
 
+  @Test func aWriteAppliedInPlaceDoesntReadAsAChange() throws {
+    try withTestFolder { folder in
+      let inputs = ModelRegistry.read(directories: [folder])
+      let file = try ModelRegistry.edit(folder: folder) { $0.upsert(try value(model("m.ckpt")), .model) }
+      #expect(ModelRegistry.stamps(in: [folder]) != inputs.stamps)
+      #expect(ModelRegistry.stamps(in: [folder]) == inputs.replacing(folder, with: file).stamps)
+    }
+  }
+
   @Test func aChangeThatThrowsWritesNothing() throws {
     try withTestFolder { folder in
       try write(#"{"models": [\#(model("a.ckpt"))]}"#, to: folder)
