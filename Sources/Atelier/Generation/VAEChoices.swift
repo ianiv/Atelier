@@ -36,7 +36,12 @@ nonisolated enum VAEChoices {
         modelDefault: nil, options: [],
         unavailableReason: "\(serverName)'s Atelier is too old to use another VAE. Update Atelier there, or run on this device.")
     }
-    guard let offer = serverOffers.first(where: { $0.models.contains(model) }) else { return .none }
+    // A catalog from before the model came to the server.
+    guard let offer = serverOffers.first(where: { $0.models.contains(model) }) else {
+      return Offer(
+        modelDefault: nil, options: [],
+        unavailableReason: "\(serverName) hasn't listed this model's VAEs. Pick it again in Run on to refresh its models.")
+    }
     return Offer(
       modelDefault: offer.modelDefault,
       options: offer.options.map { Option(file: $0.file, name: $0.name, decoderOnly: $0.decoderOnly) })

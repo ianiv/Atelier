@@ -461,7 +461,9 @@ struct RemoteReferenceVideoTests {
     #expect(krea.modelDefault == "qwen_image_vae_f16.ckpt")
     #expect(krea.options == [VAEChoices.Option(file: "texture_vae_f16.ckpt", name: "texture_vae_f16", decoderOnly: true)])
     #expect(krea.unavailableReason == nil)
-    #expect(VAEChoices.offer(for: "o1.ckpt", serverOffers: [offer], serverName: "Studio") == .none)
+    #expect(VAEChoices.offer(for: "o1.ckpt", serverOffers: [offer, RemoteVAEOffer(models: ["o1.ckpt"], modelDefault: nil, options: [])], serverName: "Studio") == .none)
+    // A model the catalog doesn't cover yet isn't one without a VAE.
+    #expect(VAEChoices.offer(for: "new.ckpt", serverOffers: [offer], serverName: "Studio").unavailableReason?.hasPrefix("Studio hasn't listed") == true)
     let old = VAEChoices.offer(for: "krea.ckpt", serverOffers: nil, serverName: "Studio")
     #expect(old.options.isEmpty)
     #expect(old.unavailableReason?.hasPrefix("Studio's Atelier is too old") == true)
