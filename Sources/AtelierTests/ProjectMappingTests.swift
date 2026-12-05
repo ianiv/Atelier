@@ -129,6 +129,25 @@ struct ProjectMappingTests {
     #expect(ProjectMapping.dump(of: plain)["scheduler"] == .string("samplerDefault"))
   }
 
+  /// The VAE lives in the profile (`autoencoder`) only when it isn't the model's own; the dump
+  /// always names it, null for the model's own, so Use Settings on an older step sets Model
+  /// Default. A path or empty name read from a project is no file.
+  @Test func vaeRoundTripsThroughTheProfile() {
+    let picked = ProjectMapping.node(for: step(), settings: ["autoencoder": .string("texture_fix_vae_f16.ckpt")])
+    #expect(ProjectMapping.Profile(picked.profileData)?.autoencoder == "texture_fix_vae_f16.ckpt")
+    #expect(ProjectMapping.dump(of: picked)["autoencoder"] == .string("texture_fix_vae_f16.ckpt"))
+    let plain = ProjectMapping.node(for: step(), settings: ["autoencoder": .null])
+    #expect(!String(decoding: plain.profileData, as: UTF8.self).contains("autoencoder"))
+    #expect(ProjectMapping.dump(of: plain)["autoencoder"] == .null)
+    for bad in ["", "../vae_f16.ckpt", "/tmp/vae_f16.ckpt"] {
+      let node = ProjectMapping.node(for: step(), settings: ["autoencoder": .string(bad)])
+      #expect(ProjectMapping.dump(of: node)["autoencoder"] == .null)
+    }
+    var profile = ProjectMapping.Profile(duration: 1, inputTensorId: nil, parentTensorId: 0)
+    profile.autoencoder = "../../etc/vae.ckpt"
+    #expect(ProjectMapping.Profile(profile.bytes)?.autoencoder == nil)
+  }
+
   /// Self-Refine lives in the profile (`self_refine`) only when it was on; the dump gives all six
   /// keys back then, and only `selfRefine: false` otherwise, so Use Settings on an off step turns
   /// it off (its numbers then come from the model's recommended settings, as for any key a step
