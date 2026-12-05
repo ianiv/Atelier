@@ -176,7 +176,7 @@ struct DrawThingsListsTests {
   }
 
   @Test func sourcesAreAddedOnceInOrder() {
-    let saved = UserDefaults.standard.object(forKey: DrawThingsLists.sourcesKey)
+    let saved = DrawThingsLists.sources.map(\.path)
     defer { RunDefaults.set(saved, forKey: DrawThingsLists.sourcesKey) }
     RunDefaults.set([String](), forKey: DrawThingsLists.sourcesKey)
     let a = URL(filePath: "/tmp/atelier-tests-a"), b = URL(filePath: "/tmp/atelier-tests-b")

@@ -22,7 +22,7 @@
         func check(_ ok: Bool, _ message: String) { log((ok ? "PASS " : "FAIL ") + message) }
         let args = CommandLine.arguments
         let fm = FileManager.default
-        let savedSources = UserDefaults.standard.object(forKey: DrawThingsLists.sourcesKey)
+        let savedSources = DrawThingsLists.sources.map(\.path)
         var restore: [URL] = []
         @MainActor func finish() {
           for url in restore {
