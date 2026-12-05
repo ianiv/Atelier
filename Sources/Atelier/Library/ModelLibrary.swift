@@ -1354,7 +1354,8 @@ final class ModelLibrary {
     }
     finishH3ImageStage(.importingModel)
 
-    if let vae {
+    // The model import may have taken long enough for another import to install the VAE.
+    if let vae, Self.folder(of: H3ImageVAEImporter.file, in: directories) == nil {
       setH3ImageStage(.convertingVAE)
       let progress = h3ImageProgress(.convertingVAE)
       try await Self.convertH3ImageVAE(vae, into: addFolder) { value in

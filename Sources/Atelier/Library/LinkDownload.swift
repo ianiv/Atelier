@@ -170,6 +170,12 @@ extension ModelLibrary {
   /// It goes in the system's temporary folder, and only on a volume with sparse files (APFS), where
   /// it takes no space; exFAT and HFS+ would write out its full length.
   func inspectBeforeDownload(_ entry: HuggingFaceListing.Entry, lookup: HuggingFaceLookup) async -> LinkInspection {
+    // Also where the header can't be read before downloading, so the file is never fetched for nothing.
+    if entry.weights.contains(where: HuggingFaceListing.isH3ImageVAE),
+       let problem = H3ImageVAEImporter.standaloneImportProblem(in: directories)
+    {
+      return .problem(problem)
+    }
     guard entry.isSafetensors else { return .afterDownload }
     let temporary = FileManager.default.temporaryDirectory
     guard (try? temporary.resourceValues(forKeys: [.volumeSupportsSparseFilesKey]))?.volumeSupportsSparseFiles == true else {

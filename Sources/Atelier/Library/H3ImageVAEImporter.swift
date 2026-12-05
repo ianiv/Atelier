@@ -25,7 +25,7 @@ nonisolated enum H3ImageVAEImporter {
   /// other VAEs share MiniMax's tensor names and shapes, so one that isn't MiniMax's would take
   /// the place of the VAE every H3 Image model uses.
   static let alreadyInstalledProblem =
-    "Atelier already has the MiniMax H3 Image VAE. Importing other H3 Image VAEs as alternatives isn't supported yet."
+    "Atelier already has an H3 Image VAE (\(file)), which every H3 Image model uses. To replace it, delete that file first."
 
   enum Error: LocalizedError {
     case notVAE
@@ -66,22 +66,31 @@ nonisolated enum H3ImageVAEImporter {
     return true
   }
 
-  /// A VAE to pick up with `model`: a `.safetensors` named like MiniMax's (`sourceNamePrefix`) that
-  /// passes `isVAE`, in the model file's folder, or in a `vae` folder beside it or beside its parent
-  /// (Hugging Face's layout: `diffusion_models/…` next to `vae/…`). Other VAEs pass `isVAE` too, so
-  /// only the name says a file beside the model is the one it ships with.
+  /// A VAE to pick up with `model`, in the model file's folder, or in a `vae` folder beside it or
+  /// beside its parent (Hugging Face's layout: `diffusion_models/…` next to `vae/…`): a
+  /// `.safetensors` named like MiniMax's (`sourceNamePrefix`) that passes `isVAE`, or else the only
+  /// file in one of those `vae` folders that passes it. Other VAEs pass `isVAE` too, so beside the
+  /// model only the name, or being alone in its `vae` folder, says a file is the one it ships with.
   static func sibling(of model: URL) -> URL? {
     let folder = model.deletingLastPathComponent()
-    let candidates = [
-      folder, folder.appendingPathComponent("vae", isDirectory: true),
+    let vaeFolders = [
+      folder.appendingPathComponent("vae", isDirectory: true),
       folder.deletingLastPathComponent().appendingPathComponent("vae", isDirectory: true),
     ]
-    for directory in candidates {
-      let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-      for name in names.sorted() where isSourceName(name) {
+    func names(in directory: URL) -> [String] {
+      ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).sorted()
+    }
+    for directory in [folder] + vaeFolders {
+      for name in names(in: directory) where isSourceName(name) {
         let url = directory.appendingPathComponent(name)
         if url != model, isVAE(url) { return url }
       }
+    }
+    for directory in vaeFolders {
+      let vaes = names(in: directory).filter { $0.lowercased().hasSuffix(".safetensors") }
+        .map { directory.appendingPathComponent($0) }
+        .filter { $0 != model && isVAE($0) }
+      if vaes.count == 1 { return vaes[0] }
     }
     return nil
   }

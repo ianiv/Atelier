@@ -86,6 +86,32 @@ struct H3ImageVAEImporterTests {
     #expect(H3ImageVAEImporter.sibling(of: model)?.lastPathComponent == miniMax.lastPathComponent)
   }
 
+  @Test func siblingIsTheOnlyVAEInAVAEFolder() throws {
+    let root = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let models = root.appendingPathComponent("transformer", isDirectory: true)
+    let vae = root.appendingPathComponent("vae", isDirectory: true)
+    try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: vae, withIntermediateDirectories: true)
+    let model = models.appendingPathComponent("diffusion_pytorch_model.safetensors")
+    try Data([0]).write(to: model)
+    // A generic name beside the model itself isn't enough.
+    try Self.writeVAEHeader(to: models.appendingPathComponent("vae.safetensors"))
+    #expect(H3ImageVAEImporter.sibling(of: model) == nil)
+
+    let only = vae.appendingPathComponent("diffusion_pytorch_model.safetensors")
+    try Self.writeVAEHeader(to: only)
+    try Data([0]).write(to: vae.appendingPathComponent("config.safetensors"))
+    #expect(H3ImageVAEImporter.sibling(of: model)?.lastPathComponent == only.lastPathComponent)
+
+    try Self.writeVAEHeader(to: vae.appendingPathComponent("ostris_h3_image_vae_fp16.safetensors"))
+    #expect(H3ImageVAEImporter.sibling(of: model) == nil)
+
+    let miniMax = vae.appendingPathComponent("minimax_h3_image_vae_fp16.safetensors")
+    try Self.writeVAEHeader(to: miniMax)
+    #expect(H3ImageVAEImporter.sibling(of: model)?.lastPathComponent == miniMax.lastPathComponent)
+  }
+
   @Test func sourceNames() {
     #expect(H3ImageVAEImporter.isSourceName("minimax_h3_image_vae_fp16.safetensors"))
     #expect(H3ImageVAEImporter.isSourceName("minimax_h3_image_vae_fp16-2.safetensors"))
