@@ -302,15 +302,17 @@ actor GenerationEngine {
       throw MediaGenerationKitError.generationFailed(ModelDefaults.missingFilesMessage(model: specification.name, files: missing))
     }
     // A VAE that can't be used stops the run here rather than running with the model's own: the
-    // run asked for that VAE. Checked on whichever device does the job, from its own files.
-    let families = await MainActor.run { VAEFamilies.current() }
-    let vae: VAEChoices.Override
-    do {
-      vae = try VAEChoices.override(
-        model: request.model, file: request.configuration.autoencoder,
-        loras: request.configuration.loras.compactMap(\.file), families: families)
-    } catch {
-      throw MediaGenerationKitError.generationFailed(error.localizedDescription)
+    // run asked for that VAE. Checked on whichever device does the job, from its own files, off
+    // this actor (it reads the files' tensor tables).
+    var vae = VAEChoices.Override.none
+    if let file = request.configuration.autoencoder {
+      let families = await MainActor.run { VAEFamilies.current() }
+      do {
+        vae = try await VAEChoices.checked(
+          model: request.model, file: file, loras: request.configuration.loras.compactMap(\.file), families: families)
+      } catch {
+        throw MediaGenerationKitError.generationFailed(error.localizedDescription)
+      }
     }
     try await checkModelFiles(Self.files(
       models: [request.model] + (request.configuration.refinerModel.map { [$0] } ?? []),
