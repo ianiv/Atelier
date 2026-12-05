@@ -79,6 +79,7 @@
 		A7E1F0C2B3D4A5968778696B /* Log.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E1F0C2B3D4A5968778696A /* Log.swift */; };
 		5B8F0A1E00000000000A0031 /* ScratchFolders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B8F0A1E00000000000A0032 /* ScratchFolders.swift */; };
 		A9C3E5F70B1D2E3F40516278 /* AutomationModelMove.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9C3E5F70B1D2E3F40516277 /* AutomationModelMove.swift */; };
+		B7FE6748F07724D84D489D02 /* AutomationRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B4AEB6A1AF9415CEC900056 /* AutomationRegistry.swift */; };
 		B7D1E2F3A4B5C6D7E8F90008 /* AutomationLibraryBatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7D1E2F3A4B5C6D7E8F90007 /* AutomationLibraryBatch.swift */; };
 		B7D4E6F80C1D2E3F40516284 /* AutomationAddFolder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7D4E6F80C1D2E3F40516283 /* AutomationAddFolder.swift */; };
 		5B8F0A1E00000000000A0033 /* AutomationScratch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B8F0A1E00000000000A0034 /* AutomationScratch.swift */; };
@@ -501,6 +502,7 @@
 		A7E1F0C2B3D4A5968778696A /* Log.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Log.swift; sourceTree = "<group>"; };
 		5B8F0A1E00000000000A0032 /* ScratchFolders.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScratchFolders.swift; sourceTree = "<group>"; };
 		A9C3E5F70B1D2E3F40516277 /* AutomationModelMove.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationModelMove.swift; sourceTree = "<group>"; };
+		6B4AEB6A1AF9415CEC900056 /* AutomationRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationRegistry.swift; sourceTree = "<group>"; };
 		B7D1E2F3A4B5C6D7E8F90007 /* AutomationLibraryBatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationLibraryBatch.swift; sourceTree = "<group>"; };
 		B7D4E6F80C1D2E3F40516283 /* AutomationAddFolder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationAddFolder.swift; sourceTree = "<group>"; };
 		5B8F0A1E00000000000A0034 /* AutomationScratch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationScratch.swift; sourceTree = "<group>"; };
@@ -959,6 +961,7 @@
 				A7E1F0C2B3D4A5968778695C /* AutomationCleanup.swift */,
 				562235479A708F17725F20A4 /* AutomationTabSwitch.swift */,
 				A9C3E5F70B1D2E3F40516277 /* AutomationModelMove.swift */,
+				6B4AEB6A1AF9415CEC900056 /* AutomationRegistry.swift */,
 				B7D1E2F3A4B5C6D7E8F90007 /* AutomationLibraryBatch.swift */,
 				B7D4E6F80C1D2E3F40516283 /* AutomationAddFolder.swift */,
 				5B8F0A1E00000000000A0034 /* AutomationScratch.swift */,
@@ -1741,6 +1744,7 @@
 				A7E1F0C2B3D4A5968778695D /* AutomationCleanup.swift in Sources */,
 				9A708F17725F20A474070951 /* AutomationTabSwitch.swift in Sources */,
 				A9C3E5F70B1D2E3F40516278 /* AutomationModelMove.swift in Sources */,
+				B7FE6748F07724D84D489D02 /* AutomationRegistry.swift in Sources */,
 				B7D1E2F3A4B5C6D7E8F90008 /* AutomationLibraryBatch.swift in Sources */,
 				B7D4E6F80C1D2E3F40516284 /* AutomationAddFolder.swift in Sources */,
 				5B8F0A1E00000000000A0033 /* AutomationScratch.swift in Sources */,

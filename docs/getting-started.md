@@ -82,7 +82,7 @@ To use another folder, for example one on an external drive (for the folder Draw
 2. Next to **Models directory**, click **Choose…** and pick the folder, or type its path.
 3. Click **Apply**.
 
-Models you already downloaded in Draw Things show up right away, along with your imported models (`custom.json`) and LoRAs (`custom_lora.json`).
+Models you already downloaded in Draw Things show up right away, along with the models and LoRAs you imported there (Draw Things lists them in `custom.json` and `custom_lora.json`, which Atelier reads but never changes).
 
 If the folder is empty, go to **Models** in the sidebar and download one. See [Models and LoRAs](models-and-loras.md).
 
@@ -90,14 +90,22 @@ If the folder is empty, go to **Models** in the sidebar and download one. See [M
 
 If Draw Things has run on this Mac, Atelier offers to import from it the first time it opens. You can also do it any time from **Settings ▸ Models ▸ Import from Draw Things…**. On iPad there's no first-launch offer, since apps can't see each other, but the Settings button works there too, with any folder Files can reach.
 
-1. Click **Choose Folder…**. macOS doesn't let Atelier read Draw Things' folder until you choose it yourself, and it doesn't ask, so this step can't be skipped. The panel may open somewhere else: press ⌘⇧G and paste `~/Library/Containers/com.liuliu.draw-things/Data/Documents`, then click **Open**. You only need to do this once. You can also drop the folder on the sheet.
+1. Click **Choose Folder…**. macOS doesn't let Atelier read Draw Things' folder until you choose it yourself, and it doesn't ask, so this step can't be skipped. The panel may open somewhere else: press ⌘⇧G and paste `~/Library/Containers/com.liuliu.draw-things/Data/Documents`, then click **Open**. You can also drop the folder on the sheet.
 2. Atelier looks through the folder and shows what it found. Nothing has changed yet. If Draw Things keeps its models on another drive, its own Models folder will look almost empty: click **Add Another Folder…** and choose that drive's folder, so everything imports together. Keep Draw Things' Documents folder in the list either way, because that's where it lists the models you imported (`custom.json`), even when their files are on the other drive. Without that list, Atelier can't tell what those files are.
 3. Tick what you want, then click **Import**:
-   - **Models Folders** are shared, not copied, along with your imported models and LoRAs. A folder that only lists models is shared too. The first with model files becomes Atelier's models folder if you hadn't downloaded anything yet; otherwise they're added as [additional folders](settings.md#additional-model-folders).
+   - **Models Folders**: the folders with model files are shared, not copied. The first becomes Atelier's models folder if you hadn't downloaded anything yet; otherwise they're added as [additional folders](settings.md#additional-model-folders). A folder with Draw Things' model lists (`custom.json`, `custom_lora.json`) isn't shared for that alone: Atelier keeps a read-only copy of its lists in sync instead, and lists each model and LoRA in them whose file is in one of its models folders.
    - **Saved Configurations** become [presets](creating-images.md). A configuration is matched to a preset by name: one that's already here unchanged is skipped, and for one whose settings or model differ, Atelier asks whether to **Replace** the preset, **Keep Both** (the import is saved as “Name 2”) or **Skip** it. Their negative prompts stay behind, since presets hold settings only.
    - **Projects** are copied into Atelier's projects folder and the originals stay where they are. Quit Draw Things first so they copy complete. A large project can take a while to copy to another drive.
 
 Control nets, textual inversions and scripts aren't imported yet.
+
+### Keeping in sync with Draw Things
+
+Atelier never changes Draw Things' lists. It keeps its own list, `atelier-models.json`, in each models folder, for the models and LoRAs you import, list or rename in Atelier. The first time it reads a models folder, it copies the entries of that folder's `custom.json` and `custom_lora.json` into it; from then on its copies win, so renaming or removing one of those in Draw Things doesn't change it in Atelier.
+
+Changes Draw Things makes to its lists come over by themselves: at launch, when you switch back to Atelier, and within seconds while it's open (Draw Things' own folder is only looked at at launch and when you switch back, so macOS doesn't ask about it over and over). An entry Draw Things removes or renames goes only after Atelier has read the list successfully. **Settings ▸ Models ▸ Sync from Draw Things** reads every list again now; the line under it says what the last sync changed, or which list it couldn't read and from when the copy it's showing instead is. The button is available once Atelier knows Draw Things' folder: after an import, or when Draw Things' own Models folder is one of Atelier's models folders.
+
+A model or LoRA from Draw Things' list shows only while its file is in one of Atelier's models folders, so its models on a disconnected drive come back with the drive.
 
 **Model Files Atelier Can't Match** lists anything in the models folder that no catalog or `custom.json` explains, with the reason and a way to import it. See [Models and LoRAs](models-and-loras.md#model-files-atelier-cant-match).
 

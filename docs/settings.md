@@ -14,13 +14,15 @@ The folder Atelier reads models and LoRAs from, and downloads and imports into u
 
 ### Additional model folders
 
-More folders Atelier reads models and LoRAs from, such as a second drive or another app's models folder. Click **Add Folder…** to add one and the minus button to stop using it (its files stay where they are). Models and LoRAs from every folder can be picked in Create, and LoRAs listed in any folder's `custom_lora.json` show up in the LoRAs screen. Downloads and imports go to the models directory above unless you pick another folder in **Add To** on the [Models screen](models-and-loras.md#choosing-where-new-models-go). To move a model or LoRA to another folder, use **Move To** in the [Models or LoRAs screen](models-and-loras.md#moving-between-folders).
+More folders Atelier reads models and LoRAs from, such as a second drive or another app's models folder. Click **Add Folder…** to add one and the minus button to stop using it (its files stay where they are). Models and LoRAs from every folder can be picked in Create, and LoRAs listed in any folder's `atelier-models.json` or `custom_lora.json` show up in the LoRAs screen. Downloads and imports go to the models directory above unless you pick another folder in **Add To** on the [Models screen](models-and-loras.md#choosing-where-new-models-go). To move a model or LoRA to another folder, use **Move To** in the [Models or LoRAs screen](models-and-loras.md#moving-between-folders).
 
 When the same file name is in more than one folder, Atelier loads the copy on an internal drive, which is faster (folders in iCloud Drive or another cloud storage service don't count as internal, since their files may have to download first); among folders on the same kind of drive it uses the models directory first, then the additional folders in the order listed. This only changes which copy is read: new downloads and imports still go where they did before. A folder that can't be reached, for example on a disconnected drive, is marked **Not available** and skipped; Atelier picks it up again within a few seconds of the drive being reconnected. If the model you had picked was on that drive, it's picked again when the drive comes back.
 
 ### Import from Draw Things
 
-**Import from Draw Things…** shares Draw Things' models folder and brings over its saved configurations and projects. It shows what it found with a checkbox for each, and nothing changes until you click **Import**. Control nets, textual inversions and scripts stay behind for now. See [Getting started](getting-started.md#import-from-draw-things).
+**Import from Draw Things…** shares the folders that hold Draw Things' models, keeps a read-only copy of its model lists in sync, and brings over its saved configurations and projects. It shows what it found with a checkbox for each, and nothing changes until you click **Import**. Control nets, textual inversions and scripts stay behind for now. See [Getting started](getting-started.md#import-from-draw-things).
+
+**Sync from Draw Things** reads Draw Things' model lists again now, which may make macOS ask for access to its folder; the line under it says what the last sync changed, or which list it couldn't read. It's available once Atelier knows Draw Things' folder. See [Keeping in sync with Draw Things](getting-started.md#keeping-in-sync-with-draw-things).
 
 ### Hugging Face
 
@@ -90,7 +92,8 @@ Lets Claude Code, Codex, Gemini CLI, Cursor, VS Code and other MCP clients on th
 | What | Where |
 | --- | --- |
 | Projects (your images and their settings) | `~/Pictures/Atelier/Projects/` |
-| Models, LoRAs, `custom.json`, `custom_lora.json` | Your models directory (and any additional model folders) |
+| Models, LoRAs, Atelier's model list (`atelier-models.json`), Draw Things' lists (`custom.json`, `custom_lora.json`, read only) | Your models directory (and any additional model folders) |
+| The last copy read of each Draw Things list | `~/Library/Application Support/Atelier/Draw Things Lists/` |
 | Presets and inspector layouts | `~/Library/Application Support/Atelier/` (the Presets and inspector menus have Show Folder items) |
 | Images saved to the output folder | `~/Pictures/Atelier/Output/`, or the folder you set (in Settings or for a project) |
 | Moodboard images | `~/Library/Application Support/Atelier/Moodboard/` |

@@ -7,7 +7,7 @@ Atelier keeps models and LoRAs in your models folder (see [Settings](settings.md
 Click **Models** in the sidebar.
 
 - **Show**: Downloaded, Available or All. The catalog is the Draw Things community list plus models you imported.
-- **Refresh** reloads the catalog, rescans the models folder, and rereads `custom.json` and `custom_lora.json`, so changes you make to them in a text editor show up without restarting Atelier. If the community list can't be fetched, for example with no network, Atelier uses the copy it shipped with, which may not have the newest models. Refresh tries the download again.
+- **Refresh** reloads the catalog, rescans the models folder, and rereads the model lists (Atelier's `atelier-models.json` and Draw Things' `custom.json` and `custom_lora.json`), so changes you make to them in a text editor show up without restarting Atelier. If the community list can't be fetched, for example with no network, Atelier uses the copy it shipped with, which may not have the newest models. Refresh tries the download again.
 - Select a model to see its file, family, size on disk and description, and a link to its Hugging Face page when it has one.
 
 ### Selecting several
@@ -26,21 +26,21 @@ Select a model and click **Download**. Atelier also downloads the text encoders 
 
 **Move to Trash** moves the model's file to the Trash. Text encoders and other files that other models share are kept. For an imported model, its entry is removed from the library too. If an imported model's file has gone missing from the folder, it says "File missing" and **Remove from Library** cleans up the entry.
 
-With several models selected, **Move to Trash** (or the Delete key on the Mac) asks once for all of them, saying how much goes and which imported ones lose their `custom.json` entry. A VAE an import wrote for itself goes when nothing outside the selection uses it, so trashing an imported model together with its 8-bit copy takes their VAE too. If a file can't be moved to the Trash, the rest still go and Atelier says which stayed.
+With several models selected, **Move to Trash** (or the Delete key on the Mac) asks once for all of them, saying how much goes and which imported ones lose their entry in Atelier's model list. A model listed only in Draw Things' list loses just its file: Draw Things' list is left as it is, and the entry stops showing with the file. A VAE an import wrote for itself goes when nothing outside the selection uses it, so trashing an imported model together with its 8-bit copy takes their VAE too. If a file can't be moved to the Trash, the rest still go and Atelier says which stayed.
 
 ### Choosing where new models go
 
 With [additional model folders](settings.md#additional-model-folders), **Add To** at the bottom of the Models screen picks the folder that downloads, imported checkpoints and LoRAs, and 8-bit copies go to, so a model can land on the internal drive without moving it afterwards. The import sheets show the same choice. The free space beside it is for that folder's drive. With one models folder, **Add To** is there but can't be changed. If the chosen folder can't be reached, for example on a disconnected drive, new files go to the models folder from Settings.
 
 - A download puts the model's text encoders, VAE and other files there too, except ones a models folder already has.
-- An import is converted straight into that folder, and its `custom.json` or `custom_lora.json` entry goes in that folder's file.
+- An import is converted straight into that folder, and its entry goes in that folder's `atelier-models.json`, Atelier's own list of the models and LoRAs whose files are there.
 
 ### Moving between folders
 
 With [additional model folders](settings.md#additional-model-folders), the **Folder** column shows which folder each model's file is in. To choose what lives on the internal drive and what on an external one, select a model and pick a folder from **Move To** (also in the list's context menu), then confirm.
 
 - The model's text encoders, VAE and other files it needs move with it. A file that another model outside the destination also needs is copied instead, so that model keeps working when the other drive isn't connected. A file the destination already has stays where it is.
-- An imported model's `custom.json` entry moves to the destination folder's `custom.json` (both are backed up first, as for other changes).
+- An imported model's entry in Atelier's list moves to the destination folder's `atelier-models.json`. Draw Things' lists aren't changed: they name files wherever they are.
 - Between two drives, every file is copied, read back and compared before the originals are deleted. Keep both drives connected until it finishes. Cancelling (the × beside the progress) before the copies are done leaves everything where it was. On one drive the files are just renamed, which is instant.
 - A move waits for a generation in progress to finish, and generations started meanwhile wait for the move. **Move To** is unavailable while a download, import or 8-bit copy is running, while a queued job uses the model, or when there's only one models folder.
 - With several models selected, **Move To** moves them all in one go, after one confirmation. A file two of them need moves once (or is copied once, if a model you didn't select needs it too). A selected model already in the destination is skipped, and the confirmation names it. The progress shows which one is moving ("Moving 2 of 5"). Cancelling leaves the one being copied where it was and starts no more; the ones already moved stay moved.
@@ -111,12 +111,12 @@ Some families can't be imported yet: HiDream O1, Qwen Image 2.1, LTX-2, SeedVR2,
 
 ### Model files Atelier can't match
 
-Atelier only lists a model it can find in a catalog or a `custom.json`, because the file alone doesn't say which family it is. [Import from Draw Things](getting-started.md#import-from-draw-things) lists the other files in a folder, each with one of these reasons:
+Atelier only lists a model it can find in a catalog or a model list (`atelier-models.json`, or Draw Things' `custom.json`), because the file alone doesn't say which family it is. [Import from Draw Things](getting-started.md#import-from-draw-things) lists the other files in a folder, each with one of these reasons:
 
 - **Not converted yet.** The file is an original checkpoint or LoRA, which the engine can't run as it is. **Import as Model…** or **Import as LoRA…** converts a copy, and with two or more such files, buttons above the list import them all at once.
-- **Converted, but not registered.** Draw Things converted the file, but no `custom.json` in the chosen folders lists it. Draw Things usually keeps that list in its Documents folder, even for files on another drive, so add that folder first. If the file still isn't explained, choose its **Model Family**, or use **Set To** above the list to give many files the same family. For a MiniMax H3 LoRA that works with both H3 Image and H3 video, choose **MiniMax H3 Image and Video** (see [Importing a LoRA](#importing-a-lora)). When you click **Import**, Atelier adds it to the `custom.json` in the file's folder, taking its encoders and default settings from a catalog model of that family.
+- **Converted, but not registered.** Draw Things converted the file, but no `custom.json` in the chosen folders lists it. Draw Things usually keeps that list in its Documents folder, even for files on another drive, so add that folder first. If the file still isn't explained, choose its **Model Family**, or use **Set To** above the list to give many files the same family. For a MiniMax H3 LoRA that works with both H3 Image and H3 video, choose **MiniMax H3 Image and Video** (see [Importing a LoRA](#importing-a-lora)). When you click **Import**, Atelier adds it to the `atelier-models.json` in the file's folder, taking its encoders and default settings from a catalog model of that family.
 
-The file itself doesn't say what it is, so Atelier can't check your choice. If it's wrong, the model won't load or will produce noise. To change it, edit the file's entry in `custom.json`; don't use **Move to Trash**, which also trashes the model file.
+The file itself doesn't say what it is, so Atelier can't check your choice. If it's wrong, the model won't load or will produce noise. To change it, edit the file's entry in that `atelier-models.json` (its entries are written the way Draw Things writes `custom.json`'s); don't use **Move to Trash**, which also trashes the model file.
 
 If the community catalog couldn't be reached, the list says so, because it may then include models newer than the copy Atelier shipped with.
 
@@ -144,11 +144,11 @@ Converting a LoRA to 8-bit in Draw Things deletes the original file and leaves t
 1. Click **Import…**, choose **Choose Files…** and pick `.safetensors` LoRA files, or drop them on the list. **From Hugging Face Link…** downloads one first; see [Importing from a Hugging Face link](#importing-from-a-hugging-face-link).
 2. For each file, check the name, add its **trigger words** (the words it was trained on, which bring it in; separate several with commas, main one first; Create puts them in front of the prompt for you, with only the first turned on until you turn on others, see [LoRAs](creating-images.md#loras)), and leave **Model family** on **Detect automatically** unless detection picks the wrong one.
 3. Optionally change the file's **scale factor**, the number after its trigger words (see below).
-4. Import. The LoRA is converted, saved in the folder chosen in **Add To** and registered in that folder's `custom_lora.json`. It's usable right away; no relaunch needed.
+4. Import. The LoRA is converted, saved in the folder chosen in **Add To** and registered in that folder's `atelier-models.json`. It's usable right away; no relaunch needed.
 
 MiniMax H3 Image and MiniMax H3 (video) LoRAs have weights with the same names and shapes, so detection alone can't tell them apart. A LoRA whose file says it was trained on H3 Image (ai-toolkit writes this) imports as MiniMax H3 Image. For any other H3 LoRA, Atelier asks which model it's for when you click **Import**, before anything is converted: **MiniMax H3 Image**, **MiniMax H3 (Video)** or **Both**, for a LoRA that works with either; **Don't Import** skips that file. Picking a family in **Model family**, which also offers **MiniMax H3 Image and Video**, skips the question.
 
-A LoRA imported for **Both** shows "MiniMax H3 Image and Video" as its family and is offered in Create for both models; Atelier hands it to the engine as the right one for each generation. It's converted once, as an H3 video LoRA, and Atelier notes the H3 Image half under its own `atelier_also_versions` key in `custom_lora.json`. Draw Things sees an H3 video LoRA, and drops that key whenever it changes the file (when you import a LoRA there, for example); the LoRA then shows for H3 video only, and importing it again in Atelier makes it Both again. To change which models a LoRA is for, import it again, then move the old one to the Trash.
+A LoRA imported for **Both** shows "MiniMax H3 Image and Video" as its family and is offered in Create for both models; Atelier hands it to the engine as the right one for each generation. It's converted once, as an H3 video LoRA, and Atelier notes the H3 Image half under its own `atelier_also_versions` key in `atelier-models.json`. Draw Things doesn't read that file, so it doesn't see LoRAs imported in Atelier. To change which models a LoRA is for, import it again, then move the old one to the Trash.
 
 #### Scale factor
 
@@ -170,10 +170,10 @@ LoRAs trained with the [MOSS Image Edit trainer](https://github.com/Chenkin-x/Mo
 
 ### Managing LoRAs
 
-Select a LoRA to rename it or change its trigger words (commas separate them; each becomes a toggle under the LoRA in Create, where the first starts on, so put the main one first), then click **Save** (or **Revert**). **Reveal in Finder** (on iPad, **Show in Files**, which opens its folder) shows its file, and **Move to Trash** deletes the file and removes it from `custom_lora.json`. **Move To** moves its file to another models folder, with its `custom_lora.json` entry when that's in the same folder, the same way as [moving a model](#moving-between-folders).
+Select a LoRA to rename it or change its trigger words (commas separate them; each becomes a toggle under the LoRA in Create, where the first starts on, so put the main one first), then click **Save** (or **Revert**). **Reveal in Finder** (on iPad, **Show in Files**, which opens its folder) shows its file, and **Move to Trash** deletes the file and removes it from Atelier's list. **Move To** moves its file to another models folder, with its entry in Atelier's list, the same way as [moving a model](#moving-between-folders).
 
 Select several LoRAs the same way as [models](#selecting-several) (⌘-click, ⇧-click, ⌘A, or **Select** on iPad) to reveal, move or trash them together. The inspector shows how many, their size, any whose file is missing, and their folders and family; renaming and trigger words are for one LoRA at a time.
 
 To use a LoRA, add it in the inspector's LoRAs section in Create; see [Creating images](creating-images.md#loras).
 
-Before Atelier first changes `custom.json` or `custom_lora.json` in a session, it saves a backup next to it (`custom.json.bak-atelier`, `custom_lora.json.bak-atelier`).
+Atelier never writes Draw Things' `custom.json` or `custom_lora.json`. Its own changes go in `atelier-models.json` in the same folder, which it writes in one step from a fresh read, and never over a file it can't read. Renaming a LoRA that came from Draw Things' list, or changing its trigger words, saves a full copy of its entry there, which wins from then on. See [Keeping in sync with Draw Things](getting-started.md#keeping-in-sync-with-draw-things).
