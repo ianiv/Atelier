@@ -28,6 +28,16 @@ extension ModelLibrary {
     return directories.first { $0.standardizedFileURL == chosen } ?? directory
   }
 
+  /// Says so when the chosen folder is still a models folder but can't be reached (a drive
+  /// unplugged), so new files go to `addFolder` instead: "X isn't connected; adding to Y".
+  var addFolderNotice: String? {
+    guard let path = addFolderPath else { return nil }
+    let chosen = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+    let configured = ([create.modelsDirectory] + create.additionalModelsDirectories).map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL }
+    guard configured.contains(chosen), !directories.contains(where: { $0.standardizedFileURL == chosen }) else { return nil }
+    return "\(chosen.lastPathComponent) isn't connected; adding to \(folderName(addFolder))"
+  }
+
   func setAddFolder(_ folder: URL) {
     addFolderPath = folder.path
     RunDefaults.set(folder.path, forKey: Self.addFolderKey)
@@ -244,20 +254,29 @@ struct AddFolderPicker: View {
   var title = "Add To"
 
   var body: some View {
-    Picker(
-      title,
-      selection: Binding(get: { library.addFolder }, set: { library.setAddFolder($0) })
-    ) {
-      ForEach(library.directories, id: \.self) { folder in
-        Text(library.folderName(folder)).tag(folder)
+    HStack {
+      Picker(
+        title,
+        selection: Binding(get: { library.addFolder }, set: { library.setAddFolder($0) })
+      ) {
+        ForEach(library.directories, id: \.self) { folder in
+          Text(library.folderName(folder)).tag(folder)
+        }
+      }
+      .pickerStyle(.menu)
+      .fixedSize()
+      .disabled(!library.hasOtherFolders)
+      .help(
+        library.hasOtherFolders
+          ? "The models folder new downloads, imports and 8-bit copies go to"
+          : "Add another models folder in Settings to choose where new models go")
+      if let notice = library.addFolderNotice {
+        Label(notice, systemImage: "exclamationmark.triangle")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize()
+          .help("Reconnect the drive, or choose another folder in \(title)")
       }
     }
-    .pickerStyle(.menu)
-    .fixedSize()
-    .disabled(!library.hasOtherFolders)
-    .help(
-      library.hasOtherFolders
-        ? "The models folder new downloads, imports and 8-bit copies go to"
-        : "Add another models folder in Settings to choose where new models go")
   }
 }

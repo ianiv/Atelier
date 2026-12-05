@@ -30,7 +30,7 @@ With several models selected, **Move to Trash** (or the Delete key on the Mac) a
 
 ### Choosing where new models go
 
-With [additional model folders](settings.md#additional-model-folders), **Add To** at the bottom of the Models screen picks the folder that downloads, imported checkpoints and LoRAs, and 8-bit copies go to, so a model can land on the internal drive without moving it afterwards. The import sheets show the same choice. The free space beside it is for that folder's drive. With one models folder, **Add To** is there but can't be changed. If the chosen folder can't be reached, for example on a disconnected drive, new files go to the models folder from Settings.
+With [additional model folders](settings.md#additional-model-folders), **Add To** at the bottom of the Models screen picks the folder that downloads, imported checkpoints and LoRAs, and 8-bit copies go to, so a model can land on the internal drive without moving it afterwards. The import sheets show the same choice. The free space beside it is for that folder's drive. With one models folder, **Add To** is there but can't be changed. If the chosen folder can't be reached, for example on a disconnected drive, new files go to the first models folder that can be, and a note beside **Add To** says so (“Models isn't connected; adding to Atelier”). They go back to the chosen folder once it's reachable again.
 
 - A download puts the model's text encoders, VAE and other files there too, except ones a models folder already has.
 - An import is converted straight into that folder, and its entry goes in that folder's `atelier-models.json`, Atelier's own list of the models and LoRAs whose files are there.

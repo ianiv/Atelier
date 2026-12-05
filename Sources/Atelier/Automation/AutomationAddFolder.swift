@@ -137,10 +137,20 @@
         try? fm.removeItem(at: ModelRegistry.url(in: a))
         try? fm.moveItem(atPath: ModelRegistry.url(in: a).path + ".saved", toPath: ModelRegistry.url(in: a).path)
 
-        // A chosen folder that's gone falls back to the first.
-        library.addFolderPath = b.appendingPathComponent("missing").path
+        // A chosen folder that's gone falls back to the first; one that's still a models folder
+        // but can't be reached says so.
+        let missing = b.appendingPathComponent("missing")
+        library.addFolderPath = missing.path
         check(library.addFolder.standardizedFileURL == a.standardizedFileURL, "a missing chosen folder falls back to A")
+        check(library.addFolderNotice == nil, "a folder that's no longer a models folder needs no notice")
+        let additional = model.additionalModelsDirectories
+        model.additionalModelsDirectories = additional + [missing.path]
+        check(
+          library.addFolderNotice == "missing isn't connected; adding to \(library.folderName(a))",
+          "an unplugged chosen folder says where new files go instead (\(library.addFolderNotice ?? "none"))")
+        model.additionalModelsDirectories = additional
         library.setAddFolder(b)
+        check(library.addFolderNotice == nil, "a reachable chosen folder needs no notice")
 
         if let index = args.firstIndex(of: "--lora"), index + 1 < args.count {
           let source = URL(fileURLWithPath: args[index + 1])
