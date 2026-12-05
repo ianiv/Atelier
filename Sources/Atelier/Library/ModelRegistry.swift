@@ -297,8 +297,8 @@ nonisolated enum ModelRegistry {
     guard let read = try read(folder: source) else { return false }
     guard read.format <= RegistryFile.currentFormat else { throw RegistryError.newerFormat(url(in: source).path) }
     guard let entry = read.entry(for: file, kind) else { return false }
-    try editHoldingLock(folder: destination) { $0.upsert(entry, kind) }
-    try editHoldingLock(folder: source) { $0.remove(files: [file], kind) }
+    _ = try editHoldingLock(folder: destination) { $0.upsert(entry, kind) }
+    _ = try editHoldingLock(folder: source) { $0.remove(files: [file], kind) }
     return true
   }
 
