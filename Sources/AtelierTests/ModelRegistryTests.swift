@@ -73,6 +73,27 @@ struct ModelRegistryTests {
     }
   }
 
+  @Test func onlyAMissingFileCountsAsNone() throws {
+    #expect(ModelRegistry.isNoSuchFile(CocoaError(.fileReadNoSuchFile)))
+    #expect(ModelRegistry.isNoSuchFile(NSError(domain: NSPOSIXErrorDomain, code: Int(ENOENT))))
+    #expect(!ModelRegistry.isNoSuchFile(CocoaError(.fileReadNoPermission)))
+    #expect(!ModelRegistry.isNoSuchFile(NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))))
+    try withTestFolder { root in
+      // A folder that can be listed but not searched can't say whether the file is there.
+      let folder = root.appending(path: "Locked")
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      try write(#"{"models": [\#(model("a.ckpt"))]}"#, to: folder)
+      try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: folder.path)
+      defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+      #expect(throws: ModelRegistry.RegistryError.self) { try ModelRegistry.read(folder: folder) }
+      #expect(throws: ModelRegistry.RegistryError.self) {
+        try ModelRegistry.edit(folder: folder) { $0.upsert(try value(model("b.ckpt")), .model) }
+      }
+      try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
+      #expect(try ModelRegistry.read(folder: folder)?.models.compactMap(\.file) == ["a.ckpt"])
+    }
+  }
+
   @Test func aChangeThatThrowsWritesNothing() throws {
     try withTestFolder { folder in
       try write(#"{"models": [\#(model("a.ckpt"))]}"#, to: folder)

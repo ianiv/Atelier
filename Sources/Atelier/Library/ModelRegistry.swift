@@ -228,15 +228,35 @@ nonisolated enum ModelRegistry {
   }
 
   /// `folder`'s file, or nil when it has none. Throws `unreadable` for one that can't be read or
-  /// parsed; a newer format is returned (read best-effort) for the caller to judge.
+  /// parsed; a newer format is returned (read best-effort) for the caller to judge. Only a read
+  /// that says the file doesn't exist counts as none: a folder that can't be searched, or a volume
+  /// that doesn't answer, can't tell, and a write starting from nothing would replace the file.
   static func read(folder: URL) throws -> RegistryFile? {
     let url = url(in: folder)
-    guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+    let data: Data
     do {
-      return try parse(Data(contentsOf: url))
+      data = try Data(contentsOf: url)
+    } catch {
+      if isNoSuchFile(error) { return nil }
+      throw RegistryError.unreadable(url.path)
+    }
+    do {
+      return try parse(data)
     } catch {
       throw RegistryError.unreadable(url.path)
     }
+  }
+
+  /// Whether a read failed because the file isn't there, and only that.
+  static func isNoSuchFile(_ error: Error) -> Bool {
+    let error = error as NSError
+    if error.domain == NSCocoaErrorDomain, error.code == NSFileReadNoSuchFileError || error.code == NSFileNoSuchFileError {
+      return true
+    }
+    if error.domain == NSPOSIXErrorDomain, error.code == Int(ENOENT) { return true }
+    return (error.userInfo[NSUnderlyingErrorKey] as? NSError).map {
+      $0.domain == NSPOSIXErrorDomain && $0.code == Int(ENOENT)
+    } ?? false
   }
 
   private static let lock = NSLock()
@@ -250,6 +270,11 @@ nonisolated enum ModelRegistry {
   static func edit(folder: URL, _ change: (inout RegistryFile) throws -> Void) throws -> RegistryFile {
     lock.lock()
     defer { lock.unlock() }
+    return try editHoldingLock(folder: folder, change)
+  }
+
+  /// `edit(folder:_:)`'s work, for a caller that holds the lock.
+  private static func editHoldingLock(folder: URL, _ change: (inout RegistryFile) throws -> Void) throws -> RegistryFile {
     let url = url(in: folder)
     let original = try read(folder: folder) ?? RegistryFile()
     guard original.format <= RegistryFile.currentFormat else { throw RegistryError.newerFormat(url.path) }
@@ -264,13 +289,16 @@ nonisolated enum ModelRegistry {
   /// Moves the entry for `file` from `source`'s file to `destination`'s, as it is, replacing one
   /// the destination had. The destination is written first: a failure in between leaves the entry
   /// in both, which is read once (the first folder's wins). Returns whether the source had one.
+  /// The lock is held throughout, so an edit of the entry meanwhile can't be lost.
   @discardableResult
   static func moveEntry(file: String, _ kind: Kind, from source: URL, to destination: URL) throws -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
     guard let read = try read(folder: source) else { return false }
     guard read.format <= RegistryFile.currentFormat else { throw RegistryError.newerFormat(url(in: source).path) }
     guard let entry = read.entry(for: file, kind) else { return false }
-    try edit(folder: destination) { $0.upsert(entry, kind) }
-    try edit(folder: source) { $0.remove(files: [file], kind) }
+    try editHoldingLock(folder: destination) { $0.upsert(entry, kind) }
+    try editHoldingLock(folder: source) { $0.remove(files: [file], kind) }
     return true
   }
 

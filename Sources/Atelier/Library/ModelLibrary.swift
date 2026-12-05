@@ -2066,8 +2066,20 @@ final class ModelLibrary {
   /// after the models folder changed, and other folders were never read. The files are read off
   /// the main actor; the tables are set on it.
   static func loadCustomSpecifications(in directories: [URL]) async {
-    applyRegistries(await readRegistries(in: directories))
+    // A write applied, or another read landed, while this one read: what it read may be older,
+    // so it reads again.
+    while true {
+      let generation = registryGeneration
+      let inputs = await readRegistries(in: directories)
+      if generation == registryGeneration {
+        applyRegistries(inputs)
+        return
+      }
+    }
   }
+
+  /// Counts `applyRegistries` calls, so a read that started before one doesn't undo it.
+  private static var registryGeneration = 0
 
   @concurrent nonisolated static func readRegistries(in directories: [URL]) async -> ModelRegistry.Inputs {
     ModelRegistry.read(directories: directories)
@@ -2092,6 +2104,7 @@ final class ModelLibrary {
 
   /// Sets the engine's tables from `inputs`, merged (`ModelRegistry.merge`).
   static func applyRegistries(_ inputs: ModelRegistry.Inputs) {
+    registryGeneration += 1
     let merged = inputs.merged()
     registry = RegistryState(inputs: inputs, merged: merged)
     if merged.undecodable > 0 {

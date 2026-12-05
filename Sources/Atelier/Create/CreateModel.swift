@@ -1924,7 +1924,7 @@ final class CreateModel {
       await restoreQueue()
     }
     AppLifecycle.onBecomeActive { [weak self] in
-      Task { await self?.checkModelsDirectories() }
+      Task { await self?.checkModelsDirectories(includingFolders: true) }
     }
     if SessionState.isEnabled {
       let session = restored
@@ -2208,14 +2208,16 @@ final class CreateModel {
   }
 
   /// Rereads the models when a models folder has come or gone since the last read, and the model
-  /// lists when one of them changed (Draw Things wrote its own, say).
+  /// lists when one of them changed (Draw Things wrote its own, say), or with `includingFolders`
+  /// when a file was added to or removed from a models folder, which decides whether a Draw
+  /// Things entry is listed.
   private(set) var isReloadingModels = false
-  private func checkModelsDirectories() async {
+  private func checkModelsDirectories(includingFolders: Bool = false) async {
     guard !isReloadingModels else { return }
     let reachable = await reachableModelsDirectories()
     if reachable != availableModelsDirectories, !isReloadingModels {
       await reloadModels()
-    } else if await ModelLibrary.registryChanged(includingFolders: false), !isReloadingModels {
+    } else if await ModelLibrary.registryChanged(includingFolders: includingFolders), !isReloadingModels {
       await reloadModelLists()
     }
   }
