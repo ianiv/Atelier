@@ -184,17 +184,18 @@ actor GenerationEngine {
     }
     pipeline = nil
     await Self.withWeightsCache { $0.removeTextEncoderOutput() }
-    await ModelLibrary.loadCustomSpecifications(in: urls)
+    await ModelLibrary.loadCustomSpecifications(in: urls, mode: .activation)
   }
 
   /// Rereads the models folders' model lists, for Refresh and when one changed outside the app.
   /// Unlike `setModelsDirectories(_:)`, the cached pipeline stays unless
   /// the loaded model's own entry changed, since it was built from that entry.
-  func reloadCustomSpecifications() async {
+  /// `mode` says how hard Draw Things' lists are read (`DrawThingsLists.Mode`).
+  func reloadCustomSpecifications(mode: DrawThingsLists.Mode) async {
     let urls = MediaGenerationEnvironment.default.externalUrls
     let model = pipeline?.model
     let before = model.flatMap { ModelZoo.specificationForModel($0) }.flatMap(Self.encoded)
-    await ModelLibrary.loadCustomSpecifications(in: urls)
+    await ModelLibrary.loadCustomSpecifications(in: urls, mode: mode)
     if let model, before != ModelZoo.specificationForModel(model).flatMap(Self.encoded) {
       pipeline = nil
     }

@@ -214,9 +214,13 @@ struct DrawThingsImportSheet: View {
     var detail = "No models folder found."
     if !selection.modelsFolders.isEmpty {
       let count = selection.modelFileCount
-      detail = "\(count) model file\(count == 1 ? "" : "s"), used where they are. \(selection.registeredCount) imported model\(selection.registeredCount == 1 ? "" : "s") and LoRA\(selection.registeredCount == 1 ? "" : "s") listed in custom.json and custom_lora.json. "
+      let listed = selection.registeredCount
+      detail = "\(count) model file\(count == 1 ? "" : "s"), used where they are. "
+      if !selection.listFolders.isEmpty {
+        detail += "\(listed) model\(listed == 1 ? "" : "s") and LoRA\(listed == 1 ? "" : "s") in Draw Things' list: Atelier keeps a read-only copy of it in sync, and lists those whose files are in a models folder. "
+      }
       if toShare.isEmpty {
-        detail += "Atelier already uses these folders."
+        detail += importer.newSources.isEmpty ? "Atelier already uses these folders." : ""
       } else if count == 0 {
         detail += "If Draw Things keeps its models on another drive, add that folder too."
       } else if importer.replacesModelsFolder(create: create) {

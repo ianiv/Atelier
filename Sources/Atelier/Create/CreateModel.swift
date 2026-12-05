@@ -2217,17 +2217,27 @@ final class CreateModel {
     let reachable = await reachableModelsDirectories()
     if reachable != availableModelsDirectories, !isReloadingModels {
       await reloadModels()
-    } else if await ModelLibrary.registryChanged(includingFolders: includingFolders), !isReloadingModels {
-      await reloadModelLists()
+    } else if await ModelLibrary.registryChanged(includingFolders: includingFolders, includingContainer: includingFolders),
+              !isReloadingModels
+    {
+      await reloadModelLists(mode: includingFolders ? .activation : .poll)
     }
+  }
+
+  /// Sync from Draw Things: reads every Draw Things list now, whatever its stamp, which may make
+  /// macOS ask for access to Draw Things' folder.
+  func syncFromDrawThings() async {
+    DrawThingsSync.shared.isSyncing = true
+    defer { DrawThingsSync.shared.isSyncing = false }
+    await reloadModelLists(mode: .force)
   }
 
   /// Rereads the model lists without dropping the loaded model unless its own entry changed
   /// (`GenerationEngine.reloadCustomSpecifications`).
-  private func reloadModelLists() async {
+  private func reloadModelLists(mode: DrawThingsLists.Mode) async {
     isReloadingModels = true
     defer { isReloadingModels = false }
-    await engine.reloadCustomSpecifications()
+    await engine.reloadCustomSpecifications(mode: mode)
     await refreshModelList()
     onModelsReloaded?()
   }
@@ -2235,6 +2245,7 @@ final class CreateModel {
   func reloadModels() async {
     isReloadingModels = true
     defer { isReloadingModels = false }
+    await ModelLibrary.prepareDrawThingsSources(configured: allModelsDirectories)
     let directories = await reachableModelsDirectories()
     availableModelsDirectories = directories
     // SAM 2.1 may be in, or go to, another folder now.

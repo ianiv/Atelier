@@ -58,7 +58,11 @@ nonisolated struct DrawThingsContents: Sendable {
 
   var projectsSize: Int64 { projects.reduce(0) { $0 + $1.size } }
 
-  var isWorthSharing: Bool { !modelFiles.isEmpty || registeredCount > 0 }
+  /// Only a folder with model files becomes a models folder; one that only lists models becomes a
+  /// Draw Things source instead (`DrawThingsLists`).
+  var isWorthSharing: Bool { !modelFiles.isEmpty }
+
+  var hasLists: Bool { hasCustomModels || hasCustomLoRAs }
 
   /// A file's kind, from its first bytes: Draw Things' .ckpt files are SQLite databases.
   static func isConverted(_ url: URL) -> Bool {
@@ -204,16 +208,20 @@ nonisolated struct DrawThingsSelection: Sendable {
     }
   }
 
-  /// The models folders to share: those with model files or listing models, files first since the
-  /// first can become the models folder. A folder that only lists them still counts: it's what says
-  /// what the files on another drive are. Only when no folder has anything does ticking the part ask
-  /// for an empty one. `inUse` says which Atelier already reads.
+  /// The models folders to share: those with model files. A folder that only lists models (Draw
+  /// Things keeps its lists in its own Documents/Models when the files are on another drive) is
+  /// read as a source instead (`listFolders`). Only when no folder has model files or lists does
+  /// ticking the part ask for an empty one. `inUse` says which Atelier already reads.
   func foldersToShare(inUse: (URL) -> Bool) -> [URL] {
     let available = modelsFolders.filter { !inUse($0.modelsFolder!) }
-    let useful = available.filter(\.isWorthSharing)
-    let ordered = useful.filter { !$0.modelFiles.isEmpty } + useful.filter(\.modelFiles.isEmpty)
-    let anything = modelsFolders.contains(where: \.isWorthSharing)
-    return (anything ? ordered : available).compactMap(\.modelsFolder)
+    if modelsFolders.contains(where: \.isWorthSharing) { return available.filter(\.isWorthSharing).compactMap(\.modelsFolder) }
+    return available.filter { !$0.hasLists }.compactMap(\.modelsFolder)
+  }
+
+  /// The folders with Draw Things lists, which Import registers as sources Atelier keeps a
+  /// read-only copy of.
+  var listFolders: [URL] {
+    modelsFolders.filter(\.hasLists).compactMap(\.modelsFolder)
   }
 
   /// Models listed in folders being shared whose own folder has none of their files.
@@ -346,7 +354,7 @@ final class DrawThingsImporter {
     let hadProjects = importsProjects
     sharesModelsCandidates = selection.modelsFolders
       .filter { $0.isWorthSharing && !Self.isInUse($0.modelsFolder!, create: create) }
-      .compactMap(\.modelsFolder)
+      .compactMap(\.modelsFolder) + newSources
     var found: [Preset] = []
     for file in selection.configurationsFiles {
       guard let data = try? Data(contentsOf: file) else { continue }
@@ -397,8 +405,15 @@ final class DrawThingsImporter {
     return templates
   }
 
-  /// The folders worth sharing that Atelier doesn't read yet.
+  /// The folders worth sharing that Atelier doesn't read yet, and the list folders that aren't
+  /// sources yet.
   private var sharesModelsCandidates: [URL] = []
+
+  /// The folders with Draw Things lists that Import would register as sources.
+  var newSources: [URL] {
+    let known = Set(DrawThingsLists.sources.map(\.standardizedFileURL.path))
+    return selection.listFolders.filter { !known.contains($0.standardizedFileURL.path) }
+  }
 
   /// The folders Import would share, in order.
   func foldersToShare(create: CreateModel) -> [URL] {
@@ -426,9 +441,10 @@ final class DrawThingsImporter {
     isImporting = true
     defer { isImporting = false }
     var lines: [String] = []
-    // Before the folders are shared, which reads their custom.json.
+    // Before the folders are shared, which reads their lists.
     let listed = list(library: library, create: create, lines: &lines)
     var folders = sharesModels ? foldersToShare(create: create) : []
+    let sources = sharesModels ? newSources : []
     if !folders.isEmpty {
       for folder in folders {
         FolderBookmarks.remember(folder)
@@ -441,6 +457,16 @@ final class DrawThingsImporter {
         create.setAdditionalModelsDirectories(create.additionalModelsDirectories + folders.map(\.path))
         lines.append("Added \(folders.count) additional models folder\(folders.count == 1 ? "" : "s"). Nothing was copied.")
       }
+    }
+    if !sources.isEmpty {
+      for source in sources {
+        FolderBookmarks.remember(source)
+      }
+      DrawThingsLists.addSources(sources)
+      await create.syncFromDrawThings()
+      let read = ModelLibrary.drawThingsEntryCounts(in: sources)
+      lines.append(
+        "Read \(read.models) model\(read.models == 1 ? "" : "s") and \(read.loras) LoRA\(read.loras == 1 ? "" : "s") from Draw Things' list. Atelier keeps a read-only copy of it in sync.")
     }
     if usesConfigurations {
       do {

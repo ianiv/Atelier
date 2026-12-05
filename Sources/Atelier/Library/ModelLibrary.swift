@@ -303,7 +303,7 @@ final class ModelLibrary {
     defer { if refresh == refreshGeneration { isLoadingCatalog = false } }
     // The engine points MGK at the models folders; wait until it has.
     await create.engine.useModelsDirectories(create.availableModelsDirectories)
-    if rereadingModelLists { await create.engine.reloadCustomSpecifications() }
+    if rereadingModelLists { await create.engine.reloadCustomSpecifications(mode: .force) }
     let generation = CommunityCatalog.generation
     let models = await CommunityCatalog.models()
     guard refresh == refreshGeneration else { return }
@@ -1600,7 +1600,7 @@ final class ModelLibrary {
   /// them.
   func reloadLoRAsIfRegistriesChanged() async {
     guard await Self.registryChanged(includingFolders: true) else { return }
-    await create.engine.reloadCustomSpecifications()
+    await create.engine.reloadCustomSpecifications(mode: .poll)
     await reloadLoRAs()
   }
 
@@ -2043,14 +2043,14 @@ final class ModelLibrary {
   /// from the one folder they pointed at then, so models imported in Draw Things stayed missing
   /// after the models folder changed, and other folders were never read. The files are read off
   /// the main actor; the tables are set on it.
-  static func loadCustomSpecifications(in directories: [URL]) async {
+  static func loadCustomSpecifications(in directories: [URL], mode: DrawThingsLists.Mode) async {
     registryRequest += 1
     let request = registryRequest
     // A newer request (other folders, say) owns the tables. A write applied, or another read
     // landed, while this one read: what it read may be older, so it reads again.
     while true {
       let generation = registryGeneration
-      let inputs = await readRegistries(in: directories)
+      let inputs = await readRegistries(in: directories, mode: mode)
       guard request == registryRequest else { return }
       if generation == registryGeneration {
         applyRegistries(inputs)
@@ -2065,22 +2065,62 @@ final class ModelLibrary {
   private static var registryRequest = 0
 
   /// Copies Draw Things' lists into Atelier files where that hasn't happened yet
-  /// (`ModelRegistryMigration`), then reads every list.
-  @concurrent nonisolated static func readRegistries(in directories: [URL]) async -> ModelRegistry.Inputs {
-    ModelRegistryMigration.migrate(directories: directories)
-    return ModelRegistry.read(directories: directories)
+  /// (`ModelRegistryMigration`), then reads every list, the Draw Things sources' included.
+  @concurrent nonisolated static func readRegistries(in directories: [URL], mode: DrawThingsLists.Mode) async -> ModelRegistry.Inputs {
+    ModelRegistryMigration.migrate(directories: directories, mode: mode)
+    return ModelRegistry.read(directories: directories, sources: DrawThingsLists.sources, mode: mode)
+  }
+
+  /// How many models and LoRAs the Draw Things lists in `folders` gave the last read.
+  static func drawThingsEntryCounts(in folders: [URL]) -> (models: Int, loras: Int) {
+    let paths = Set(folders.map(\.standardizedFileURL.path))
+    func count(_ lists: [ModelRegistry.DrawThingsList]) -> Int {
+      lists.filter { paths.contains($0.url.deletingLastPathComponent().standardizedFileURL.path) }.reduce(0) { $0 + $1.entries.count }
+    }
+    return (count(registry.inputs.drawThingsModels), count(registry.inputs.drawThingsLoRAs))
+  }
+
+  /// Once a launch, before the first read: forgets the snapshots of lists no models folder or
+  /// source has any more, and on a Mac whose models folders include Draw Things' own Models,
+  /// registers it as a source, so Sync from Draw Things works without an import.
+  static func prepareDrawThingsSources(configured: [String]) async {
+    guard !preparedDrawThingsSources else { return }
+    preparedDrawThingsSources = true
+    await prepare(configured: configured.map { URL(fileURLWithPath: $0, isDirectory: true) })
+  }
+
+  private static var preparedDrawThingsSources = false
+
+  @concurrent private nonisolated static func prepare(configured: [URL]) async {
+    if let models = DrawThingsApp.documents?.appendingPathComponent("Models", isDirectory: true),
+       configured.contains(where: { $0.standardizedFileURL.path == models.standardizedFileURL.path })
+    {
+      DrawThingsLists.addSources([models])
+    }
+    let lists = ModelRegistry.drawThingsListFiles(in: configured + DrawThingsLists.sources)
+    DrawThingsLists.shared.prune(keeping: Set(lists.map(\.standardizedFileURL.path)))
   }
 
   /// Whether the lists' stamps (and with `includingFolders`, the models folders' too) differ from
-  /// those of the last read.
-  static func registryChanged(includingFolders: Bool) async -> Bool {
+  /// those of the last read. `includingContainer`, for activation, also looks at the lists in Draw
+  /// Things' container, against their snapshots, and asks again for lists that couldn't be read.
+  static func registryChanged(includingFolders: Bool, includingContainer: Bool = false) async -> Bool {
     let read = registry.inputs.stamps
-    let now = await stamps(in: registry.inputs.directories)
-    return includingFolders ? now != read : now.lists != read.lists
+    let directories = registry.inputs.directories
+    let sources = DrawThingsLists.sources
+    if sources.map(\.standardizedFileURL) != registry.inputs.sources.map(\.standardizedFileURL) { return true }
+    let now = await stamps(in: directories, sources: sources)
+    if includingFolders ? now != read : now.lists != read.lists { return true }
+    return includingContainer ? await containerChanged(in: directories + sources) : false
   }
 
-  @concurrent private nonisolated static func stamps(in directories: [URL]) async -> ModelRegistry.Stamps {
-    ModelRegistry.stamps(in: directories)
+  @concurrent private nonisolated static func stamps(in directories: [URL], sources: [URL]) async -> ModelRegistry.Stamps {
+    ModelRegistry.stamps(in: directories, sources: sources)
+  }
+
+  @concurrent private nonisolated static func containerChanged(in folders: [URL]) async -> Bool {
+    let store = DrawThingsLists.shared
+    return store.hasFailures || ModelRegistry.drawThingsListFiles(in: folders).contains { DrawThingsLists.isInContainer($0) && store.differs($0) }
   }
 
   /// Sets the engine's tables from `inputs`, merged (`ModelRegistry.merge`).
@@ -2088,6 +2128,7 @@ final class ModelLibrary {
     registryGeneration += 1
     let merged = inputs.merged()
     registry = RegistryState(inputs: inputs, merged: merged)
+    DrawThingsSync.shared.update(inputs)
     if merged.undecodable > 0 {
       Log.library.info("\(merged.undecodable) model list entries need a newer engine; they're kept but not listed")
     }

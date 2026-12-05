@@ -14,9 +14,11 @@ import Foundation
 nonisolated enum ModelRegistryMigration {
   /// Migrates each of `directories` that may be written: any folder in a normal run, only
   /// temporary ones in a scripted run, which starts from the person's saved folders
-  /// (`ScratchFolders`).
-  static func migrate(directories: [URL]) {
+  /// (`ScratchFolders`). A read the 5 s check started leaves Draw Things' container alone
+  /// (`DrawThingsLists.Mode.poll`).
+  static func migrate(directories: [URL], mode: DrawThingsLists.Mode = .activation) {
     for folder in directories where !Automation.isRequested || ScratchFolders.isTemporary(folder.path) {
+      if mode == .poll, DrawThingsLists.isInContainer(folder) { continue }
       migrate(folder: folder)
     }
   }

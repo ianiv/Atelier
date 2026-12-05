@@ -482,6 +482,9 @@ nonisolated extension ModelRegistry {
     /// The names of the files in the models folders.
     var present: Set<String> = []
     var stamps = Stamps()
+    /// The registered Draw Things sources read (`DrawThingsLists.sources`).
+    var sources: [URL] = []
+    var drawThingsStatus = DrawThingsLists.Status()
 
     func merged() -> Merged {
       ModelRegistry.merge(
@@ -522,21 +525,37 @@ nonisolated extension ModelRegistry {
   }
 
   /// The list files whose stamps say whether to read again: each folder's Atelier file and its
-  /// Draw Things lists.
-  static func listFiles(in directories: [URL]) -> [URL] {
-    directories.flatMap { folder in
+  /// Draw Things lists, and the sources' lists. Lists in Draw Things' container are left out: the
+  /// 5 s check never looks there (`DrawThingsLists.Store.differs` does, on activation).
+  static func listFiles(in directories: [URL], sources: [URL] = []) -> [URL] {
+    let own = directories.flatMap { folder in
       [fileName, drawThingsListNames.models, drawThingsListNames.loras].map { folder.appendingPathComponent($0) }
     }
+    return unique(own + drawThingsListFiles(in: sources)).filter { !DrawThingsLists.isInContainer($0) }
   }
 
-  static func stamps(in directories: [URL]) -> Stamps {
-    Stamps(lists: listFiles(in: directories).map(FileStamp.init), folders: directories.map(FileStamp.init))
+  /// Every Draw Things list read: the models folders' own, then the sources', each once.
+  static func drawThingsListFiles(in folders: [URL]) -> [URL] {
+    unique(folders.flatMap { [$0.appendingPathComponent(drawThingsListNames.models), $0.appendingPathComponent(drawThingsListNames.loras)] })
   }
 
-  /// Reads every models folder's Atelier file and its own Draw Things lists, and lists the files in
-  /// each. Stamps are taken first, so a write during the read shows as a change.
-  static func read(directories: [URL]) -> Inputs {
-    var inputs = Inputs(directories: directories, stamps: stamps(in: directories))
+  private static func unique(_ urls: [URL]) -> [URL] {
+    var seen = Set<String>()
+    return urls.filter { seen.insert($0.standardizedFileURL.path).inserted }
+  }
+
+  static func stamps(in directories: [URL], sources: [URL] = []) -> Stamps {
+    Stamps(lists: listFiles(in: directories, sources: sources).map(FileStamp.init), folders: directories.map(FileStamp.init))
+  }
+
+  /// Reads every models folder's Atelier file, lists the files in each, and takes the Draw Things
+  /// lists (the folders' own, then the sources') from `store`, which reads them as `mode` allows
+  /// and falls back on their snapshots. Stamps are taken first, so a write during the read shows
+  /// as a change.
+  static func read(
+    directories: [URL], sources: [URL] = [], mode: DrawThingsLists.Mode = .force, store: DrawThingsLists.Store = DrawThingsLists.shared
+  ) -> Inputs {
+    var inputs = Inputs(directories: directories, stamps: stamps(in: directories, sources: sources), sources: sources)
     for folder in directories {
       do {
         if let file = try read(folder: folder) { inputs.atelier.append(AtelierList(folder: folder, file: file)) }
@@ -545,13 +564,18 @@ nonisolated extension ModelRegistry {
         Log.library.error("\(url(in: folder).path, privacy: .public) couldn't be read; nothing is listed from it")
       }
       inputs.present.formUnion((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
-      for (name, isModels) in [(drawThingsListNames.models, true), (drawThingsListNames.loras, false)] {
-        let url = folder.appendingPathComponent(name)
-        guard let entries = readDrawThingsList(url) else { continue }
-        let list = DrawThingsList(url: url, entries: entries)
-        if isModels { inputs.drawThingsModels.append(list) } else { inputs.drawThingsLoRAs.append(list) }
-      }
     }
+    var diff = DrawThingsLists.Diff()
+    let lists = drawThingsListFiles(in: directories + sources)
+    for url in lists {
+      let loaded = store.load(url, mode: mode)
+      diff += loaded.diff
+      guard let entries = loaded.entries else { continue }
+      let list = DrawThingsList(url: url, entries: entries)
+      if url.lastPathComponent == drawThingsListNames.models { inputs.drawThingsModels.append(list) } else { inputs.drawThingsLoRAs.append(list) }
+    }
+    store.finishPass(diff, mode: mode)
+    inputs.drawThingsStatus = store.status(for: Set(lists.map(\.standardizedFileURL.path)))
     return inputs
   }
 

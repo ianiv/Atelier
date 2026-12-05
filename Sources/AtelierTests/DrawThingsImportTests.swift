@@ -298,8 +298,9 @@ struct DrawThingsImportTests {
     #expect(ModelLibrary.registeredFiles(in: models).contains("mine_f16.ckpt"))
   }
 
-  /// Draw Things lists imported models in its Documents even when their files are on another drive.
-  @Test func aFolderThatOnlyListsModelsIsSharedAndExplainsTheFiles() throws {
+  /// Draw Things lists imported models in its Documents even when their files are on another drive:
+  /// that folder becomes a source Atelier reads, not a models folder.
+  @Test func aFolderThatOnlyListsModelsIsASourceAndExplainsTheFiles() throws {
     let documents = try folder()
     try Data(#"[{"file": "fine_tune_f16.ckpt"}]"#.utf8).write(to: documents.appendingPathComponent("Models/custom.json"))
     let drive = try folder().appendingPathComponent("Models")
@@ -308,11 +309,13 @@ struct DrawThingsImportTests {
     let selection = DrawThingsSelection(folders: [documents, drive].map(DrawThingsContents.scan))
     #expect(selection.unmatchedFiles(known: []).isEmpty)
     #expect(selection.registeredCount == 1)
-    // The folder with the files goes first, though it was chosen second.
     let shared = selection.foldersToShare { _ in false }.map(\.standardizedFileURL)
-    #expect(shared == [drive.standardizedFileURL, documents.appendingPathComponent("Models").standardizedFileURL])
-    // With the drive already in use, the list is still worth adding.
-    #expect(selection.foldersToShare { $0.standardizedFileURL == drive.standardizedFileURL }.count == 1)
+    #expect(shared == [drive.standardizedFileURL])
+    #expect(selection.listFolders.map(\.standardizedFileURL) == [documents.appendingPathComponent("Models").standardizedFileURL])
+    // With the drive already in use, nothing more is shared.
+    #expect(selection.foldersToShare { $0.standardizedFileURL == drive.standardizedFileURL }.isEmpty)
+    // A folder with lists alone is never offered as an empty models folder.
+    #expect(DrawThingsSelection(folders: [DrawThingsContents.scan(documents)]).foldersToShare { _ in false }.isEmpty)
   }
 
   /// models.json as the engine ships it, which the app bundle now carries, with an entry this

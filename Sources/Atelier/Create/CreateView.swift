@@ -1974,12 +1974,21 @@ struct ModelsSettingsView: View {
   }
 
   private var drawThingsSection: some View {
-    Section {
-      Button("Import from Draw Things…") { importingDrawThings = true }
+    let sync = DrawThingsSync.shared
+    return Section {
+      HStack {
+        Button("Import from Draw Things…") { importingDrawThings = true }
+        Button("Sync from Draw Things") { Task { await model.syncFromDrawThings() } }
+          .disabled(sync.sources.isEmpty || sync.isSyncing)
+          .help(sync.sources.isEmpty ? "Import from Draw Things first to choose its folder" : "Reads Draw Things' model lists again now")
+      }
+      if let status = sync.status.text {
+        Text(status).font(.caption).foregroundStyle(.secondary)
+      }
     } header: {
       Text("Draw Things")
     } footer: {
-      Text("Shares its models folder and brings over saved configurations and projects. You choose what, and nothing changes until you confirm.")
+      Text("Shares the folders that hold its models, keeps a read-only copy of its model lists in sync, and brings over saved configurations and projects. You choose what, and nothing changes until you confirm.")
     }
   }
 

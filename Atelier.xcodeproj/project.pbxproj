@@ -25,8 +25,10 @@
 		D70A1100000000000000000C /* community-models.json in Resources */ = {isa = PBXBuildFile; fileRef = D70A1100000000000000000D /* community-models.json */; };
 		D70A1100000000000000000A /* AutomationDrawThings.swift in Sources */ = {isa = PBXBuildFile; fileRef = D70A1100000000000000000B /* AutomationDrawThings.swift */; };
 		D70A11000000000000000007 /* DrawThingsImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D70A11000000000000000008 /* DrawThingsImportTests.swift */; };
+		806631DDC4CB326E9D081C64 /* DrawThingsListsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 408295DF6151982A7171DAE0 /* DrawThingsListsTests.swift */; };
 		D70A11000000000000000005 /* DrawThingsImportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D70A11000000000000000006 /* DrawThingsImportSheet.swift */; };
 		D70A11000000000000000003 /* DrawThingsImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = D70A11000000000000000004 /* DrawThingsImport.swift */; };
+		DD399810388F3D648BDC6807 /* DrawThingsLists.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75BEF92820998CD563894FF2 /* DrawThingsLists.swift */; };
 		D70A11000000000000000001 /* CommunityCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = D70A11000000000000000002 /* CommunityCatalog.swift */; };
 		B7A1F0C2B3D4A59687786206 /* WaitUntilTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A1F0C2B3D4A59687786306 /* WaitUntilTests.swift */; };
 		9D6ACCF08FAB150F1607467F /* PortOwnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68CCF129D54BB1B7BB8A63CC /* PortOwnerTests.swift */; };
@@ -444,8 +446,10 @@
 		D70A1100000000000000000D /* community-models.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; path = community-models.json; sourceTree = "<group>"; };
 		D70A1100000000000000000B /* AutomationDrawThings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationDrawThings.swift; sourceTree = "<group>"; };
 		D70A11000000000000000008 /* DrawThingsImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DrawThingsImportTests.swift; sourceTree = "<group>"; };
+		408295DF6151982A7171DAE0 /* DrawThingsListsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DrawThingsListsTests.swift; sourceTree = "<group>"; };
 		D70A11000000000000000006 /* DrawThingsImportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DrawThingsImportSheet.swift; sourceTree = "<group>"; };
 		D70A11000000000000000004 /* DrawThingsImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DrawThingsImport.swift; sourceTree = "<group>"; };
+		75BEF92820998CD563894FF2 /* DrawThingsLists.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DrawThingsLists.swift; sourceTree = "<group>"; };
 		D70A11000000000000000002 /* CommunityCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CommunityCatalog.swift; sourceTree = "<group>"; };
 		B7A1F0C2B3D4A59687786306 /* WaitUntilTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WaitUntilTests.swift; sourceTree = "<group>"; };
 		68CCF129D54BB1B7BB8A63CC /* PortOwnerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortOwnerTests.swift; sourceTree = "<group>"; };
@@ -1120,6 +1124,7 @@
 				434F7495899302690802E139 /* LoRAsView.swift */,
 				D70A11000000000000000002 /* CommunityCatalog.swift */,
 				D70A11000000000000000004 /* DrawThingsImport.swift */,
+				75BEF92820998CD563894FF2 /* DrawThingsLists.swift */,
 				D70A11000000000000000006 /* DrawThingsImportSheet.swift */,
 				D70A1100000000000000000D /* community-models.json */,
 				248FF150659188D7C4B12A12 /* ModelLibrary.swift */,
@@ -1286,6 +1291,7 @@
 				B7A1F0C2B3D4A59687786301 /* StyleTests.swift */,
 				B7A1F0C2B3D4A59687786302 /* HistoryGraphTests.swift */,
 				D70A11000000000000000008 /* DrawThingsImportTests.swift */,
+				408295DF6151982A7171DAE0 /* DrawThingsListsTests.swift */,
 				B7A1F0C2B3D4A59687786303 /* FileCleanupTests.swift */,
 				5A4E1C0D2B3F4A6E8D9C7B03 /* ShareTests.swift */,
 				A9C3E5F70B1D2E3F40516275 /* ModelMoveTests.swift */,
@@ -1802,6 +1808,7 @@
 				5684CBB37AB771B0294C16AD /* ModelDefaults.swift in Sources */,
 				D70A11000000000000000001 /* CommunityCatalog.swift in Sources */,
 				D70A11000000000000000003 /* DrawThingsImport.swift in Sources */,
+				DD399810388F3D648BDC6807 /* DrawThingsLists.swift in Sources */,
 				D70A11000000000000000005 /* DrawThingsImportSheet.swift in Sources */,
 				019DECB5A1E70541745FDF70 /* ModelLibrary.swift in Sources */,
 				A7C3E91F4D2B6A8E0F1C5D93 /* MOSSImporter.swift in Sources */,
@@ -1940,6 +1947,7 @@
 				B7A1F0C2B3D4A59687786201 /* StyleTests.swift in Sources */,
 				B7A1F0C2B3D4A59687786202 /* HistoryGraphTests.swift in Sources */,
 				D70A11000000000000000007 /* DrawThingsImportTests.swift in Sources */,
+				806631DDC4CB326E9D081C64 /* DrawThingsListsTests.swift in Sources */,
 				B7A1F0C2B3D4A59687786203 /* FileCleanupTests.swift in Sources */,
 				5A4E1C0D2B3F4A6E8D9C7B04 /* ShareTests.swift in Sources */,
 				A9C3E5F70B1D2E3F40516276 /* ModelMoveTests.swift in Sources */,
