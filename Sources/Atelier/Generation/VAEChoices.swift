@@ -114,22 +114,35 @@ nonisolated enum VAEChoices {
   /// decoder of its own (LayerDiffuse, `LoRAZoo.alternativeDecoderForModel`). Otherwise how the
   /// engine uses it. Never falls back to the model's own VAE: a run asked for this file.
   static func override(model: String, file: String?, loras: [String], families: VAEFamilies) throws(Refusal) -> Override {
-    guard let file, file != modelDefault(of: model) else { return .none }
-    let modelName = ModelZoo.specificationForModel(model)?.name ?? model
-    guard let architecture = architecture(of: model, families: families) else {
+    guard let file else { return .none }
+    let decoderLoRA = loras.first { LoRAZoo.alternativeDecoderForModel($0) != nil }
+    return try override(
+      file: file, modelName: ModelZoo.specificationForModel(model)?.name ?? model,
+      architecture: architecture(of: model, families: families), own: modelDefault(of: model),
+      decoderLoRA: decoderLoRA.map { LoRAZoo.specificationForModel($0)?.name ?? $0 }, families: families,
+      path: { ModelZoo.isModelDownloaded($0) ? ModelZoo.filePathForModelDownloaded($0) : nil })
+  }
+
+  /// `override`'s rules, in the order a run meets them, for a model named `modelName` of
+  /// `architecture` whose own VAE file is `own`, with a LoRA named `decoderLoRA` that brings its
+  /// own decoder, if any. `path` is where a file is, nil for one in no models folder.
+  static func override(
+    file: String, modelName: String, architecture: VAEArchitecture?, own: String, decoderLoRA: String?,
+    families: VAEFamilies, path: (String) -> String?
+  ) throws(Refusal) -> Override {
+    guard file != own else { return .none }
+    guard let architecture else {
       throw Refusal("\(modelName) has no VAE, so it can't use \(name(of: file)). Set VAE to Model Default.")
     }
-    guard ModelZoo.isModelDownloaded(file) else {
+    guard let filePath = path(file) else {
       throw Refusal("The VAE \(name(of: file)) isn't in any models folder. Pick another VAE, or Model Default.")
     }
-    if let lora = loras.first(where: { LoRAZoo.alternativeDecoderForModel($0) != nil }) {
-      let loraName = LoRAZoo.specificationForModel(lora)?.name ?? lora
-      throw Refusal("\(loraName) brings its own decoder, so it can't run with the VAE \(name(of: file)). Set VAE to Model Default or remove the LoRA.")
+    if let decoderLoRA {
+      throw Refusal("\(decoderLoRA) brings its own decoder, so it can't run with the VAE \(name(of: file)). Set VAE to Model Default or remove the LoRA.")
     }
-    let own = modelDefault(of: model)
     guard isCandidate(file, of: architecture, families: families),
-          let reference = VAESignature.cached(path: ModelZoo.filePathForModelDownloaded(own)),
-          let signature = VAESignature.cached(path: ModelZoo.filePathForModelDownloaded(file)),
+          let ownPath = path(own), let reference = VAESignature.cached(path: ownPath),
+          let signature = VAESignature.cached(path: filePath),
           let fit = signature.fit(replacing: reference)
     else {
       throw Refusal("The VAE \(name(of: file)) doesn't fit \(modelName). Pick another VAE, or Model Default.")

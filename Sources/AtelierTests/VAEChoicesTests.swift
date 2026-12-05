@@ -1,6 +1,7 @@
 @testable import Atelier
 @preconcurrency import Diffusion
 import Foundation
+@preconcurrency import NNC
 import Testing
 
 /// The VAE setting's rules that need no model files: which files are candidates for an
@@ -48,6 +49,54 @@ import Testing
     #expect(after(nil, from: wan, to: wan, toDefault: "qwen_image_vae_f16.ckpt", recommended: "preset_vae_f16.ckpt") == "preset_vae_f16.ckpt")
     #expect(after("texture_fix_vae_f16.ckpt", from: wan, to: h3, toDefault: nil, recommended: "preset_vae_f16.ckpt") == "preset_vae_f16.ckpt")
     #expect(after("wan_v2.1_video_vae_f16.ckpt", from: wan, to: wan, toDefault: "wan_v2.1_video_vae_f16.ckpt", recommended: "preset_vae_f16.ckpt") == "preset_vae_f16.ckpt")
+  }
+
+  /// A run's check (`VAEChoices.override`) against stand-in VAE stores, in the order a run meets
+  /// its refusals: no VAE, a file in no models folder, a LayerDiffuse LoRA, a file that doesn't fit.
+  @Test func aRunRefusesAVAEItCantUseInOrder() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("VAEChoicesTests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let decoder: [String: [Int]] = ["__decoder__[t-conv_in-0-0]": [384, 16, 3, 3], "__decoder__[t-conv_out-9-0]": [3, 96, 3, 3]]
+    let encoder: [String: [Int]] = ["__encoder__[t-conv_in-0-0]": [96, 3, 3, 3]]
+    var wider = decoder
+    wider["__decoder__[t-conv_in-0-0]"] = [384, 32, 3, 3]
+    let files: [String: [String: [Int]]] = [
+      "qwen_image_vae_f16.ckpt": decoder.merging(encoder) { a, _ in a },
+      "texture_fix_vae_f16.ckpt": decoder.merging(encoder) { a, _ in a },
+      "texture_dec_vae_f16.ckpt": decoder,
+      "wide_vae_f16.ckpt": wider,
+      "minimax_h3_image_vae_f16.ckpt": decoder.merging(encoder) { a, _ in a },
+    ]
+    for (file, tensors) in files {
+      DynamicGraph().openStore(folder.appendingPathComponent(file).path) { store in
+        for (name, shape) in tensors { store.write(name, tensor: Tensor<Float16>(.CPU, format: .NCHW, shape: TensorShape(shape))) }
+      }
+    }
+    let path = { (file: String) in files[file] != nil ? folder.appendingPathComponent(file).path : nil }
+    let wan = Self.families.architecture(of: .krea2)
+    func check(_ file: String, _ architecture: VAEArchitecture?, lora: String? = nil) -> Result<VAEChoices.Override, VAEChoices.Refusal> {
+      Result { () throws(VAEChoices.Refusal) in
+        try VAEChoices.override(
+          file: file, modelName: "Krea 2", architecture: architecture, own: "qwen_image_vae_f16.ckpt", decoderLoRA: lora,
+          families: Self.families, path: path)
+      }
+    }
+    func refusal(_ result: Result<VAEChoices.Override, VAEChoices.Refusal>) -> String? {
+      if case .failure(let refusal) = result { refusal.message } else { nil }
+    }
+    #expect(refusal(check("gone_vae_f16.ckpt", nil, lora: "Layer")) == "Krea 2 has no VAE, so it can't use gone_vae_f16. Set VAE to Model Default.")
+    #expect(refusal(check("gone_vae_f16.ckpt", wan, lora: "Layer"))?.hasPrefix("The VAE gone_vae_f16 isn't in any models folder.") == true)
+    #expect(refusal(check("wide_vae_f16.ckpt", wan, lora: "Layer"))?.hasPrefix("Layer brings its own decoder") == true)
+    #expect(refusal(check("wide_vae_f16.ckpt", wan))?.hasPrefix("The VAE wide_vae_f16 doesn't fit Krea 2.") == true)
+    // Named by another kind of model: it doesn't fit, whatever its tensors.
+    #expect(refusal(check("minimax_h3_image_vae_f16.ckpt", wan))?.hasPrefix("The VAE minimax_h3_image_vae_f16 doesn't fit") == true)
+    #expect(try check("texture_fix_vae_f16.ckpt", wan).get() == .init(decoding: "texture_fix_vae_f16.ckpt", encoding: "texture_fix_vae_f16.ckpt"))
+    #expect(try check("texture_dec_vae_f16.ckpt", wan).get() == .init(decoding: "texture_dec_vae_f16.ckpt", encoding: nil))
+    #expect(try check("qwen_image_vae_f16.ckpt", wan).get() == .none)
+    // Stable Cascade encodes with its stage C model, so a file only decodes there.
+    let cascade = try #require(VAEArchitecture.of(.wurstchenStageC))
+    #expect(try check("texture_fix_vae_f16.ckpt", cascade).get() == .init(decoding: "texture_fix_vae_f16.ckpt", encoding: nil))
   }
 
   @Test func onlyPlainFileNamesNameAFile() {
