@@ -5,8 +5,8 @@ import Foundation
 /// Which VAE a model's latents need: the decoder the engine builds for its version and the latent
 /// space it was trained in. Two models whose architectures are equal can use each other's VAE
 /// files; a file of another architecture would build the wrong network or decode the latents into
-/// noise. Mirrors `FirstStage.decode`'s builder cases (FirstStage.swift :316-1124, scale factors
-/// :268-298) and `ModelZoo.latentsScalingForModel`'s latent statistics.
+/// noise. Mirrors the builder cases of `FirstStage.decode` and `FirstStage.encode`, `FirstStage`'s
+/// scale factors, and `ModelZoo.latentsScalingForModel`'s latent statistics.
 nonisolated struct VAEArchitecture: Hashable, Sendable, CustomStringConvertible {
   /// The network `FirstStage` builds: the same builder with the same channels and scale.
   var builder: String
@@ -22,8 +22,9 @@ nonisolated struct VAEArchitecture: Hashable, Sendable, CustomStringConvertible 
   /// itself). A version this table doesn't know is an architecture of its own, which other models'
   /// files join only when their specifications share its VAE file (`VAEFamilies`).
   static func of(_ version: ModelVersion, modifier: SamplerModifier = .none) -> VAEArchitecture? {
-    // The engine decodes Qwen Image Layered with its transparent decoder (LocalImageGenerator.swift
-    // :4669, `modifier == .qwenimageLayered || modelVersion == .qwenImage2_1`).
+    // The engine decodes Qwen Image Layered with its transparent decoder
+    // (`LocalImageGenerator.generateTextOnly` and `generateImageOnly`:
+    // `modifier == .qwenimageLayered || modelVersion == .qwenImage2_1`).
     let isTransparent = modifier == .qwenimageLayered || version == .qwenImage2_1
     let (builder, latentSpace): (String, String)
     switch version {
@@ -42,13 +43,13 @@ nonisolated struct VAEArchitecture: Hashable, Sendable, CustomStringConvertible 
       (builder, latentSpace) = ("kl-f8-16", "sd3")
     case .flux1, .hiDreamI1, .zImage:
       (builder, latentSpace) = ("kl-f8-16", "flux1")
-    // KL-f8, 32 channels with a quantization layer (FLUX.2's VAE, FirstStage.swift :537).
+    // KL-f8, 32 channels with a quantization layer (FLUX.2's VAE, `FirstStage.decode`).
     case .ernieImage, .flux2, .flux2_9b, .flux2_4b, .flux3_5b, .fibo2, .mossImage:
       (builder, latentSpace) = ("kl-f8-32", "flux2")
     case .ideogram4:
       (builder, latentSpace) = ("kl-f8-32", "ideogram4")
     // Wan 2.1's causal 3D VAE (`WanDecoderCausal3D`, wan22 false), whose latent mean and std the
-    // engine shares between these (ModelZoo.swift :3110).
+    // engine shares between these (`ModelZoo.latentsScalingForModel`).
     case .wan21_1_3b, .wan21_14b, .qwenImage, .krea2, .cosmos2_5_2b, .cosmos2_5_2_9b,
          .longcatVideoAvatar1_5:
       (builder, latentSpace) = ("wan21", "wan21")
@@ -81,8 +82,9 @@ nonisolated struct VAEArchitecture: Hashable, Sendable, CustomStringConvertible 
     return VAEArchitecture(builder: builder, latentSpace: latentSpace, isTransparent: isTransparent)
   }
 
-  /// Stable Cascade encodes with an EfficientNet inside its stage C model (LocalImageGenerator.swift
-  /// :6534-6539), which no VAE file replaces; its VAE (stage A) only decodes.
+  /// Stable Cascade encodes with an EfficientNet inside its stage C model
+  /// (`LocalImageGenerator.generateImageOnly`), which no VAE file replaces; its VAE (stage A) only
+  /// decodes.
   var encodesWithModel: Bool { builder == "wurstchen-a" }
 }
 
