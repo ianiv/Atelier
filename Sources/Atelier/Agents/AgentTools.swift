@@ -1053,6 +1053,7 @@ final class AgentTools {
     }
     var sizeGiven = false
     if let settings = arguments["settings"] as? [String: Any], !settings.isEmpty {
+      try Self.checkVAEArgument(settings)
       let data = try JSONSerialization.data(withJSONObject: settings)
       guard let pasted = DrawThingsJSON.decode(data) else {
         throw ToolError("None of the keys in `settings` are settings Atelier knows. See get_settings.")
@@ -1091,6 +1092,15 @@ final class AgentTools {
     try await checkVAE(
       configuration, model: model, target: create.models.contains { $0.file == model } ? .local : create.runTarget)
     return (configuration, sizeGiven, notes)
+  }
+
+  /// Refuses a `settings` `autoencoder` that can't name a VAE file (a path, an empty name), which
+  /// the setting would otherwise read as Model Default.
+  private static func checkVAEArgument(_ settings: [String: Any]) throws {
+    guard let value = settings["autoencoder"], !(value is NSNull) else { return }
+    guard let file = value as? String, VAEChoices.validFile(file) != nil else {
+      throw ToolError("`autoencoder` is a VAE file name from list_models' vaes, or null for the model's own.")
+    }
   }
 
   /// Refuses a VAE (`autoencoder`) a run of `model` on `target` couldn't use, before anything is
@@ -1261,6 +1271,10 @@ final class AgentTools {
     }
     // As Generate is disabled for it: a reference video the settings can't take.
     if let problem = create.referenceVideoProblem { throw ToolError(problem + " Change it with set_create_screen.") }
+    // The screen's VAE, as the run would refuse it once its turn came, before anything is written.
+    if let settings = create.settings, let model = create.selectedModel {
+      try await checkVAE(settings, model: model, target: create.runTarget)
+    }
     // What History doesn't have yet goes in first, as Generate does, so the run follows it.
     await create.recordEntriesBeforeRun()
     guard var request = create.screenRequest(), let model = create.selectedModel else {
@@ -1677,6 +1691,7 @@ final class AgentTools {
       throw ToolError(create.errorMessage ?? "\(model)'s settings didn't load.")
     }
     if let settings = arguments["settings"] as? [String: Any], !settings.isEmpty {
+      try Self.checkVAEArgument(settings)
       let data = try JSONSerialization.data(withJSONObject: settings)
       guard let pasted = DrawThingsJSON.decode(data) else {
         throw ToolError("None of the keys in `settings` are settings Atelier knows. See get_create_screen.")
