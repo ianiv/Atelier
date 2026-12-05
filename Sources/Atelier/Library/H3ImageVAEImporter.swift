@@ -17,16 +17,37 @@ nonisolated enum H3ImageVAEImporter {
   private static let hiddenSize = 1_024
   private static let layers = 24
 
+  /// The start of the name MiniMax's VAE has on Hugging Face (`minimax_h3_image_vae_fp16.safetensors`),
+  /// also when a browser numbers a second download of it.
+  static let sourceNamePrefix = "minimax_h3_image_vae"
+
+  /// Why a VAE imported on its own isn't converted: every H3 Image VAE converts to `file`, and
+  /// other VAEs share MiniMax's tensor names and shapes, so one that isn't MiniMax's would take
+  /// the place of the VAE every H3 Image model uses.
+  static let alreadyInstalledProblem =
+    "Atelier already has the MiniMax H3 Image VAE. Importing other H3 Image VAEs as alternatives isn't supported yet."
+
   enum Error: LocalizedError {
     case notVAE
     case missingTensor(String)
+    case alreadyInstalled
 
     var errorDescription: String? {
       switch self {
       case .notVAE: "Not the MiniMax H3 Image VAE."
       case .missingTensor(let key): "The VAE is missing the tensor \(key)."
+      case .alreadyInstalled: H3ImageVAEImporter.alreadyInstalledProblem
       }
     }
+  }
+
+  /// Why a VAE file imported on its own can't be, given the models folders: nil when none of them
+  /// has `file` yet, which is how the VAE gets installed.
+  static func standaloneImportProblem(in directories: [URL]) -> String? {
+    let installed = directories.contains {
+      FileManager.default.fileExists(atPath: $0.appendingPathComponent(file).path)
+    }
+    return installed ? alreadyInstalledProblem : nil
   }
 
   /// Whether `url` is the MiniMax H3 Image VAE, from its safetensors header. The decoder's width
@@ -45,9 +66,10 @@ nonisolated enum H3ImageVAEImporter {
     return true
   }
 
-  /// A VAE to pick up with `model`: a `.safetensors` that passes `isVAE` in the model file's
-  /// folder, or in a `vae` folder beside it or beside its parent (Hugging Face's layout:
-  /// `diffusion_models/…` next to `vae/…`).
+  /// A VAE to pick up with `model`: a `.safetensors` named like MiniMax's (`sourceNamePrefix`) that
+  /// passes `isVAE`, in the model file's folder, or in a `vae` folder beside it or beside its parent
+  /// (Hugging Face's layout: `diffusion_models/…` next to `vae/…`). Other VAEs pass `isVAE` too, so
+  /// only the name says a file beside the model is the one it ships with.
   static func sibling(of model: URL) -> URL? {
     let folder = model.deletingLastPathComponent()
     let candidates = [
@@ -56,7 +78,7 @@ nonisolated enum H3ImageVAEImporter {
     ]
     for directory in candidates {
       let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-      for name in names.sorted() where name.lowercased().hasSuffix(".safetensors") {
+      for name in names.sorted() where isSourceName(name) {
         let url = directory.appendingPathComponent(name)
         if url != model, isVAE(url) { return url }
       }
@@ -64,16 +86,23 @@ nonisolated enum H3ImageVAEImporter {
     return nil
   }
 
+  static func isSourceName(_ name: String) -> Bool {
+    let lowercased = name.lowercased()
+    return lowercased.hasPrefix(sourceNamePrefix) && lowercased.hasSuffix(".safetensors")
+  }
+
   /// Writes the converted VAE to `path` (an s4nnc store, FP16). It's written under a temporary
   /// name and moved into place when done, so a failed conversion leaves no half-written file.
+  /// Never replaces a file already at `path`: it may be the VAE installed models depend on.
   static func convert(_ url: URL, to path: String, progress: (Float) -> Void) throws {
+    let fileManager = FileManager.default
+    guard !fileManager.fileExists(atPath: path) else { throw Error.alreadyInstalled }
     guard let archive = SafeTensors(url: url) else { throw Error.notVAE }
     let partial = path + ".part"
-    let fileManager = FileManager.default
     try? fileManager.removeItem(atPath: partial)
     do {
       try write(archive, to: partial, progress: progress)
-      try? fileManager.removeItem(atPath: path)
+      // moveItem fails rather than replace a file that appeared meanwhile.
       try fileManager.moveItem(atPath: partial, toPath: path)
     } catch {
       try? fileManager.removeItem(atPath: partial)

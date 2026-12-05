@@ -1099,6 +1099,9 @@ enum Automation {
         let isVAE = library.importingModels.first?.isH3ImageVAE == true
         let vaeFile = library.addFolder.appendingPathComponent(H3ImageVAEImporter.file)
         let vaeBefore = (try? FileManager.default.attributesOfItem(atPath: vaeFile.path)[.modificationDate]) as? Date
+        // With the VAE installed in any folder, a VAE on its own is refused and nothing is written.
+        let vaeInstalled = ModelLibrary.folder(of: H3ImageVAEImporter.file, in: library.directories) != nil
+        let vaeProblem = library.importingModels.first?.problem
         library.runModelImports()
         if !canImport { library.cancelModelImports() }
         var loggedTenth = -1
@@ -1113,9 +1116,15 @@ enum Automation {
         let added = library.catalog.filter { !before.contains($0.file) }
         if isVAE {
           let written = (try? FileManager.default.attributesOfItem(atPath: vaeFile.path)[.modificationDate]) as? Date
-          check(
-            added.isEmpty && written != nil && written != vaeBefore,
-            String(format: "VAE import of %@ in %.1fs: %@", source.lastPathComponent, Date().timeIntervalSince(importStart), vaeFile.path))
+          if vaeInstalled {
+            check(
+              added.isEmpty && !canImport && vaeProblem == H3ImageVAEImporter.alreadyInstalledProblem && written == vaeBefore,
+              "VAE import of \(source.lastPathComponent) refused, the VAE being installed: \(vaeProblem ?? "no problem shown")")
+          } else {
+            check(
+              added.isEmpty && written != nil && written != vaeBefore,
+              String(format: "VAE import of %@ in %.1fs: %@", source.lastPathComponent, Date().timeIntervalSince(importStart), vaeFile.path))
+          }
         } else {
         check(
           canImport ? added.count == 1 : added.isEmpty,

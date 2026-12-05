@@ -179,6 +179,11 @@ extension ModelLibrary {
     let result = await Self.inspectRemote(
       entry, repo: lookup.link.repo, sha: lookup.info.sha, token: huggingFace.token, user: huggingFace.userName,
       scratch: scratch)
+    if case .detected(Self.h3ImageVAEFamily, nil, _, _) = result,
+       let problem = H3ImageVAEImporter.standaloneImportProblem(in: directories)
+    {
+      return .problem(problem)
+    }
     guard case .detected(let family, let version?, _, _) = result,
           let version = ModelVersion(rawValue: version)
     else { return result }

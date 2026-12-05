@@ -597,6 +597,7 @@ final class ModelLibrary {
       guard let index = importingModels.firstIndex(where: { $0.id == id }) else { return }
       importingModels[index].isInspecting = false
       importingModels[index].isH3ImageVAE = true
+      importingModels[index].problem = H3ImageVAEImporter.standaloneImportProblem(in: directories)
       return
     }
     let result = await Self.inspectedVersion(of: source)
@@ -829,8 +830,12 @@ final class ModelLibrary {
       source, to: folder.appendingPathComponent(H3ImageVAEImporter.file).path, progress: progress)
   }
 
-  /// Imports the VAE file on its own, for a MiniMax H3 Image model that is waiting on it.
+  /// Imports the VAE file on its own, for a MiniMax H3 Image model that is waiting on it. Checked
+  /// again here: another file in the same import may have installed the VAE since inspection.
   private func importH3ImageVAE(from source: URL, itemID: UUID) async throws {
+    guard H3ImageVAEImporter.standaloneImportProblem(in: directories) == nil else {
+      throw H3ImageVAEImporter.Error.alreadyInstalled
+    }
     if let index = importingModels.firstIndex(where: { $0.id == itemID }) {
       importingModels[index].progress = 0
     }
