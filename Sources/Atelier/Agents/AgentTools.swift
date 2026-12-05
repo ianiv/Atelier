@@ -128,7 +128,7 @@ final class AgentTools {
       "name": "list_models",
       "title": "List models",
       "description":
-        "Lists the models downloaded in Atelier (file, name, family), which one is selected in the app, and whether each takes reference images (edit models, FLUX.2, Qwen Image 2.1). Video models say so, with their frame rate, the inputs they take (first_frame: input_image; last_frame: the first reference image; references; reference_video: a clip from History, generate's reference_video; audio) and whether they make sound.",
+        "Lists the models downloaded in Atelier (file, name, family), which one is selected in the app, and whether each takes reference images (edit models, FLUX.2, Qwen Image 2.1). Video models say so, with their frame rate, the inputs they take (first_frame: input_image; last_frame: the first reference image; references; reference_video: a clip from History, generate's reference_video; audio) and whether they make sound. vae_default is the model's own VAE file, and vaes the other VAE files it can use (file, name, decoder_only: it only decodes, and input images still go in through the model's own encoder), for settings' autoencoder.",
       "inputSchema": ["type": "object", "properties": [String: Any]()],
       "annotations": ["readOnlyHint": true],
     ],
@@ -187,7 +187,7 @@ final class AgentTools {
           "negative_prompt": ["type": "string"],
           "preset": ["type": "string", "description": "A preset to apply, as the inspector's Presets menu does (see list_presets). A preset for another model selects that model."],
           "reset_settings": ["type": "boolean", "description": "Put every setting back to the model's defaults (with its default preset) first."],
-          "settings": ["type": "object", "description": "Settings to change, as Draw Things configuration JSON keys (see get_create_screen), e.g. {\"sampler\": 1, \"scheduler\": \"karras\", \"shift\": 3}. scheduler takes a ComfyUI scheduler name (default = the sampler's own, simple, sgm_uniform, normal, karras, exponential, linear_quadratic, beta). sampler is a Draw Things sampler number, or 100 DPM++ 2M SDE, 101 Res Multistep, 102 Heun (two model passes a step), 103 ER-SDE (ComfyUI's samplers; not on Stable Cascade or MiniMax H3 video). Self-Refine (image models): selfRefine true/false, selfRefineStart and selfRefineEnd (0-based steps, inclusive), selfRefineSubsteps (extra model passes per refined step), selfRefineThreshold, selfRefinePerturb (0-1); it runs with Euler A, DDIM, DPM++ 2M (and their Trailing/AYS forms), DPM++ 2M SDE, Res Multistep, Heun and ER-SDE, not with other samplers or TeaCache on. emptyPictureSteps (MiniMax H3 Image text to image): how many first steps also see an empty picture, which softens over-sharp detail; 0 (the default) is off, 2 is KJNodes' setting. Keys you leave out keep their current values."],
+          "settings": ["type": "object", "description": "Settings to change, as Draw Things configuration JSON keys (see get_create_screen), e.g. {\"sampler\": 1, \"scheduler\": \"karras\", \"shift\": 3}. scheduler takes a ComfyUI scheduler name (default = the sampler's own, simple, sgm_uniform, normal, karras, exponential, linear_quadratic, beta). sampler is a Draw Things sampler number, or 100 DPM++ 2M SDE, 101 Res Multistep, 102 Heun (two model passes a step), 103 ER-SDE (ComfyUI's samplers; not on Stable Cascade or MiniMax H3 video). Self-Refine (image models): selfRefine true/false, selfRefineStart and selfRefineEnd (0-based steps, inclusive), selfRefineSubsteps (extra model passes per refined step), selfRefineThreshold, selfRefinePerturb (0-1); it runs with Euler A, DDIM, DPM++ 2M (and their Trailing/AYS forms), DPM++ 2M SDE, Res Multistep, Heun and ER-SDE, not with other samplers or TeaCache on. emptyPictureSteps (MiniMax H3 Image text to image): how many first steps also see an empty picture, which softens over-sharp detail; 0 (the default) is off, 2 is KJNodes' setting. autoencoder: a VAE file from list_models' vaes for the model (on a server, one of the server's), or null for the model's own; one that doesn't fit is refused. Keys you leave out keep their current values."],
           "width": ["type": "integer", "description": "Pixels, rounded to a multiple of 64."],
           "height": ["type": "integer", "description": "Pixels, rounded to a multiple of 64."],
           "steps": ["type": "integer"],
@@ -602,7 +602,7 @@ final class AgentTools {
           "model": ["type": "string", "description": "Model file or name (see list_models). Defaults to the model selected in the app."],
           "preset": ["type": "string", "description": "Name of a saved preset to apply (see list_presets)."],
           "use_app_settings": ["type": "boolean", "description": "Start from the settings currently in Atelier's inspector instead of the model's defaults. Only when `model` is the app's selected model. Without `prompt`, also takes the Create screen's prompt, negative prompt and seed."],
-          "settings": ["type": "object", "description": "Any other settings as Draw Things configuration JSON keys, e.g. {\"sampler\": 1, \"scheduler\": \"beta\", \"shift\": 3, \"loras\": [{\"file\": \"x_lora_f16.ckpt\", \"weight\": 0.8}]}. sampler 100-103 are ComfyUI's DPM++ 2M SDE, Res Multistep, Heun and ER-SDE. Self-Refine: {\"selfRefine\": true, \"selfRefineStart\": 2, \"selfRefineEnd\": 4, \"selfRefineSubsteps\": 3} (0-based steps). MiniMax H3 Image text to image: {\"emptyPictureSteps\": 2} (KJNodes' setting; default 0, off). See get_settings."],
+          "settings": ["type": "object", "description": "Any other settings as Draw Things configuration JSON keys, e.g. {\"sampler\": 1, \"scheduler\": \"beta\", \"shift\": 3, \"loras\": [{\"file\": \"x_lora_f16.ckpt\", \"weight\": 0.8}]}. sampler 100-103 are ComfyUI's DPM++ 2M SDE, Res Multistep, Heun and ER-SDE. Self-Refine: {\"selfRefine\": true, \"selfRefineStart\": 2, \"selfRefineEnd\": 4, \"selfRefineSubsteps\": 3} (0-based steps). MiniMax H3 Image text to image: {\"emptyPictureSteps\": 2} (KJNodes' setting; default 0, off). Another VAE: {\"autoencoder\": \"<file from list_models' vaes>\"} (null is the model's own); one that doesn't fit the model is refused. See get_settings."],
           "width": ["type": "integer", "description": "Pixels, rounded to a multiple of 64."],
           "height": ["type": "integer", "description": "Pixels, rounded to a multiple of 64."],
           "steps": ["type": "integer"],
@@ -752,12 +752,18 @@ final class AgentTools {
   private func listModels() async -> [[String: Any]] {
     if create.models.isEmpty { await create.refreshModelList() }
     // As the model picker: a refiner-only file isn't a model to pick (`ModelDefaults.hiddenFromModelPicker`).
-    return create.models.filter { !ModelDefaults.hiddenFromModelPicker.contains($0.file) }.map { model in
+    let models = create.models.filter { !ModelDefaults.hiddenFromModelPicker.contains($0.file) }
+    let vaes = await VAEChoices.offers(
+      models: models.map(\.file), folderFiles: create.modelFiles, families: VAEFamilies.current())
+    return models.map { model in
+      let vae = vaes.first { $0.models.contains(model.file) }
       var entry: [String: Any] = [
         "file": model.file, "name": model.name, "version": model.version ?? NSNull(),
         "selected_in_app": model.file == create.selectedModel,
         "takes_reference_images": takesReferences(model: model.file, loras: []),
         "video": ModelTraits(model).isVideo,
+        "vae_default": vae?.modelDefault ?? NSNull(),
+        "vaes": (vae?.options ?? []).map { ["file": $0.file, "name": $0.name, "decoder_only": $0.decoderOnly] as [String: Any] },
       ]
       if let video = VideoModel(model: model.file) {
         entry["frames_per_second"] = video.framesPerSecond
@@ -1081,7 +1087,34 @@ final class AgentTools {
         configuration.numFrames = video.snapped(configuration.numFrames)
       }
     }
+    // Where `CreateModel.generate(forAgent:)` will run it.
+    try await checkVAE(
+      configuration, model: model, target: create.models.contains { $0.file == model } ? .local : create.runTarget)
     return (configuration, sizeGiven, notes)
+  }
+
+  /// Refuses a VAE (`autoencoder`) a run of `model` on `target` couldn't use, before anything is
+  /// queued or changed: the run itself would refuse it (`VAEChoices.override`, or
+  /// `RemoteBackend.submit` and the server's own check) only once its turn came.
+  private func checkVAE(_ configuration: PipelineConfiguration, model: String, target: JobTarget) async throws {
+    guard let file = configuration.autoencoder else { return }
+    guard target != .local else {
+      do {
+        _ = try await VAEChoices.checked(
+          model: model, file: file, loras: configuration.loras.compactMap(\.file), families: VAEFamilies.current())
+      } catch {
+        throw ToolError(error.localizedDescription + " See list_models' vaes.")
+      }
+      return
+    }
+    guard let catalog = create.serverCatalog else { return }
+    let server = create.runTargetServerName ?? "The server"
+    let offer = VAEChoices.offer(for: model, serverOffers: catalog.vaes, serverName: server)
+    guard file != offer.modelDefault else { return }
+    if let reason = offer.unavailableReason { throw ToolError(reason) }
+    if !offer.options.contains(where: { $0.file == file }) {
+      throw ToolError("\(server) has no VAE \(VAEChoices.name(of: file)) that fits \(model). Pick another, or null for Model Default.")
+    }
   }
 
   /// Queues `request` as an agent's run and waits for the step it saves, showing what it's doing
@@ -1678,6 +1711,9 @@ final class AgentTools {
     }
     // Should the model have changed under it anyway, undo can't go back across that: the step
     // starts from the new model's values, as the inspector's own undo does.
+    if let settings = arguments["settings"] as? [String: Any], settings["autoencoder"] is String {
+      try await checkVAE(configuration, model: model, target: create.runTarget)
+    }
     let restoring = before?.model == configuration.model ? before : create.settings
     if let restoring, !Self.sameSettings(restoring, configuration) {
       Self.asOneUndoStep {

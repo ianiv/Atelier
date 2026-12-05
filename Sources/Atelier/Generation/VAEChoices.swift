@@ -133,6 +133,13 @@ nonisolated enum VAEChoices {
     return Override(decoding: file, encoding: encodes ? file : nil)
   }
 
+  /// `override`, off the main actor: it may read the files' tensor tables.
+  @concurrent static func checked(
+    model: String, file: String?, loras: [String], families: VAEFamilies
+  ) async throws(Refusal) -> Override {
+    try override(model: model, file: file, loras: loras, families: families)
+  }
+
   /// What each of `models` can use for VAE, worked out once per architecture and own VAE file,
   /// as a server lists them (`RemoteVAEOffer`) and agents see them. Reads the files' tensor
   /// tables, so off the main actor.
