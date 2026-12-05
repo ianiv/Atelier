@@ -22,7 +22,24 @@ nonisolated enum VAEChoices {
     /// The model's own VAE file, nil for a model with none (HiDream O1).
     var modelDefault: String?
     var options: [Option]
+    /// Why nothing can be picked whatever the model (a server too old to use another VAE).
+    var unavailableReason: String?
+
     static let none = Offer(modelDefault: nil, options: [])
+  }
+
+  /// What `model` can use on a server, from its catalog's `vaes` (nil from a server that predates
+  /// `RemoteProtocol.vaeFeature`).
+  static func offer(for model: String, serverOffers: [RemoteVAEOffer]?, serverName: String) -> Offer {
+    guard let serverOffers else {
+      return Offer(
+        modelDefault: nil, options: [],
+        unavailableReason: "\(serverName)'s Atelier is too old to use another VAE. Update Atelier there, or run on this device.")
+    }
+    guard let offer = serverOffers.first(where: { $0.models.contains(model) }) else { return .none }
+    return Offer(
+      modelDefault: offer.modelDefault,
+      options: offer.options.map { Option(file: $0.file, name: $0.name, decoderOnly: $0.decoderOnly) })
   }
 
   /// How a run uses a chosen file: the engine's `autoencoderForDecoding` / `autoencoderForEncoding`.
@@ -114,6 +131,30 @@ nonisolated enum VAEChoices {
     }
     let encodes = fit == .full && !architecture.encodesWithModel
     return Override(decoding: file, encoding: encodes ? file : nil)
+  }
+
+  /// What each of `models` can use for VAE, worked out once per architecture and own VAE file,
+  /// as a server lists them (`RemoteVAEOffer`) and agents see them. Reads the files' tensor
+  /// tables, so off the main actor.
+  @concurrent static func offers(models: [String], folderFiles: [String], families: VAEFamilies) async -> [RemoteVAEOffer] {
+    struct Key: Hashable {
+      var architecture: VAEArchitecture?
+      var modelDefault: String
+    }
+    var offers: [Key: RemoteVAEOffer] = [:]
+    var order: [Key] = []
+    for model in models {
+      let key = Key(architecture: architecture(of: model, families: families), modelDefault: modelDefault(of: model))
+      if offers[key] == nil {
+        let offer = offer(for: model, folderFiles: folderFiles, families: families)
+        offers[key] = RemoteVAEOffer(
+          models: [], modelDefault: offer.modelDefault,
+          options: offer.options.map { .init(file: $0.file, name: $0.name, decoderOnly: $0.decoderOnly) })
+        order.append(key)
+      }
+      offers[key]?.models.append(model)
+    }
+    return order.compactMap { offers[$0] }
   }
 
   /// A VAE that can't be used, with the message to show.

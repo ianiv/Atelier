@@ -259,9 +259,10 @@ nonisolated struct RemoteBackend: GenerationBackend {
   }
 
   func catalog() async throws -> (
-    models: [RemoteModelInfo], loras: [RemoteLoRAInfo], files: [String], upscalers: RemoteUpscalers, features: Set<String>
+    models: [RemoteModelInfo], loras: [RemoteLoRAInfo], files: [String], upscalers: RemoteUpscalers, features: Set<String>,
+    vaes: [RemoteVAEOffer]?
   ) {
-    guard case .catalog(let models, let loras, let files, let upscalers, let features) = try await paired().request(.catalogRequest)
+    guard case .catalog(let models, let loras, let files, let upscalers, let features, let vaes) = try await paired().request(.catalogRequest)
     else {
       throw RemoteError.connectionLost
     }
@@ -269,7 +270,7 @@ nonisolated struct RemoteBackend: GenerationBackend {
     RemoteModelTraits.remember(
       models: models.reduce(into: [:]) { $0[$1.file] = $1.traits },
       loras: Dictionary(loras.map { ($0.file, $0.modifier) }) { first, _ in first })
-    return (models, loras, files, upscalers, Set(features ?? []))
+    return (models, loras, files, upscalers, Set(features ?? []), vaes)
   }
 
   // MARK: - A job's steps
@@ -468,6 +469,20 @@ nonisolated struct RemoteBackend: GenerationBackend {
     {
       throw RemoteError.server(
         "This server's Atelier is too old to take a reference clip's sound, or clips and audio files on the moodboard. Update Atelier there, turn off Use Clip's Sound and remove them, or run on this device.")
+    }
+    // And one that predates other VAEs would decode with the model's own; one without the file
+    // would refuse the job once it's uploaded.
+    if let file = request.configuration.autoencoder {
+      let catalog = try await catalog()
+      if !catalog.features.contains(RemoteProtocol.vaeFeature) {
+        throw RemoteError.server(
+          "This server's Atelier is too old to use another VAE. Update Atelier there, set VAE to Model Default, or run on this device.")
+      }
+      let own = catalog.vaes?.first { $0.models.contains(request.model) }?.modelDefault
+      if file != own, !catalog.files.contains(file) {
+        throw RemoteError.server(
+          "The VAE \(VAEChoices.name(of: file)) isn't on this server. Pick another VAE, Model Default, or run on this device.")
+      }
     }
     let prepared = try await Self.prepare(request)
     let total = prepared.blobs.reduce(0) { $0 + $1.data.count }

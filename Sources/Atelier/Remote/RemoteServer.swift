@@ -646,7 +646,7 @@ final class RemoteServer {
 
   // MARK: - Serving
 
-  func catalog() -> RemoteMessage {
+  func catalog() async -> RemoteMessage {
     let models = (create?.models ?? []).map {
       RemoteModelInfo(file: $0.file, name: $0.name, version: $0.version, traits: RemoteModelTraits(file: $0.file))
     }
@@ -662,9 +662,11 @@ final class RemoteServer {
       kandinskyVSR: UpscaleWeights.allCases.filter { KandinskyVSRFiles.installed($0) != nil },
       kandinskyVSRPixelLimit: KandinskyVSRFiles.runsHere ? ClipUpscale.kandinskyVSRPixelLimit : nil,
       seedVR2: ImageUpscale.seedVR2Models(in: create?.modelFiles ?? []).map(\.file))
+    let vaes = await VAEChoices.offers(
+      models: models.map(\.file), folderFiles: create?.modelFiles ?? [], families: VAEFamilies.current())
     return .catalog(
       models: models, loras: loras, files: create?.modelFiles ?? [], upscalers: upscalers,
-      features: RemoteProtocol.features)
+      features: RemoteProtocol.features, vaes: vaes)
   }
 
   /// This device's styles library by library, with their thumbnails' hashes.

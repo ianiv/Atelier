@@ -516,6 +516,7 @@ enum SettingsRegistry {
     }
     vae.unavailable = { context in
       guard let offer = context.vae else { return "" }
+      if let reason = offer.unavailableReason { return reason }
       if offer.modelDefault == nil { return "This model has no VAE." }
       return offer.options.isEmpty ? "No other VAEs fit \(context.modelName ?? "this model")." : nil
     }

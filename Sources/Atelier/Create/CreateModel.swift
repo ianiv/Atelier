@@ -50,6 +50,8 @@ final class CreateModel {
     var upscalers: RemoteUpscalers
     /// `RemoteProtocol.features` the server lists.
     var features: Set<String> = []
+    /// What its models can use for VAE; nil from a server too old to use another.
+    var vaes: [RemoteVAEOffer]?
   }
 
   /// Where new jobs run (Run on). A job keeps the target it was queued with.
@@ -247,7 +249,8 @@ final class CreateModel {
           name: $0.name, file: $0.file, prefix: $0.prefix, version: $0.version, size: 1, source: .atelier(URL(filePath: "/")), weight: $0.weight,
           alsoVersions: LoRAVersions.alsoVersions(primary: $0.version, raw: $0.alsoVersions))
       },
-      files: catalog.files, upscalers: catalog.upscalers, features: catalog.features)
+      files: catalog.files, upscalers: catalog.upscalers, features: catalog.features, vaes: catalog.vaes)
+    refreshVAEOffer()
     reconcileModel()
   }
 
@@ -1845,7 +1848,11 @@ final class CreateModel {
     }
     let target = runTarget
     guard target == .local else {
-      vaeOffer = VAEOffer(model: model, target: target, offer: .none)
+      vaeOffer = serverCatalog.map {
+        VAEOffer(
+          model: model, target: target,
+          offer: VAEChoices.offer(for: model, serverOffers: $0.vaes, serverName: runTargetServerName ?? "This server"))
+      }
       return
     }
     let files = modelFiles
@@ -1865,16 +1872,21 @@ final class CreateModel {
 
   /// What the VAE setting becomes when the settings of `previous` carry over to `model`: kept
   /// within one VAE architecture (`VAEChoices.afterModelSwitch`), otherwise `recommended`'s (Model
-  /// Default, unless the model's Default preset picks one). On a server, whose models this device
-  /// may not know, only the same model keeps it.
+  /// Default, unless the model's Default preset picks one). On a server the models' kinds come
+  /// from its catalog (`RemoteModelTraits`), and their own VAE files from its `vaes`.
   private func vaeAfterModelSwitch(_ current: String?, from previous: String?, to model: String, recommended: String?) -> String? {
     guard previous != model else { return current }
-    guard runTarget == .local, let previous else { return recommended }
+    guard let previous else { return recommended }
     let families = VAEFamilies.current()
-    let from = VAEChoices.architecture(of: previous, families: families)
-    let to = VAEChoices.architecture(of: model, families: families)
+    let architecture = { (file: String) in
+      families.architecture(of: RemoteModelTraits.version(of: file), modifier: RemoteModelTraits.modifier(of: file))
+    }
+    let from = architecture(previous)
+    let to = architecture(model)
     guard from != nil, from == to else { return recommended }
-    return VAEChoices.afterModelSwitch(current, from: from, to: to, toDefault: VAEChoices.modelDefault(of: model))
+    let toDefault = runTarget == .local
+      ? VAEChoices.modelDefault(of: model) : serverCatalog?.vaes?.first { $0.models.contains(model) }?.modelDefault
+    return VAEChoices.afterModelSwitch(current, from: from, to: to, toDefault: toDefault)
   }
 
   /// The file a refiner/upscaler checkbox turns on: the one last picked if still offered, else the

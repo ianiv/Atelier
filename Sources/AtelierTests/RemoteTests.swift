@@ -440,6 +440,33 @@ struct RemoteReferenceVideoTests {
     #expect(RemoteProtocol.referenceVideoAudioFeature == "reference-video-audio")
   }
 
+  /// A server lists what each model can use for VAE; one that predates it sends none, and its
+  /// models then offer nothing, with the reason.
+  @Test func serversListTheirVAEs() throws {
+    #expect(RemoteProtocol.features.contains(RemoteProtocol.vaeFeature))
+    let offer = RemoteVAEOffer(
+      models: ["krea.ckpt", "qwen.ckpt"], modelDefault: "qwen_image_vae_f16.ckpt",
+      options: [.init(file: "texture_vae_f16.ckpt", name: "texture_vae_f16", decoderOnly: true)])
+    let upscalers = RemoteUpscalers()
+    for vaes in [[offer, RemoteVAEOffer(models: ["o1.ckpt"], modelDefault: nil, options: [])], nil] {
+      let message = RemoteMessage.catalog(models: [], loras: [], files: [], upscalers: upscalers, features: ["vae"], vaes: vaes)
+      let decoded = try JSONDecoder().decode(RemoteMessage.self, from: JSONEncoder().encode(message))
+      guard case .catalog(_, _, _, _, _, let back) = decoded else {
+        Issue.record("not a catalog")
+        continue
+      }
+      #expect(back == vaes)
+    }
+    let krea = VAEChoices.offer(for: "krea.ckpt", serverOffers: [offer], serverName: "Studio")
+    #expect(krea.modelDefault == "qwen_image_vae_f16.ckpt")
+    #expect(krea.options == [VAEChoices.Option(file: "texture_vae_f16.ckpt", name: "texture_vae_f16", decoderOnly: true)])
+    #expect(krea.unavailableReason == nil)
+    #expect(VAEChoices.offer(for: "o1.ckpt", serverOffers: [offer], serverName: "Studio") == .none)
+    let old = VAEChoices.offer(for: "krea.ckpt", serverOffers: nil, serverName: "Studio")
+    #expect(old.options.isEmpty)
+    #expect(old.unavailableReason?.hasPrefix("Studio's Atelier is too old") == true)
+  }
+
   /// A reference clip's sound, and the moodboard's clips and audio files, need a server that takes
   /// H3 Ref2VA's references in request order: servers list it now, and a client asks for it only
   /// for a job that sends them (an older server's job is refused up front, `RemoteBackend.submit`).
