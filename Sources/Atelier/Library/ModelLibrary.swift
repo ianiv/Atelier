@@ -2205,7 +2205,7 @@ nonisolated extension MediaGenerationResolvedModel: @retroactive Identifiable {
 }
 
 /// Decodes an array element as nil instead of failing the whole array.
-private nonisolated struct Lenient<Value: Decodable>: Decodable {
+nonisolated struct Lenient<Value: Decodable>: Decodable {
   var value: Value?
   init(from decoder: Decoder) throws {
     value = try? Value(from: decoder)

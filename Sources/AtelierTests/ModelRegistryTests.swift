@@ -1,0 +1,193 @@
+@testable import Atelier
+@preconcurrency import Diffusion
+import Foundation
+@preconcurrency import ModelZoo
+import Testing
+
+/// `ModelRegistry`: Atelier's own `atelier-models.json` per models folder. Entries pass through
+/// as written, a file that can't be read is never written over, and the merge with Draw Things'
+/// lists puts Atelier's entries first and lists a Draw Things entry only while its file is here.
+@Suite(.tags(.smoke))
+struct ModelRegistryTests {
+  private func value(_ json: String) throws -> JSONValue {
+    try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
+  }
+
+  private func write(_ text: String, to folder: URL) throws {
+    try Data(text.utf8).write(to: ModelRegistry.url(in: folder))
+  }
+
+  private func model(_ file: String, version: String = "flux1", extra: String = "") -> String {
+    #"{"name": "\#(file)", "file": "\#(file)", "version": "\#(version)", "prefix": "", "upcast_attention": false, "default_scale": 16\#(extra)}"#
+  }
+
+  private func lora(_ file: String, version: String = "flux1", extra: String = "") -> String {
+    #"{"name": "\#(file)", "file": "\#(file)", "version": "\#(version)", "prefix": ""\#(extra)}"#
+  }
+
+  // MARK: - The file
+
+  @Test func unknownKeysAndValuesSurviveARoundTrip() throws {
+    let text = """
+    {"format": 1, "future": {"a": [1, true, null, 1.5, "x"]},
+     "models": [\(model("m.ckpt", extra: #", "field_this_engine_does_not_know": 7"#)), "not an entry", 42],
+     "loras": [\(lora("l.ckpt", extra: #", "atelier_also_versions": ["minimax_h3_image"]"#))]}
+    """
+    let file = try ModelRegistry.parse(Data(text.utf8))
+    #expect(file.models.count == 3)
+    #expect(file.models[0]["field_this_engine_does_not_know"] == .number(7))
+    #expect(file.other["future"] == (try value(#"{"a": [1, true, null, 1.5, "x"]}"#)))
+    let again = try ModelRegistry.parse(ModelRegistry.encode(file))
+    #expect(again == file)
+  }
+
+  @Test func whatIsUnreadable() {
+    for text in ["", "not json", "[]", #"{"models": {}}"#, #"{"loras": "x"}"#, #"{"format": "1"}"#] {
+      #expect(throws: ModelRegistry.RegistryError.self, "\(text)") { try ModelRegistry.parse(Data(text.utf8)) }
+    }
+    // An empty object is an empty list.
+    #expect((try? ModelRegistry.parse(Data("{}".utf8))) == RegistryFile())
+  }
+
+  @Test func aMissingFileIsMadeOnTheFirstChangeOnly() throws {
+    try withTestFolder { folder in
+      try ModelRegistry.edit(folder: folder) { _ in }
+      #expect(!FileManager.default.fileExists(atPath: ModelRegistry.url(in: folder).path))
+      try ModelRegistry.edit(folder: folder) { $0.upsert(try value(model("m.ckpt")), .model) }
+      #expect(try ModelRegistry.read(folder: folder)?.models.compactMap(\.file) == ["m.ckpt"])
+    }
+  }
+
+  @Test func anUnreadableOrNewerFileIsNeverWritten() throws {
+    try withTestFolder { folder in
+      let url = ModelRegistry.url(in: folder)
+      for text in ["{ broken", #"{"models": 3}"#, #"{"format": 2, "models": []}"#] {
+        try write(text, to: folder)
+        #expect(throws: ModelRegistry.RegistryError.self) {
+          try ModelRegistry.edit(folder: folder) { $0.upsert(try value(model("m.ckpt")), .model) }
+        }
+        #expect(String(decoding: try Data(contentsOf: url), as: UTF8.self) == text)
+      }
+      // A newer file is still read for what it lists.
+      #expect(try ModelRegistry.read(folder: folder)?.format == 2)
+    }
+  }
+
+  @Test func aChangeThatThrowsWritesNothing() throws {
+    try withTestFolder { folder in
+      try write(#"{"models": [\#(model("a.ckpt"))]}"#, to: folder)
+      struct Stop: Error {}
+      #expect(throws: Stop.self) {
+        try ModelRegistry.edit(folder: folder) { file in
+          file.remove(files: ["a.ckpt"], .model)
+          throw Stop()
+        }
+      }
+      #expect(try ModelRegistry.read(folder: folder)?.models.compactMap(\.file) == ["a.ckpt"])
+    }
+  }
+
+  // MARK: - Entries
+
+  @Test func upsertReplacesByFileAndKeepsAtelierKeys() throws {
+    var file = RegistryFile()
+    file.upsert(try value(lora("a.ckpt", extra: #", "atelier_also_versions": ["x"], "atelier_note": "kept""#)), .lora)
+    file.upsert(try value(lora("b.ckpt")), .lora, origin: "imported")
+    // Replaced in place, keeping Atelier's keys; the engine's fields are the new entry's.
+    file.upsert(try value(#"{"name": "Renamed", "file": "a.ckpt", "version": "flux1", "prefix": "word"}"#), .lora)
+    #expect(file.loras.compactMap(\.file) == ["a.ckpt", "b.ckpt"])
+    #expect(file.loras[0]["name"] == .string("Renamed"))
+    #expect(file.loras[0]["atelier_note"] == .string("kept"))
+    #expect(file.loras[0][LoRAVersions.key] == .array([.string("x")]))
+    #expect(file.loras[1][ModelRegistry.originKey] == .string("imported"))
+    // Versions given replace the key; none removes it.
+    file.upsert(try value(lora("a.ckpt")), .lora, alsoVersions: [])
+    #expect(file.loras[0][LoRAVersions.key] == nil)
+    #expect(file.loras[0]["atelier_note"] == .string("kept"))
+    // A model and a LoRA with one file name are separate lists.
+    file.upsert(try value(model("a.ckpt")), .model)
+    #expect(file.models.count == 1 && file.loras.count == 2)
+  }
+
+  @Test func removeKeepsTheRestAsWritten() throws {
+    var file = try ModelRegistry.parse(Data(#"{"models": [\#(model("a.ckpt")), "stray", \#(model("b.ckpt"))]}"#.utf8))
+    let removed = file.remove(files: ["a.ckpt"], .model)
+    #expect(removed)
+    #expect(file.models == [.string("stray"), try value(model("b.ckpt"))])
+    let none = file.remove(files: ["gone.ckpt"], .model)
+    #expect(!none)
+  }
+
+  @Test func updateChangesOneEntryInPlace() throws {
+    var file = RegistryFile()
+    file.upsert(try value(lora("a.ckpt", extra: #", "weight": {"value": 0.8, "lower_bound": -1, "upper_bound": 2}"#)), .lora)
+    let updated = file.update("a.ckpt", .lora) { $0["prefix"] = .string("word") }
+    #expect(updated)
+    #expect(file.loras[0]["prefix"] == .string("word"))
+    #expect(file.loras[0]["weight"] == (try value(#"{"value": 0.8, "lower_bound": -1, "upper_bound": 2}"#)))
+    let missing = file.update("b.ckpt", .lora) { _ in }
+    #expect(!missing)
+  }
+
+  @Test func movingAnEntryWritesTheDestinationFirst() throws {
+    try withTestFolder { root in
+      let a = root.appending(path: "A"), b = root.appending(path: "B")
+      for folder in [a, b] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+      try write(#"{"models": [\#(model("m.ckpt", extra: #", "unknown": 1"#)), \#(model("n.ckpt"))]}"#, to: a)
+      #expect(try ModelRegistry.moveEntry(file: "m.ckpt", .model, from: a, to: b))
+      #expect(try ModelRegistry.read(folder: a)?.models.compactMap(\.file) == ["n.ckpt"])
+      #expect(try ModelRegistry.read(folder: b)?.models.first?["unknown"] == .number(1))
+      // Nothing to move.
+      #expect(try !ModelRegistry.moveEntry(file: "m.ckpt", .model, from: a, to: b))
+      // An unreadable destination stops it before the source changes.
+      try write("{ broken", to: b)
+      #expect(throws: ModelRegistry.RegistryError.self) { try ModelRegistry.moveEntry(file: "n.ckpt", .model, from: a, to: b) }
+      #expect(try ModelRegistry.read(folder: a)?.models.compactMap(\.file) == ["n.ckpt"])
+    }
+  }
+
+  @Test func entriesDecodeLeniently() throws {
+    let entries = try [
+      lora("both.ckpt", version: "minimax_h3", extra: #", "atelier_also_versions": ["minimax_h3_image"]"#),
+      lora("broken.ckpt", version: "minimax_h3", extra: #", "atelier_also_versions": "minimax_h3_image""#),
+      lora("future.ckpt", version: "a_version_from_the_future"),
+      #""stray""#,
+    ].map(value)
+    let decoded = ModelRegistry.decodeLoRAs(entries)
+    #expect(decoded.map { $0?.specification.file } == ["both.ckpt", "broken.ckpt", nil, nil])
+    #expect(decoded.map { $0?.also } == [[ModelVersion.minimaxH3Image.rawValue], [], nil, nil])
+    #expect(ModelRegistry.decodeModels([try value(model("m.ckpt")), .number(3)]).map { $0?.version } == [.flux1, nil])
+  }
+
+  // MARK: - Merging
+
+  @Test func atelierEntriesWinAndDrawThingsEntriesNeedTheirFile() throws {
+    let a = URL(fileURLWithPath: "/A"), b = URL(fileURLWithPath: "/B")
+    var fileA = RegistryFile(), fileB = RegistryFile()
+    fileA.upsert(try value(#"{"name": "Mine", "file": "shared.ckpt", "version": "flux1", "prefix": "", "upcast_attention": false, "default_scale": 16}"#), .model)
+    fileA.upsert(try value(lora("missing_mine.ckpt")), .lora)
+    fileB.upsert(try value(#"{"name": "Second", "file": "shared.ckpt", "version": "flux1", "prefix": "", "upcast_attention": false, "default_scale": 16}"#), .model)
+    fileB.upsert(try value(model("only_b.ckpt")), .model)
+    let dtModels = ModelRegistry.DrawThingsList(url: URL(fileURLWithPath: "/DT/custom.json"), entries: try [
+      #"{"name": "Theirs", "file": "shared.ckpt", "version": "flux1", "prefix": "", "upcast_attention": false, "default_scale": 16}"#,
+      model("dt_here.ckpt"), model("dt_gone.ckpt"), lora("bad"),
+    ].map(value))
+    let dtLoRAs = ModelRegistry.DrawThingsList(url: URL(fileURLWithPath: "/DT/custom_lora.json"), entries: try [
+      lora("dt_lora_here.ckpt"), lora("dt_lora_gone.ckpt"), lora("missing_mine.ckpt", extra: #", "prefix": "theirs""#),
+    ].map(value))
+    let present: Set = ["shared.ckpt", "only_b.ckpt", "dt_here.ckpt", "dt_lora_here.ckpt"]
+    let merged = ModelRegistry.merge(
+      atelier: [(a, fileA), (b, fileB)], drawThingsModels: [dtModels], drawThingsLoRAs: [dtLoRAs], isPresent: present.contains)
+    #expect(merged.models.map(\.specification.file) == ["shared.ckpt", "only_b.ckpt", "dt_here.ckpt"])
+    #expect(merged.models[0].specification.name == "Mine")
+    #expect(merged.models[0].source == .atelier(a))
+    #expect(merged.models[2].source == .drawThings(dtModels.url))
+    #expect(merged.customFiles == ["shared.ckpt", "only_b.ckpt", "dt_here.ckpt"])
+    #expect(merged.atelierModelFiles == ["shared.ckpt", "only_b.ckpt"])
+    // Atelier's LoRA without its file is listed; Draw Things' only with its file.
+    #expect(merged.loras.map(\.entry.specification.file) == ["missing_mine.ckpt", "dt_lora_here.ckpt", "dt_lora_gone.ckpt"])
+    #expect(merged.loras.map(\.isListed) == [true, true, false])
+    #expect(merged.loras[0].source == .atelier(a))
+    #expect(merged.undecodable == 1)
+  }
+}
