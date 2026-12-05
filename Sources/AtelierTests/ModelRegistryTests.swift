@@ -103,6 +103,30 @@ struct ModelRegistryTests {
     }
   }
 
+  /// The model lists, catalog and LoRAs are reread through `NewestRun`: a superseded reread
+  /// returns only once a newer one has finished.
+  @MainActor @Test func anOlderRunWaitsForTheNewestToFinish() async {
+    let runs = NewestRun()
+    let first = runs.begin()
+    let second = runs.begin()
+    #expect(!runs.isNewest(first))
+    #expect(runs.isNewest(second))
+    var resumed = false
+    let waiter = Task { @MainActor in
+      await runs.waitForNewer(first)
+      resumed = true
+    }
+    for _ in 0..<5 {
+      await Task.yield()
+    }
+    #expect(!resumed)
+    runs.finish(second)
+    await waiter.value
+    #expect(resumed)
+    // Finished already: no wait.
+    await runs.waitForNewer(second)
+  }
+
   @Test func aChangeThatThrowsWritesNothing() throws {
     try withTestFolder { folder in
       try write(#"{"models": [\#(model("a.ckpt"))]}"#, to: folder)

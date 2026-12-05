@@ -386,7 +386,7 @@ final class CreateModel {
   /// on a disconnected drive is left out until it's back.
   private(set) var availableModelsDirectories: [String] = []
   /// Called after the models folders are reread (ModelLibrary rereads its LoRAs).
-  @ObservationIgnored var onModelsReloaded: (() -> Void)?
+  @ObservationIgnored var onModelsReloaded: (() async -> Void)?
   #if os(iOS)
     /// The queue was paused for going to the background, not by the user.
     @ObservationIgnored private var pausedForBackground = false
@@ -2239,7 +2239,7 @@ final class CreateModel {
     defer { isReloadingModels = false }
     await engine.reloadCustomSpecifications(mode: mode)
     await refreshModelList()
-    onModelsReloaded?()
+    await onModelsReloaded?()
   }
 
   func reloadModels() async {
@@ -2252,7 +2252,7 @@ final class CreateModel {
     SAMDownload.shared.refresh()
     await engine.setModelsDirectories(directories)
     await loadModelList()
-    onModelsReloaded?()
+    await onModelsReloaded?()
     // The pickers are on a server's models: this device's changing doesn't touch them.
     guard runTarget == .local else { return }
     if let restored, let model = restored.model, models.contains(where: { $0.file == model }) {

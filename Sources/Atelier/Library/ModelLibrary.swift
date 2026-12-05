@@ -257,7 +257,7 @@ final class ModelLibrary {
     create.engine.writingModelFiles.withLock { $0 = { [weak self] in self?.isWritingModelFiles ?? false } }
     create.onModelsReloaded = { [weak self] in
       guard let self else { return }
-      Task { await self.reloadLoRAs() }
+      await reloadLoRAs()
       // A catalog read before the folders (and their model lists) were loaded leaves out every
       // imported model, and the Models screen only rereads an empty catalog. Once one has been
       // asked for, reread it whenever the folders are.
@@ -274,8 +274,8 @@ final class ModelLibrary {
 
   /// `refresh()` has been called: the catalog is wanted, so folder reloads keep it current.
   private var catalogRequested = false
-  /// Counts `refresh()` calls, so one that finishes after a newer one doesn't overwrite it.
-  private var refreshGeneration = 0
+  /// `refresh()` calls: one that finishes after a newer one doesn't overwrite it, and waits for it.
+  private let refreshRuns = NewestRun()
 
   /// The first models folder that can be reached, else the models directory setting: where the
   /// engine writes a file no folder has yet (`ModelZoo.filePathForModelDownloaded`).
@@ -297,16 +297,17 @@ final class ModelLibrary {
   /// stamps say.
   func refresh(rereadingModelLists: Bool = false) async {
     catalogRequested = true
-    refreshGeneration += 1
-    let refresh = refreshGeneration
+    let refresh = refreshRuns.begin()
     isLoadingCatalog = true
-    defer { if refresh == refreshGeneration { isLoadingCatalog = false } }
+    defer { if refreshRuns.isNewest(refresh) { isLoadingCatalog = false } }
     // The engine points MGK at the models folders; wait until it has.
     await create.engine.useModelsDirectories(create.availableModelsDirectories)
     if rereadingModelLists { await create.engine.reloadCustomSpecifications(mode: .force) }
     let generation = CommunityCatalog.generation
     let models = await CommunityCatalog.models()
-    guard refresh == refreshGeneration else { return }
+    // A newer refresh sets what this one would: wait for it, so a caller never goes on with an
+    // older catalog than it asked for.
+    guard refreshRuns.isNewest(refresh) else { return await refreshRuns.waitForNewer(refresh) }
     catalog = models.sorted {
       $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
     }
@@ -315,6 +316,7 @@ final class ModelLibrary {
     customModels = Self.registry.merged.customFiles
     await reloadLoRAs()
     await measure()
+    refreshRuns.finish(refresh)
   }
 
   /// The hidden refiner (`ModelDefaults.hiddenFromModelPicker`) a downloaded model is missing, if
@@ -1571,26 +1573,27 @@ final class ModelLibrary {
 
   // MARK: - LoRAs
 
-  /// Counts `reloadLoRAs()` calls, so one that finishes after a newer one doesn't overwrite it.
-  private var loraGeneration = 0
+  /// `reloadLoRAs()` calls: one that finishes after a newer one doesn't overwrite it, and waits
+  /// for it.
+  private let loraRuns = NewestRun()
 
   /// Drops any reread still running, for a change made to `loras` in place: one that started
   /// before the change would land after it and undo it until the next reread.
   private func invalidateLoRAReads() {
-    loraGeneration += 1
+    loraRuns.finish(loraRuns.begin())
   }
 
   /// Lists the LoRAs the model lists last gave the engine (`registry`). The file checks for every
   /// LoRA in every folder and the linking of copies run off the main actor: with hundreds of
   /// entries on a slow drive they took seconds.
   func reloadLoRAs() async {
-    loraGeneration += 1
-    let generation = loraGeneration
+    let generation = loraRuns.begin()
     let loras = await Self.readLoRAs(Self.registry.merged.loras, in: directories)
-    guard generation == loraGeneration else { return }
+    guard loraRuns.isNewest(generation) else { return await loraRuns.waitForNewer(generation) }
     self.loras = loras
     // A LoRA import ends here rather than in `afterChange`.
     create.engine.scheduleModelFileScan(directories.map(\.path))
+    loraRuns.finish(generation)
   }
 
   /// For screens that show LoRAs, on appear: rereads the model lists and LoRAs only if a list
@@ -2044,16 +2047,17 @@ final class ModelLibrary {
   /// after the models folder changed, and other folders were never read. The files are read off
   /// the main actor; the tables are set on it.
   static func loadCustomSpecifications(in directories: [URL], mode: DrawThingsLists.Mode) async {
-    registryRequest += 1
-    let request = registryRequest
-    // A newer request (other folders, say) owns the tables. A write applied, or another read
-    // landed, while this one read: what it read may be older, so it reads again.
+    let request = registryRuns.begin()
+    // A newer request (other folders, say) owns the tables: this one returns once that has
+    // applied them, so no caller goes on with lists older than its own request. A write applied,
+    // or another read landed, while this one read: what it read may be older, so it reads again.
     while true {
       let generation = registryGeneration
       let inputs = await readRegistries(in: directories, mode: mode)
-      guard request == registryRequest else { return }
+      guard registryRuns.isNewest(request) else { return await registryRuns.waitForNewer(request) }
       if generation == registryGeneration {
         applyRegistries(inputs)
+        registryRuns.finish(request)
         return
       }
     }
@@ -2061,8 +2065,8 @@ final class ModelLibrary {
 
   /// Counts `applyRegistries` calls, so a read that started before one doesn't undo it.
   private static var registryGeneration = 0
-  /// Counts `loadCustomSpecifications(in:)` calls, so only the newest one applies what it read.
-  private static var registryRequest = 0
+  /// `loadCustomSpecifications(in:mode:)` calls: only the newest applies what it read.
+  private static let registryRuns = NewestRun()
 
   /// Copies Draw Things' lists into Atelier files where that hasn't happened yet
   /// (`ModelRegistryMigration`), then reads every list, the Draw Things sources' included.
@@ -2125,6 +2129,12 @@ final class ModelLibrary {
 
   /// Sets the engine's tables from `inputs`, merged (`ModelRegistry.merge`).
   static func applyRegistries(_ inputs: ModelRegistry.Inputs) {
+    // ModelZoo and LoRAZoo fill their private `specificationMapping` from
+    // `availableSpecifications` on its first use and never empty it. Filled before any list is
+    // applied, it holds only what the engine read itself, so an entry dropped from the lists later
+    // stops being found (`overrideMapping` and `fallbackMapping` are set below).
+    _ = ModelZoo.specificationForModel("")
+    _ = LoRAZoo.specificationForModel("")
     registryGeneration += 1
     let merged = inputs.merged()
     registry = RegistryState(inputs: inputs, merged: merged)
@@ -2186,5 +2196,35 @@ nonisolated struct Lenient<Value: Decodable>: Decodable {
   var value: Value?
   init(from decoder: Decoder) throws {
     value = try? Value(from: decoder)
+  }
+}
+
+/// Numbers overlapping runs of one job whose newest result is the one that counts (a reread of
+/// the model lists, the catalog, the LoRAs): an older run that finishes late doesn't apply its
+/// result, and waits for a newer one to finish instead, so whoever awaited it never goes on with
+/// something older than what it asked for. Every run begun must be finished by it or a newer one.
+@MainActor
+final class NewestRun {
+  private var begun = 0
+  private var finished = 0
+  private var waiting: [(run: Int, continuation: CheckedContinuation<Void, Never>)] = []
+
+  func begin() -> Int {
+    begun += 1
+    return begun
+  }
+
+  func isNewest(_ run: Int) -> Bool { run == begun }
+
+  func finish(_ run: Int) {
+    finished = max(finished, run)
+    let ready = waiting.filter { $0.run <= finished }
+    waiting.removeAll { $0.run <= finished }
+    for waiter in ready { waiter.continuation.resume() }
+  }
+
+  func waitForNewer(_ run: Int) async {
+    guard finished < run else { return }
+    await withCheckedContinuation { waiting.append((run, $0)) }
   }
 }
