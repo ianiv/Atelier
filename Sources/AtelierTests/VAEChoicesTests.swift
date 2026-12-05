@@ -34,12 +34,20 @@ import Testing
   @Test func aModelSwitchKeepsTheVAEWithinOneArchitecture() {
     let wan = Self.families.architecture(of: .krea2)
     let h3 = Self.families.architecture(of: .minimaxH3Image)
-    #expect(VAEChoices.afterModelSwitch("texture_fix_vae_f16.ckpt", from: wan, to: wan, toDefault: "qwen_image_vae_f16.ckpt") == "texture_fix_vae_f16.ckpt")
-    #expect(VAEChoices.afterModelSwitch("texture_fix_vae_f16.ckpt", from: wan, to: h3, toDefault: "minimax_h3_image_vae_f16.ckpt") == nil)
+    func after(_ file: String?, from: VAEArchitecture?, to: VAEArchitecture?, toDefault: String?, recommended: String? = nil) -> String? {
+      VAEChoices.afterModelSwitch(file, from: from, to: to, toDefault: toDefault, recommended: recommended)
+    }
+    #expect(after("texture_fix_vae_f16.ckpt", from: wan, to: wan, toDefault: "qwen_image_vae_f16.ckpt") == "texture_fix_vae_f16.ckpt")
+    #expect(after("texture_fix_vae_f16.ckpt", from: wan, to: wan, toDefault: "qwen_image_vae_f16.ckpt", recommended: "other_vae_f16.ckpt") == "texture_fix_vae_f16.ckpt")
+    #expect(after("texture_fix_vae_f16.ckpt", from: wan, to: h3, toDefault: "minimax_h3_image_vae_f16.ckpt") == nil)
     // The new model's own file is its Model Default.
-    #expect(VAEChoices.afterModelSwitch("wan_v2.1_video_vae_f16.ckpt", from: wan, to: wan, toDefault: "wan_v2.1_video_vae_f16.ckpt") == nil)
-    #expect(VAEChoices.afterModelSwitch(nil, from: wan, to: wan, toDefault: nil) == nil)
-    #expect(VAEChoices.afterModelSwitch("x_vae_f16.ckpt", from: nil, to: nil, toDefault: nil) == nil)
+    #expect(after("wan_v2.1_video_vae_f16.ckpt", from: wan, to: wan, toDefault: "wan_v2.1_video_vae_f16.ckpt") == nil)
+    #expect(after(nil, from: wan, to: wan, toDefault: nil) == nil)
+    #expect(after("x_vae_f16.ckpt", from: nil, to: nil, toDefault: nil) == nil)
+    // Whatever isn't kept becomes the new model's recommended VAE (its Default preset's).
+    #expect(after(nil, from: wan, to: wan, toDefault: "qwen_image_vae_f16.ckpt", recommended: "preset_vae_f16.ckpt") == "preset_vae_f16.ckpt")
+    #expect(after("texture_fix_vae_f16.ckpt", from: wan, to: h3, toDefault: nil, recommended: "preset_vae_f16.ckpt") == "preset_vae_f16.ckpt")
+    #expect(after("wan_v2.1_video_vae_f16.ckpt", from: wan, to: wan, toDefault: "wan_v2.1_video_vae_f16.ckpt", recommended: "preset_vae_f16.ckpt") == "preset_vae_f16.ckpt")
   }
 
   @Test func onlyPlainFileNamesNameAFile() {

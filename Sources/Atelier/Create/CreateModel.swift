@@ -1881,12 +1881,10 @@ final class CreateModel {
     let architecture = { (file: String) in
       families.architecture(of: RemoteModelTraits.version(of: file), modifier: RemoteModelTraits.modifier(of: file))
     }
-    let from = architecture(previous)
-    let to = architecture(model)
-    guard from != nil, from == to else { return recommended }
     let toDefault = runTarget == .local
       ? VAEChoices.modelDefault(of: model) : serverCatalog?.vaes?.first { $0.models.contains(model) }?.modelDefault
-    return VAEChoices.afterModelSwitch(current, from: from, to: to, toDefault: toDefault)
+    return VAEChoices.afterModelSwitch(
+      current, from: architecture(previous), to: architecture(model), toDefault: toDefault, recommended: recommended)
   }
 
   /// The file a refiner/upscaler checkbox turns on: the one last picked if still offered, else the

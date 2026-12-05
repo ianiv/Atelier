@@ -172,10 +172,13 @@ nonisolated enum VAEChoices {
   }
 
   /// What the VAE choice becomes when the model changes from one whose VAE is of architecture
-  /// `from` to one of `to`, whose own VAE file is `toDefault`: kept when both are of one
-  /// architecture, otherwise Model Default, as it is when the file is the new model's own.
-  static func afterModelSwitch(_ file: String?, from: VAEArchitecture?, to: VAEArchitecture?, toDefault: String?) -> String? {
-    guard let file, let from, from == to, file != toDefault else { return nil }
+  /// `from` to one of `to`, whose own VAE file is `toDefault`: a file is kept when both are of one
+  /// architecture; otherwise, and for Model Default or the new model's own file, it's the new
+  /// model's `recommended` VAE (Model Default, unless its Default preset picks one).
+  static func afterModelSwitch(
+    _ file: String?, from: VAEArchitecture?, to: VAEArchitecture?, toDefault: String?, recommended: String?
+  ) -> String? {
+    guard let file, let from, from == to, file != toDefault else { return recommended }
     return file
   }
 }
