@@ -65,9 +65,36 @@ struct DrawThingsListsTests {
       try write([entry("a"), entry("b")], to: url, at: 1000)
       _ = store.load(url, mode: .poll)
       try write([entry("a", name: "Renamed"), entry("c")], to: url, at: 2000)
-      let changed = store.load(url, mode: .poll)
+      // b's file is gone: its entry goes with it.
+      let changed = store.load(url, mode: .poll) { $0 != "b" }
       #expect(files(changed.entries) == ["a", "c"])
       #expect(changed.diff == DrawThingsLists.Diff(added: 1, changed: 1, removed: 1))
+    }
+  }
+
+  @Test func anEntryRemovedFromTheListStaysWhileItsFileIsHere() throws {
+    try withStore { store, folder in
+      let url = folder.appending(path: "custom.json")
+      try write([entry("a"), entry("b", name: "Bee")], to: url, at: 1000)
+      _ = store.load(url, mode: .poll)
+      try write([entry("a", name: "Renamed")], to: url, at: 2000)
+      let removed = store.load(url, mode: .poll)
+      #expect(files(removed.entries) == ["a", "b"])
+      #expect(removed.entries?.last?["name"]?.string == "Bee")
+      #expect(removed.diff == DrawThingsLists.Diff(added: 0, changed: 1, removed: 0))
+      // Kept across a new store, and still without a read while the list is unchanged.
+      let reopened = DrawThingsLists.Store(folder: store.folder)
+      #expect(files(reopened.load(url, mode: .activation).entries) == ["a", "b"])
+      // Back in Draw Things' list, its entry is the list's again.
+      try write([entry("a"), entry("b", name: "Bee 2")], to: url, at: 3000)
+      #expect(reopened.load(url, mode: .poll).entries?.last?["name"]?.string == "Bee 2")
+      try write([entry("a")], to: url, at: 4000)
+      _ = reopened.load(url, mode: .poll)
+      // Its file goes: the entry goes for good, with no read of the unchanged list.
+      let gone = reopened.load(url, mode: .poll) { $0 != "b" }
+      #expect(files(gone.entries) == ["a"])
+      #expect(gone.diff.removed == 1)
+      #expect(files(reopened.load(url, mode: .poll).entries) == ["a"])
     }
   }
 
@@ -120,11 +147,16 @@ struct DrawThingsListsTests {
       #expect(files(store.load(url, mode: .activation).entries) == ["a", "b"])
       #expect(!store.hasFailures)
       try FileManager.default.moveItem(at: moved, to: folder)
-      // The folder lists fine without the list: Draw Things removed it.
+      // The folder lists fine without the list: Draw Things removed it. Entries whose file is
+      // here stay; the rest go, and with none left so does the snapshot.
       try FileManager.default.removeItem(at: url)
-      let removed = store.load(url, mode: .activation)
-      #expect(removed.entries == nil)
-      #expect(removed.diff.removed == 2)
+      let removed = store.load(url, mode: .activation) { $0 == "a" }
+      #expect(files(removed.entries) == ["a"])
+      #expect(removed.diff.removed == 1)
+      #expect(!store.differs(url))
+      let gone = store.load(url, mode: .activation) { _ in false }
+      #expect(gone.entries == nil)
+      #expect(gone.diff.removed == 1)
       #expect(store.snapshot(for: url.standardizedFileURL.path) == nil)
       #expect(store.load(url, mode: .activation).diff.isEmpty)
     }

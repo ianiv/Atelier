@@ -580,8 +580,9 @@ nonisolated extension ModelRegistry {
     }
     var diff = DrawThingsLists.Diff()
     let lists = drawThingsListFiles(in: directories + sources)
+    let present = inputs.present
     for url in lists {
-      let loaded = store.load(url, mode: mode)
+      let loaded = store.load(url, mode: mode, isPresent: present.contains)
       diff += loaded.diff
       guard let entries = loaded.entries else { continue }
       let list = DrawThingsList(url: url, entries: entries)

@@ -13,7 +13,8 @@
     /// folder it makes itself. It checks that A's custom.json and custom_lora.json are copied into
     /// A's Atelier file once (migration); that a write to an Atelier file that can't be read is
     /// refused and leaves it as it was; that Sync from Draw Things brings a source's added,
-    /// changed and removed entries over, listing only those whose file is in a models folder; that
+    /// changed entries over, keeps one the source removes while its file is here and drops it,
+    /// from the engine too, once the file goes, listing only those whose file is in a models folder; that
     /// a source that can't be read keeps listing from its copy; that Atelier's own entry beats a
     /// change in Draw Things' list; and that no Draw Things list is ever written.
     static func registryCheck(_ model: CreateModel, library: ModelLibrary) {
@@ -127,11 +128,21 @@
         check(name(overridden) != "DT Changed" && name(overridden) != nil, "Atelier's own entry beats the source's change")
         check(DrawThingsSync.shared.status.diff.changed == 2, "the status counts 2 changed (\(DrawThingsSync.shared.status.text ?? "none"))")
 
-        // Removed in the source: gone once the list has been read well.
+        // Removed in the source: still listed, as last read, while its file is here; gone, from
+        // the engine too, once the file is.
         sourceText = write([entry(overridden, "DT Changed"), entry(absent, "Absent")], to: sourceList)
         await model.syncFromDrawThings()
-        check(name(fromSource) == nil, "an entry removed from the source is no longer listed")
-        check(DrawThingsSync.shared.status.diff.removed == 1, "the status counts 1 removed")
+        check(name(fromSource) == "Source Renamed", "an entry removed from the source stays listed while its file is here")
+        check(DrawThingsSync.shared.status.diff.removed == 0, "the status counts nothing removed (\(DrawThingsSync.shared.status.text ?? "none"))")
+        try? fm.removeItem(at: a.appendingPathComponent(fromSource))
+        await model.syncFromDrawThings()
+        check(name(fromSource) == nil, "once its file is deleted, the engine no longer knows it")
+        await library.refresh()
+        check(!library.catalog.contains { $0.file == fromSource }, "and the library doesn't list it")
+        check(DrawThingsSync.shared.status.diff.removed == 1, "the status counts 1 removed (\(DrawThingsSync.shared.status.text ?? "none"))")
+        fm.createFile(atPath: a.appendingPathComponent(fromSource).path, contents: Data("stand-in".utf8))
+        await model.syncFromDrawThings()
+        check(name(fromSource) == nil, "the file coming back doesn't bring back an entry the source no longer has")
 
         // A source that can't be read keeps listing from its copy.
         sourceText = write([entry(fromSource, "Source Back"), entry(overridden, "DT Changed")], to: sourceList)

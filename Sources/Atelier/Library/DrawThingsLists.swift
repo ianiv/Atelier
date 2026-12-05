@@ -7,7 +7,8 @@ import Synchronization
 /// folder's own and those in the folders registered as Draw Things sources (`sources`, set by
 /// Import from Draw Things). Each list read is kept as a snapshot in Application Support, so a
 /// list that can't be read now (macOS guarding Draw Things' container, a write half done) still
-/// lists what it last did, and an entry Draw Things removes or renames goes only after a good read.
+/// lists what it last did, and a rename comes over only after a good read. An entry Draw Things
+/// removes stays, as last read, while its file is in a models folder (`Store.load`).
 ///
 /// Reads happen off the main actor. A list is read again only when its size or date changed since
 /// the snapshot, or when asked to (`Mode.force`); one that failed isn't read again by the 5 s check
@@ -134,6 +135,14 @@ nonisolated enum DrawThingsLists {
     var modified: Double
     var sha256: String
     var entries: [JSONValue]
+    /// Entries Draw Things removed whose file is still in a models folder, as last read.
+    var kept: [JSONValue]?
+
+    /// The `size` of a snapshot whose list is gone, kept for its `kept` entries.
+    static let noList: Int64 = -1
+
+    var listed: [JSONValue] { entries + (kept ?? []) }
+    var isEmpty: Bool { size == Self.noList && (kept ?? []).isEmpty }
   }
 
   static let shared = Store(folder: defaultFolder)
@@ -192,51 +201,77 @@ nonisolated enum DrawThingsLists {
     }
 
     /// The entries of the list at `url`, read as `mode` allows, and what changed since its
-    /// snapshot. Nil entries: no list there (or never read well).
-    func load(_ url: URL, mode: Mode) -> (entries: [JSONValue]?, diff: Diff) {
+    /// snapshot. Nil entries: no list there (or never read well). An entry Draw Things removed
+    /// stays, as last read, while `isPresent` says its file is in a models folder, and goes for
+    /// good once it isn't; a rename of the same file comes over.
+    func load(_ url: URL, mode: Mode, isPresent: (String) -> Bool = { _ in true }) -> (entries: [JSONValue]?, diff: Diff) {
       let path = url.standardizedFileURL.path
       let snapshot = snapshot(for: path)
-      if mode == .poll, DrawThingsLists.isInContainer(url) { return (snapshot?.entries, Diff()) }
+      if mode == .poll, DrawThingsLists.isInContainer(url) { return keeping(snapshot, isPresent: isPresent) }
       let access = FolderBookmarks.open(url.deletingLastPathComponent().path)
       defer { withExtendedLifetime(access) {} }
       let list = access.url.appendingPathComponent(url.lastPathComponent)
       let stamp = ModelRegistry.FileStamp(list)
       guard stamp.modified != nil else {
-        // No list: a folder that lists fine without it has none, which removes what the snapshot
-        // had. One that can't be listed can't tell, so the snapshot stays; a folder that's gone (a
-        // drive unplugged) isn't a failure.
+        // No list: a folder that lists fine without it has none, as if it were empty. One that
+        // can't be listed can't tell, so the snapshot stays; a folder that's gone (a drive
+        // unplugged) isn't a failure.
         do {
           let names = try FileManager.default.contentsOfDirectory(atPath: access.url.path)
           if names.contains(url.lastPathComponent) {
             fail(path, stamp: stamp)
-            return (snapshot?.entries, Diff())
+            return keeping(snapshot, isPresent: isPresent)
           }
         } catch {
           if !ModelRegistry.isNoSuchFile(error) { fail(path, stamp: stamp) }
-          return (snapshot?.entries, Diff())
+          return keeping(snapshot, isPresent: isPresent)
         }
         clearFailure(path)
-        guard let snapshot else { return (nil, Diff()) }
-        remove(path)
-        return (nil, Diff(from: snapshot.entries, to: []))
+        guard snapshot != nil else { return (nil, Diff()) }
+        return replace(snapshot, path: path, read: nil, isPresent: isPresent)
       }
       if mode != .force, let snapshot, snapshot.size == Int64(stamp.size ?? -1), snapshot.modified == stamp.modified?.timeIntervalSince1970 {
         clearFailure(path)
-        return (snapshot.entries, Diff())
+        return keeping(snapshot, isPresent: isPresent)
       }
-      if mode == .poll, state.withLock({ $0.failed[path]?.stamp == stamp }) { return (snapshot?.entries, Diff()) }
+      if mode == .poll, state.withLock({ $0.failed[path]?.stamp == stamp }) { return keeping(snapshot, isPresent: isPresent) }
       guard let data = try? Data(contentsOf: list), let entries = ModelRegistry.parseDrawThingsList(data) else {
         fail(path, stamp: stamp)
-        return (snapshot?.entries, Diff())
+        return keeping(snapshot, isPresent: isPresent)
       }
       clearFailure(path)
-      let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-      let read = Snapshot(
-        path: path, read: Date(), size: Int64(data.count), modified: stamp.modified?.timeIntervalSince1970 ?? 0, sha256: digest,
-        entries: entries)
-      let diff = Diff(from: snapshot?.entries ?? [], to: entries)
-      save(read)
-      return (entries, diff)
+      return replace(snapshot, path: path, read: (data, entries, stamp), isPresent: isPresent)
+    }
+
+    /// The snapshot's entries without the kept ones whose file has gone, which are dropped from
+    /// it for good.
+    private func keeping(_ snapshot: Snapshot?, isPresent: (String) -> Bool) -> (entries: [JSONValue]?, diff: Diff) {
+      guard var snapshot else { return (nil, Diff()) }
+      let kept = snapshot.kept ?? []
+      let still = kept.filter { $0.file.map(isPresent) ?? false }
+      guard still.count != kept.count else { return (snapshot.listed, Diff()) }
+      snapshot.kept = still
+      keep(snapshot)
+      return (snapshot.isEmpty ? nil : snapshot.listed, Diff(from: kept, to: still))
+    }
+
+    /// A good read (nil: the list is gone) in place of `old`, keeping the entries it no longer has
+    /// whose file is present.
+    private func replace(
+      _ old: Snapshot?, path: String, read: (data: Data, entries: [JSONValue], stamp: ModelRegistry.FileStamp)?, isPresent: (String) -> Bool
+    ) -> (entries: [JSONValue]?, diff: Diff) {
+      let entries = read?.entries ?? []
+      var seen = Set(entries.compactMap(\.file))
+      let kept = (old?.listed ?? []).filter { entry in
+        guard let file = entry.file, isPresent(file) else { return false }
+        return seen.insert(file).inserted
+      }
+      let digest = read.map { SHA256.hash(data: $0.data).map { String(format: "%02x", $0) }.joined() } ?? ""
+      let snapshot = Snapshot(
+        path: path, read: Date(), size: read.map { Int64($0.data.count) } ?? Snapshot.noList,
+        modified: read?.stamp.modified?.timeIntervalSince1970 ?? 0, sha256: digest, entries: entries, kept: kept)
+      keep(snapshot)
+      return (snapshot.isEmpty ? nil : snapshot.listed, Diff(from: old?.listed ?? [], to: snapshot.listed))
     }
 
     /// Whether the list at `url` looks different from its snapshot, by its stamp alone: there,
@@ -244,7 +279,7 @@ nonisolated enum DrawThingsLists {
     func differs(_ url: URL) -> Bool {
       let stamp = ModelRegistry.FileStamp(scoped: url)
       let snapshot = snapshot(for: url.standardizedFileURL.path)
-      guard let modified = stamp.modified else { return snapshot != nil }
+      guard let modified = stamp.modified else { return snapshot.map { $0.size != Snapshot.noList } ?? false }
       guard let snapshot else { return true }
       return snapshot.size != Int64(stamp.size ?? -1) || snapshot.modified != modified.timeIntervalSince1970
     }
@@ -277,6 +312,10 @@ nonisolated enum DrawThingsLists {
         if state.snapshots[path] == nil { state.snapshots[path] = valid }
       }
       return state.withLock { $0.snapshots[path] }
+    }
+
+    private func keep(_ snapshot: Snapshot) {
+      if snapshot.isEmpty { remove(snapshot.path) } else { save(snapshot) }
     }
 
     private func save(_ snapshot: Snapshot) {
