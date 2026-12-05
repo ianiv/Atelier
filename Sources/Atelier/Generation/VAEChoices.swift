@@ -1,0 +1,133 @@
+@preconcurrency import Diffusion
+import Foundation
+@preconcurrency import ImageGenerator
+@preconcurrency import LocalImageGenerator
+@preconcurrency import ModelZoo
+
+/// The VAE files a model can decode (and encode) with in place of its own, and the check a run
+/// makes before it uses one. A file fits when it's of the model's architecture (`VAEFamilies`) and
+/// has the decoder of the model's own VAE file, tensor for tensor (`VAESignature`).
+nonisolated enum VAEChoices {
+  /// One VAE file a model can use.
+  struct Option: Hashable, Sendable {
+    var file: String
+    var name: String
+    /// Whether the file has no encoder of its own: the model's encoder then keeps making the
+    /// latents the file decodes.
+    var decoderOnly: Bool
+  }
+
+  /// What the VAE setting offers for one model.
+  struct Offer: Equatable, Sendable {
+    /// The model's own VAE file, nil for a model with none (HiDream O1).
+    var modelDefault: String?
+    var options: [Option]
+    static let none = Offer(modelDefault: nil, options: [])
+  }
+
+  /// How a run uses a chosen file: the engine's `autoencoderForDecoding` / `autoencoderForEncoding`.
+  struct Override: Equatable, Sendable {
+    var decoding: String?
+    var encoding: String?
+
+    static let none = Override(decoding: nil, encoding: nil)
+  }
+
+  /// `file` when it can name a file in a models folder: a plain file name, as settings read from a
+  /// project, an image, a preset, an agent or a paired device must be before the engine looks it
+  /// up. Nil for an empty value or a path.
+  static func validFile(_ file: String?) -> String? {
+    guard let file, !file.isEmpty, file.count <= 255, !file.contains("/"), !file.contains("\\"), file != "..", file != "."
+    else { return nil }
+    return file
+  }
+
+  /// A readable name for a VAE file: its name without the extension.
+  static func name(of file: String) -> String {
+    (file as NSString).deletingPathExtension
+  }
+
+  /// The VAE file the engine decodes `model` with (`LocalImageGenerator.autoencoderFiles`):
+  /// its specification's, or the engine's default for models that name none.
+  static func modelDefault(of model: String) -> String {
+    ModelZoo.autoencoderForModel(model).flatMap { ModelZoo.isModelDownloaded($0) ? $0 : nil }
+      ?? ImageGeneratorUtils.defaultAutoencoder
+  }
+
+  /// The architecture of `model`'s VAE, nil when it has none.
+  static func architecture(of model: String, families: VAEFamilies) -> VAEArchitecture? {
+    families.architecture(of: ModelZoo.versionForModel(model), modifier: ModelZoo.modifierForModel(model))
+  }
+
+  /// Whether `file` could be a VAE of `architecture` by its name and where it's listed: one a
+  /// specification of that architecture names, or a `*vae*.ckpt` no specification names, unless
+  /// the architecture's network also serves another latent space (SD 1 and SDXL), where a file
+  /// alone can't say which it was made for.
+  static func isCandidate(_ file: String, of architecture: VAEArchitecture, families: VAEFamilies) -> Bool {
+    if let owner = families.architectureOfFile[file] { return owner == architecture }
+    return file.hasSuffix(".ckpt") && file.localizedCaseInsensitiveContains("vae") && !families.isAmbiguous(architecture)
+  }
+
+  /// The VAE files in the models folders (`folderFiles`, names) that fit `model`, besides its
+  /// own. Reads the files' tensor tables: call it off the main actor.
+  static func offer(for model: String, folderFiles: [String], families: VAEFamilies) -> Offer {
+    guard let architecture = architecture(of: model, families: families) else { return .none }
+    let own = modelDefault(of: model)
+    guard ModelZoo.isModelDownloaded(own),
+          let reference = VAESignature.cached(path: ModelZoo.filePathForModelDownloaded(own))
+    else { return Offer(modelDefault: own, options: []) }
+    let names = Set(folderFiles).union(families.files(of: architecture))
+    let options = names.sorted().compactMap { file -> Option? in
+      guard file != own, isCandidate(file, of: architecture, families: families), ModelZoo.isModelDownloaded(file),
+            let signature = VAESignature.cached(path: ModelZoo.filePathForModelDownloaded(file)),
+            let fit = signature.fit(replacing: reference)
+      else { return nil }
+      return Option(file: file, name: name(of: file), decoderOnly: fit == .decoderOnly || architecture.encodesWithModel)
+    }
+    return Offer(modelDefault: own, options: options)
+  }
+
+  /// Why a run of `model` can't use `file` as its VAE, on the device that runs it: the file is
+  /// gone, belongs to another kind of model, doesn't have the model's decoder, or a LoRA brings a
+  /// decoder of its own (LayerDiffuse, `LoRAZoo.alternativeDecoderForModel`). Otherwise how the
+  /// engine uses it. Never falls back to the model's own VAE: a run asked for this file.
+  static func override(model: String, file: String?, loras: [String], families: VAEFamilies) throws(Refusal) -> Override {
+    guard let file, file != modelDefault(of: model) else { return .none }
+    let modelName = ModelZoo.specificationForModel(model)?.name ?? model
+    guard let architecture = architecture(of: model, families: families) else {
+      throw Refusal("\(modelName) has no VAE, so it can't use \(name(of: file)). Set VAE to Model Default.")
+    }
+    guard ModelZoo.isModelDownloaded(file) else {
+      throw Refusal("The VAE \(name(of: file)) isn't in any models folder. Pick another VAE, or Model Default.")
+    }
+    if let lora = loras.first(where: { LoRAZoo.alternativeDecoderForModel($0) != nil }) {
+      let loraName = LoRAZoo.specificationForModel(lora)?.name ?? lora
+      throw Refusal("\(loraName) brings its own decoder, so it can't run with the VAE \(name(of: file)). Set VAE to Model Default or remove the LoRA.")
+    }
+    let own = modelDefault(of: model)
+    guard isCandidate(file, of: architecture, families: families),
+          let reference = VAESignature.cached(path: ModelZoo.filePathForModelDownloaded(own)),
+          let signature = VAESignature.cached(path: ModelZoo.filePathForModelDownloaded(file)),
+          let fit = signature.fit(replacing: reference)
+    else {
+      throw Refusal("The VAE \(name(of: file)) doesn't fit \(modelName). Pick another VAE, or Model Default.")
+    }
+    let encodes = fit == .full && !architecture.encodesWithModel
+    return Override(decoding: file, encoding: encodes ? file : nil)
+  }
+
+  /// A VAE that can't be used, with the message to show.
+  struct Refusal: Error, LocalizedError {
+    var message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+  }
+
+  /// What the VAE choice becomes when the model changes from one whose VAE is of architecture
+  /// `from` to one of `to`, whose own VAE file is `toDefault`: kept when both are of one
+  /// architecture, otherwise Model Default, as it is when the file is the new model's own.
+  static func afterModelSwitch(_ file: String?, from: VAEArchitecture?, to: VAEArchitecture?, toDefault: String?) -> String? {
+    guard let file, let from, from == to, file != toDefault else { return nil }
+    return file
+  }
+}

@@ -301,9 +301,20 @@ actor GenerationEngine {
     {
       throw MediaGenerationKitError.generationFailed(ModelDefaults.missingFilesMessage(model: specification.name, files: missing))
     }
+    // A VAE that can't be used stops the run here rather than running with the model's own: the
+    // run asked for that VAE. Checked on whichever device does the job, from its own files.
+    let families = await MainActor.run { VAEFamilies.current() }
+    let vae: VAEChoices.Override
+    do {
+      vae = try VAEChoices.override(
+        model: request.model, file: request.configuration.autoencoder,
+        loras: request.configuration.loras.compactMap(\.file), families: families)
+    } catch {
+      throw MediaGenerationKitError.generationFailed(error.localizedDescription)
+    }
     try await checkModelFiles(Self.files(
       models: [request.model] + (request.configuration.refinerModel.map { [$0] } ?? []),
-      loras: request.configuration.loras.compactMap(\.file)))
+      loras: request.configuration.loras.compactMap(\.file), vaes: [vae.decoding, vae.encoding].compactMap(\.self)))
     let pipeline = try await pipeline(for: request.model)
     // A LoRA listed for both MiniMax H3 Image and H3 video has one version in the engine's table;
     // it's pointed at this run's model's before the engine filters LoRAs by version. Runs here on
@@ -314,7 +325,7 @@ actor GenerationEngine {
     await dropCachedModelsIfInputsChanged(request)
     await Self.logWeightsCache("before", request.model)
     do {
-      let output = try await generateInTurn(request, pipeline: pipeline, progress: progress)
+      let output = try await generateInTurn(request, vae: vae, pipeline: pipeline, progress: progress)
       rememberCachedWeights(of: request.model, withReferences: Self.sendsReferences(request))
       await Self.logWeightsCache("after", request.model)
       return output
@@ -328,12 +339,12 @@ actor GenerationEngine {
 
   /// `generate`'s run, in the engine's turn with the Performance settings applied.
   private func generateInTurn(
-    _ request: Request, pipeline: MediaGenerationPipeline,
+    _ request: Request, vae: VAEChoices.Override, pipeline: MediaGenerationPipeline,
     progress: @escaping @Sendable (Progress) -> Void
   ) async throws -> Output {
     var pipeline = pipeline
     if let video = request.configuration.videoModel,
-       let output = try await generateVideo(request, video: video, pipeline: pipeline, progress: progress)
+       let output = try await generateVideo(request, video: video, vae: vae, pipeline: pipeline, progress: progress)
     {
       return output
     }
@@ -349,6 +360,8 @@ actor GenerationEngine {
     pipeline.configuration.usesSolAttention = request.configuration.usesSolAttention
     pipeline.configuration.solAttentionStart = request.configuration.solAttentionStart
     pipeline.configuration.solAttentionTau = request.configuration.solAttentionTau
+    pipeline.configuration.autoencoderForDecoding = vae.decoding
+    pipeline.configuration.autoencoderForEncoding = vae.encoding
     pipeline.configuration.batchCount = 1
     pipeline.configuration.batchSize = 1
     // MGK takes encoded images; PNG keeps the canvas's transparency.
@@ -391,7 +404,7 @@ actor GenerationEngine {
   /// fixes at 1. Returns nil when MGK's engine or the model's template can't be found (MGK changed
   /// its internals), so the run falls back to MGK, without sound.
   private func generateVideo(
-    _ request: Request, video: VideoModel, pipeline: MediaGenerationPipeline,
+    _ request: Request, video: VideoModel, vae: VAEChoices.Override, pipeline: MediaGenerationPipeline,
     progress: @escaping @Sendable (Progress) -> Void
   ) async throws -> Output? {
     guard let engine = Self.engineResources(),
@@ -521,11 +534,14 @@ actor GenerationEngine {
     }
     lastVideoLabels = references.map { Self.labels(of: $0, canvasShape: lastVideoImageShape, numFrames: settings.numFrames) }
     let engineReferences = sendsOrder ? references : nil
-    // The scheduler isn't part of `GenerationConfiguration`; it rides on this call's copy of the
-    // generator, as MGK's own local path does (`MediaGenerationExecutionUtilities.generate`).
+    // The scheduler and VAE files aren't part of `GenerationConfiguration`; they ride on this
+    // call's copy of the generator, as MGK's own local path does
+    // (`MediaGenerationExecutionUtilities.generate`).
     let generator = {
       var generator = engine.generator
       generator.scheduler = settings.scheduler
+      generator.autoencoderForDecoding = vae.decoding
+      generator.autoencoderForEncoding = vae.encoding
       return generator
     }()
     let result: EngineResult = try await withTaskCancellationHandler {
@@ -1457,9 +1473,10 @@ actor GenerationEngine {
   }
 
   /// The paths of the files a run of `models` with `loras` loads: each model's own file and the
-  /// files its specification names (text encoders, VAE, refiners' companions), and the LoRAs'.
-  nonisolated static func files(models: [String], loras: [String]) -> [String] {
-    var files = Set(loras)
+  /// files its specification names (text encoders, VAE, refiners' companions), the LoRAs', and
+  /// the VAE files it uses in place of the model's own.
+  nonisolated static func files(models: [String], loras: [String], vaes: [String] = []) -> [String] {
+    var files = Set(loras).union(vaes)
     for model in models {
       files.insert(model)
       if let specification = ModelZoo.specificationForModel(model) { files.formUnion(ModelLibrary.files(of: specification)) }

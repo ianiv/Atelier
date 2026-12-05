@@ -15,6 +15,8 @@ Pick a video model in Create and the same screen makes videos: the prompt, inspe
 
 FastH3 Omni is a fast MiniMax H3 Ref2VA: it starts at 1280×768, 8 steps and guidance 1.
 
+Video models take another [VAE](creating-images.md#vae) as image models do: it decodes every frame, and when the file has an encoder it also encodes the first frame (and last, or references) you give the model. Only files of the model's own kind are offered, so Wan 2.1's VAE goes with Wan 2.1, Qwen Image and the other models built on it, and LTX-2.3's with LTX-2.3.
+
 ### HyperFlow H3 Flash
 
 [HyperFlow H3 Flash](https://huggingface.co/VideoRebirthAI/hyperflow-h3-flash) is a compressed MiniMax H3 (FL2VA or Ref2VA) that makes a clip in a few steps. It isn't in the catalog: you convert its GGUF file and import it.

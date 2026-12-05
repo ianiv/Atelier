@@ -48,7 +48,8 @@ struct InspectorLayout: Codable, Hashable, Identifiable {
   static let standard = InspectorLayout(
     name: "Standard",
     shown: [
-      "size", "steps", "guidanceScale", "sampler", "scheduler", "loras", "shift", "resolutionDependentShift",
+      "size", "steps", "guidanceScale", "sampler", "scheduler", "autoencoder", "loras", "shift",
+      "resolutionDependentShift",
       "emptyPictureSteps",
       "seedMode", "speedUpWithGuidanceEmbed", "guidanceEmbed", "hiresFix", "hiresFixWidth",
       "hiresFixHeight", "hiresFixStrength", "refinerModel", "refinerStart", "upscaler",
@@ -66,7 +67,8 @@ struct InspectorLayout: Codable, Hashable, Identifiable {
   static let video = InspectorLayout(
     name: "Video",
     shown: [
-      "size", "steps", "guidanceScale", "sampler", "scheduler", "numFrames", "fps", "useClipSound", "motionScale",
+      "size", "steps", "guidanceScale", "sampler", "scheduler", "autoencoder", "numFrames", "fps", "useClipSound",
+      "motionScale",
       "loras",
       "shift", "seedMode", "hiresFix", "hiresFixWidth", "hiresFixHeight", "hiresFixStrength",
       "stage2Steps", "refinerModel", "refinerStart", "strength", "teaCache", "teaCacheThreshold",

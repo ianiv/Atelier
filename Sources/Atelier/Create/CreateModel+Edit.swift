@@ -38,6 +38,8 @@ extension CreateModel {
     guard var configuration = settings else { throw EditJobError.noSettings }
     // The step's settings, as Match Colors carries them; the size is the step's own.
     SettingsRegistry.apply(dump: item.sidecar.configuration, to: &configuration)
+    // Not a generation: the VAE picked for Create doesn't go with it (nor does the step's).
+    configuration.autoencoder = nil
     var request = GenerationEngine.Request(
       model: item.sidecar.model, prompt: item.sidecar.prompt, negativePrompt: item.sidecar.negativePrompt,
       seed: item.sidecar.seed, configuration: configuration)

@@ -1818,7 +1818,63 @@ final class CreateModel {
   private(set) var modelFiles: [String] = []
 
   var settingContext: SettingContext {
-    SettingContext(models: availableModels, files: availableFiles)
+    SettingContext(
+      models: availableModels, files: availableFiles, modelName: selectedModelInfo?.name,
+      vae: vaeOffer.flatMap { $0.model == selectedModel && $0.target == runTarget ? $0.offer : nil })
+  }
+
+  /// The VAE files the selected model can use where it runs (`VAEChoices.offer`).
+  struct VAEOffer {
+    var model: String
+    var target: JobTarget
+    var offer: VAEChoices.Offer
+  }
+
+  /// The selected model's VAE choices, once looked for: reading the files' tensor tables may take
+  /// a moment on an external drive, so it's done off the main actor.
+  private(set) var vaeOffer: VAEOffer?
+  @ObservationIgnored private var vaeOfferTask: Task<Void, Never>?
+
+  /// Looks again for the VAE files the selected model can use, after the model, Run on or the
+  /// models folders' files change.
+  func refreshVAEOffer() {
+    vaeOfferTask?.cancel()
+    guard let model = selectedModel else {
+      vaeOffer = nil
+      return
+    }
+    let target = runTarget
+    guard target == .local else {
+      vaeOffer = VAEOffer(model: model, target: target, offer: .none)
+      return
+    }
+    let files = modelFiles
+    let families = VAEFamilies.current()
+    vaeOfferTask = Task {
+      let offer = await Self.vaeOffer(for: model, files: files, families: families)
+      guard !Task.isCancelled, selectedModel == model, runTarget == target else { return }
+      vaeOffer = VAEOffer(model: model, target: target, offer: offer)
+    }
+  }
+
+  @concurrent private nonisolated static func vaeOffer(
+    for model: String, files: [String], families: VAEFamilies
+  ) async -> VAEChoices.Offer {
+    VAEChoices.offer(for: model, folderFiles: files, families: families)
+  }
+
+  /// What the VAE setting becomes when the settings of `previous` carry over to `model`: kept
+  /// within one VAE architecture (`VAEChoices.afterModelSwitch`), otherwise `recommended`'s (Model
+  /// Default, unless the model's Default preset picks one). On a server, whose models this device
+  /// may not know, only the same model keeps it.
+  private func vaeAfterModelSwitch(_ current: String?, from previous: String?, to model: String, recommended: String?) -> String? {
+    guard previous != model else { return current }
+    guard runTarget == .local, let previous else { return recommended }
+    let families = VAEFamilies.current()
+    let from = VAEChoices.architecture(of: previous, families: families)
+    let to = VAEChoices.architecture(of: model, families: families)
+    guard from != nil, from == to else { return recommended }
+    return VAEChoices.afterModelSwitch(current, from: from, to: to, toDefault: VAEChoices.modelDefault(of: model))
   }
 
   /// The file a refiner/upscaler checkbox turns on: the one last picked if still offered, else the
@@ -2305,6 +2361,7 @@ final class CreateModel {
     // Assigned after the last await, so callers pick a selection before the model picker redraws.
     self.models = models
     self.modelFiles = modelFiles
+    refreshVAEOffer()
     // At launch, after a folder comes or goes and after an import or copy (`afterChange`): looks
     // for files an older engine's rewrite broke, reading only new or changed ones.
     engine.scheduleModelFileScan(directories)
@@ -3513,6 +3570,8 @@ final class CreateModel {
       return
     }
     SettingsRegistry.apply(dump: sidecar.configuration, to: &configuration)
+    // Not a generation: the VAE picked for Create doesn't go with it (nor does the step's).
+    configuration.autoencoder = nil
     let source = Self.clipSize(of: item)
     let size = ClipUpscale.outputSize(width: source.width, height: source.height, scale: scale, method: method)
     configuration.width = size.width
@@ -3554,6 +3613,8 @@ final class CreateModel {
     let source = item?.isVideo == true ? nil : item
     guard var configuration = settings, let model = source?.sidecar.model ?? selectedModel else { return }
     if let source { SettingsRegistry.apply(dump: source.sidecar.configuration, to: &configuration) }
+    // Not a generation: the VAE picked for Create doesn't go with it (nor does the step's).
+    configuration.autoencoder = nil
     let size = upscale.outputSize(width: image.width, height: image.height)
     configuration.width = size.width
     configuration.height = size.height
@@ -3716,6 +3777,8 @@ final class CreateModel {
     guard var configuration = settings else { throw ColorMatchError.noSettings }
     // Its settings, as an upscale carries them; the size is the step's own.
     SettingsRegistry.apply(dump: item.sidecar.configuration, to: &configuration)
+    // Not a generation: the VAE picked for Create doesn't go with it (nor does the step's).
+    configuration.autoencoder = nil
     var request = GenerationEngine.Request(
       model: item.sidecar.model, prompt: item.sidecar.prompt, negativePrompt: item.sidecar.negativePrompt,
       seed: item.sidecar.seed, configuration: configuration)
@@ -4552,9 +4615,13 @@ final class CreateModel {
     totalSteps = total
   }
 
+  /// The model `settings` were last loaded for, which a model switch carries them over from.
+  @ObservationIgnored private var settingsModel: String?
+
   private func loadDefaults(for model: String) {
     loadTask?.cancel()
     isLoadingModel = true
+    refreshVAEOffer()
     let backend = self.backend(for: runTarget)
     loadTask = Task {
       do {
@@ -4578,8 +4645,12 @@ final class CreateModel {
           settings.refinerStart = refiner.start
           // And the scheduler: one picked for a model's own sampler and steps rarely suits the next.
           settings.scheduler = recommended.scheduler
+          // And the VAE, unless the next model decodes the same latents with the same network.
+          settings.autoencoder = vaeAfterModelSwitch(
+            current.autoencoder, from: settingsModel, to: model, recommended: recommended.autoencoder)
         }
         self.settings = settings
+        settingsModel = model
       } catch {
         errorMessage = error.localizedDescription
       }
