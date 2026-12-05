@@ -29,13 +29,20 @@ nonisolated enum DrawThingsLists {
   static let sourcesKey = "drawThingsSources"
 
   static var sources: [URL] {
-    ((UserDefaults.standard.object(forKey: sourcesKey) as? [String]) ?? []).map { URL(fileURLWithPath: $0, isDirectory: true) }
+    storedSources.map { URL(fileURLWithPath: $0, isDirectory: true) }
+  }
+
+  /// The saved paths, or in a scripted run only those the run set (`RunDefaults`): it starts with
+  /// none, so it never reads the person's Draw Things folders.
+  private static var storedSources: [String] {
+    guard Automation.isRequested else { return (UserDefaults.standard.object(forKey: sourcesKey) as? [String]) ?? [] }
+    return (UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)[sourcesKey] as? [String]) ?? []
   }
 
   /// Adds `folders` to the sources, each once, after those already there. Returns whether any was new.
   @discardableResult
   static func addSources(_ folders: [URL]) -> Bool {
-    let current = (UserDefaults.standard.object(forKey: sourcesKey) as? [String]) ?? []
+    let current = storedSources
     var paths = current
     for folder in folders {
       let path = folder.standardizedFileURL.path
@@ -190,8 +197,8 @@ nonisolated enum DrawThingsLists {
       let path = url.standardizedFileURL.path
       let snapshot = snapshot(for: path)
       if mode == .poll, DrawThingsLists.isInContainer(url) { return (snapshot?.entries, Diff()) }
-      let folderURL = url.deletingLastPathComponent()
-      let access = FolderBookmarks.open(folderURL.path)
+      let access = FolderBookmarks.open(url.deletingLastPathComponent().path)
+      defer { withExtendedLifetime(access) {} }
       let list = access.url.appendingPathComponent(url.lastPathComponent)
       let stamp = ModelRegistry.FileStamp(list)
       guard stamp.modified != nil else {
@@ -235,8 +242,7 @@ nonisolated enum DrawThingsLists {
     /// Whether the list at `url` looks different from its snapshot, by its stamp alone: there,
     /// changed or gone. One that has neither list nor snapshot hasn't changed.
     func differs(_ url: URL) -> Bool {
-      let access = FolderBookmarks.open(url.deletingLastPathComponent().path)
-      let stamp = ModelRegistry.FileStamp(access.url.appendingPathComponent(url.lastPathComponent))
+      let stamp = ModelRegistry.FileStamp(scoped: url)
       let snapshot = snapshot(for: url.standardizedFileURL.path)
       guard let modified = stamp.modified else { return snapshot != nil }
       guard let snapshot else { return true }

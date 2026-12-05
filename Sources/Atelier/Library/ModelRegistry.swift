@@ -450,6 +450,15 @@ nonisolated extension ModelRegistry {
       modified = attributes?[.modificationDate] as? Date
       size = (attributes?[.size] as? NSNumber)?.intValue
     }
+
+    /// The stamp of a file in a folder that may be a picked one (iPad), read through the folder's
+    /// bookmark (`FolderBookmarks.open`): a source isn't held open as the models folders are.
+    init(scoped url: URL) {
+      let access = FolderBookmarks.open(url.deletingLastPathComponent().path)
+      defer { withExtendedLifetime(access) {} }
+      self.init(access.url.appendingPathComponent(url.lastPathComponent))
+      path = url.path
+    }
   }
 
   /// What says the lists may have changed since they were read: each list file's size and date
@@ -545,7 +554,11 @@ nonisolated extension ModelRegistry {
   }
 
   static func stamps(in directories: [URL], sources: [URL] = []) -> Stamps {
-    Stamps(lists: listFiles(in: directories, sources: sources).map(FileStamp.init), folders: directories.map(FileStamp.init))
+    let own = Set(listFiles(in: directories).map(\.standardizedFileURL.path))
+    let lists = listFiles(in: directories, sources: sources).map { url in
+      own.contains(url.standardizedFileURL.path) ? FileStamp(url) : FileStamp(scoped: url)
+    }
+    return Stamps(lists: lists, folders: directories.map { FileStamp($0) })
   }
 
   /// Reads every models folder's Atelier file, lists the files in each, and takes the Draw Things
