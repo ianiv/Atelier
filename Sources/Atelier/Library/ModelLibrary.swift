@@ -2053,7 +2053,7 @@ final class ModelLibrary {
     // or another read landed, while this one read: what it read may be older, so it reads again.
     while true {
       let generation = registryGeneration
-      let inputs = await readRegistries(in: directories, mode: mode)
+      let inputs = await readRegistries(in: directories, mode: mode, configured: configuredDirectories)
       guard registryRuns.isNewest(request) else { return await registryRuns.waitForNewer(request) }
       if generation == registryGeneration {
         applyRegistries(inputs)
@@ -2070,10 +2070,16 @@ final class ModelLibrary {
 
   /// Copies Draw Things' lists into Atelier files where that hasn't happened yet
   /// (`ModelRegistryMigration`), then reads every list, the Draw Things sources' included.
-  @concurrent nonisolated static func readRegistries(in directories: [URL], mode: DrawThingsLists.Mode) async -> ModelRegistry.Inputs {
+  @concurrent nonisolated static func readRegistries(
+    in directories: [URL], mode: DrawThingsLists.Mode, configured: [URL]
+  ) async -> ModelRegistry.Inputs {
     ModelRegistryMigration.migrate(directories: directories, mode: mode)
-    return ModelRegistry.read(directories: directories, sources: DrawThingsLists.sources, mode: mode)
+    return ModelRegistry.read(directories: directories, sources: DrawThingsLists.sources, mode: mode, configured: configured)
   }
+
+  /// Every models folder set, reachable or not (`CreateModel.reloadModels` keeps it current): a
+  /// read that can't reach one of them can't tell a file is gone.
+  static var configuredDirectories: [URL] = []
 
   /// How many models and LoRAs the Draw Things lists in `folders` gave the last read.
   static func drawThingsEntryCounts(in folders: [URL]) -> (models: Int, loras: Int) {

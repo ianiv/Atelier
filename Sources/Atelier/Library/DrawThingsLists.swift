@@ -203,11 +203,15 @@ nonisolated enum DrawThingsLists {
     /// The entries of the list at `url`, read as `mode` allows, and what changed since its
     /// snapshot. Nil entries: no list there (or never read well). An entry Draw Things removed
     /// stays, as last read, while `isPresent` says its file is in a models folder, and goes for
-    /// good once it isn't; a rename of the same file comes over.
-    func load(_ url: URL, mode: Mode, isPresent: (String) -> Bool = { _ in true }) -> (entries: [JSONValue]?, diff: Diff) {
+    /// good once it isn't, but only when `knowsAbsence`: with a models folder unplugged or
+    /// unlistable, a file not seen may still be there. A rename of the same file comes over.
+    func load(
+      _ url: URL, mode: Mode, isPresent: (String) -> Bool = { _ in true }, knowsAbsence: Bool = true
+    ) -> (entries: [JSONValue]?, diff: Diff) {
+      func seen(_ file: String) -> Bool { !knowsAbsence || isPresent(file) }
       let path = url.standardizedFileURL.path
       let snapshot = snapshot(for: path)
-      if mode == .poll, DrawThingsLists.isInContainer(url) { return keeping(snapshot, isPresent: isPresent) }
+      if mode == .poll, DrawThingsLists.isInContainer(url) { return keeping(snapshot, isPresent: seen) }
       let access = FolderBookmarks.open(url.deletingLastPathComponent().path)
       defer { withExtendedLifetime(access) {} }
       let list = access.url.appendingPathComponent(url.lastPathComponent)
@@ -220,27 +224,27 @@ nonisolated enum DrawThingsLists {
           let names = try FileManager.default.contentsOfDirectory(atPath: access.url.path)
           if names.contains(url.lastPathComponent) {
             fail(path, stamp: stamp)
-            return keeping(snapshot, isPresent: isPresent)
+            return keeping(snapshot, isPresent: seen)
           }
         } catch {
           if !ModelRegistry.isNoSuchFile(error) { fail(path, stamp: stamp) }
-          return keeping(snapshot, isPresent: isPresent)
+          return keeping(snapshot, isPresent: seen)
         }
         clearFailure(path)
         guard snapshot != nil else { return (nil, Diff()) }
-        return replace(snapshot, path: path, read: nil, isPresent: isPresent)
+        return replace(snapshot, path: path, read: nil, isPresent: seen)
       }
       if mode != .force, let snapshot, snapshot.size == Int64(stamp.size ?? -1), snapshot.modified == stamp.modified?.timeIntervalSince1970 {
         clearFailure(path)
-        return keeping(snapshot, isPresent: isPresent)
+        return keeping(snapshot, isPresent: seen)
       }
-      if mode == .poll, state.withLock({ $0.failed[path]?.stamp == stamp }) { return keeping(snapshot, isPresent: isPresent) }
+      if mode == .poll, state.withLock({ $0.failed[path]?.stamp == stamp }) { return keeping(snapshot, isPresent: seen) }
       guard let data = try? Data(contentsOf: list), let entries = ModelRegistry.parseDrawThingsList(data) else {
         fail(path, stamp: stamp)
-        return keeping(snapshot, isPresent: isPresent)
+        return keeping(snapshot, isPresent: seen)
       }
       clearFailure(path)
-      return replace(snapshot, path: path, read: (data, entries, stamp), isPresent: isPresent)
+      return replace(snapshot, path: path, read: (data, entries, stamp), isPresent: seen)
     }
 
     /// The snapshot's entries without the kept ones whose file has gone, which are dropped from

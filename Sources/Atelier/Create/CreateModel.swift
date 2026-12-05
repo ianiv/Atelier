@@ -2245,6 +2245,7 @@ final class CreateModel {
   func reloadModels() async {
     isReloadingModels = true
     defer { isReloadingModels = false }
+    ModelLibrary.configuredDirectories = allModelsDirectories.map { URL(fileURLWithPath: $0, isDirectory: true) }
     await ModelLibrary.prepareDrawThingsSources(configured: allModelsDirectories)
     let directories = await reachableModelsDirectories()
     availableModelsDirectories = directories

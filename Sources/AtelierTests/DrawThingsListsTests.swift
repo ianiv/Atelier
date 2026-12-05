@@ -162,6 +162,43 @@ struct DrawThingsListsTests {
     }
   }
 
+  @Test func aKeptEntryIsPurgedOnlyWhenEveryFolderWasSeen() throws {
+    try withStore { store, folder in
+      let url = folder.appending(path: "custom.json")
+      try write([entry("a"), entry("b")], to: url, at: 1000)
+      _ = store.load(url, mode: .poll)
+      try write([entry("a")], to: url, at: 2000)
+      _ = store.load(url, mode: .poll)
+      // A models folder was unplugged or couldn't be listed: b's file not being seen proves nothing.
+      let unsure = store.load(url, mode: .poll, isPresent: { $0 == "a" }, knowsAbsence: false)
+      #expect(files(unsure.entries) == ["a", "b"])
+      #expect(unsure.diff.isEmpty)
+      try write([entry("a", name: "A2")], to: url, at: 3000)
+      #expect(files(store.load(url, mode: .poll, isPresent: { $0 == "a" }, knowsAbsence: false).entries) == ["a", "b"])
+      // Every folder seen, and b's file isn't there: it goes.
+      let sure = store.load(url, mode: .poll, isPresent: { $0 == "a" }, knowsAbsence: true)
+      #expect(files(sure.entries) == ["a"])
+      #expect(sure.diff.removed == 1)
+    }
+  }
+
+  @Test func aReadThatCantReachEveryConfiguredFolderDoesntKnowAFileIsGone() throws {
+    try withTestFolder { root in
+      let models = root.appending(path: "Models"), unplugged = root.appending(path: "Unplugged")
+      try FileManager.default.createDirectory(at: models, withIntermediateDirectories: true)
+      let store = DrawThingsLists.Store(folder: root.appending(path: "Snapshots"))
+      let list = models.appending(path: "custom.json")
+      try write([entry("a"), entry("b")], to: list, at: 1000)
+      _ = ModelRegistry.read(directories: [models], mode: .poll, store: store, configured: [models, unplugged])
+      try write([entry("a")], to: list, at: 2000)
+      // Neither file is in Models, and Unplugged can't be reached: b stays.
+      let unsure = ModelRegistry.read(directories: [models], mode: .poll, store: store, configured: [models, unplugged])
+      #expect(files(unsure.drawThingsModels.first?.entries) == ["a", "b"])
+      let sure = ModelRegistry.read(directories: [models], mode: .poll, store: store, configured: [models])
+      #expect(files(sure.drawThingsModels.first?.entries) == ["a"])
+    }
+  }
+
   @Test func forceReadsAnUnchangedList() throws {
     try withStore { store, folder in
       let url = folder.appending(path: "custom.json")

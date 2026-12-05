@@ -565,10 +565,13 @@ nonisolated extension ModelRegistry {
   /// lists (the folders' own, then the sources') from `store`, which reads them as `mode` allows
   /// and falls back on their snapshots. Stamps are taken first, so a write during the read shows
   /// as a change.
+  /// `configured` is every models folder set, reachable or not; nil counts them all reachable.
   static func read(
-    directories: [URL], sources: [URL] = [], mode: DrawThingsLists.Mode = .force, store: DrawThingsLists.Store = DrawThingsLists.shared
+    directories: [URL], sources: [URL] = [], mode: DrawThingsLists.Mode = .force, store: DrawThingsLists.Store = DrawThingsLists.shared,
+    configured: [URL]? = nil
   ) -> Inputs {
     var inputs = Inputs(directories: directories, stamps: stamps(in: directories, sources: sources), sources: sources)
+    var listedEvery = true
     for folder in directories {
       do {
         if let file = try read(folder: folder) { inputs.atelier.append(AtelierList(folder: folder, file: file)) }
@@ -576,13 +579,20 @@ nonisolated extension ModelRegistry {
         inputs.unreadable.append(folder)
         Log.library.error("\(url(in: folder).path, privacy: .public) couldn't be read; nothing is listed from it")
       }
-      inputs.present.formUnion((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+      if let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) {
+        inputs.present.formUnion(names)
+      } else {
+        listedEvery = false
+      }
     }
+    // Only a read that saw every models folder knows a file is gone.
+    let reachable = Set(directories.map(\.standardizedFileURL.path))
+    let knowsAbsence = listedEvery && (configured ?? []).allSatisfy { reachable.contains($0.standardizedFileURL.path) }
     var diff = DrawThingsLists.Diff()
     let lists = drawThingsListFiles(in: directories + sources)
     let present = inputs.present
     for url in lists {
-      let loaded = store.load(url, mode: mode, isPresent: present.contains)
+      let loaded = store.load(url, mode: mode, isPresent: present.contains, knowsAbsence: knowsAbsence)
       diff += loaded.diff
       guard let entries = loaded.entries else { continue }
       let list = DrawThingsList(url: url, entries: entries)
