@@ -245,7 +245,7 @@
               if let message = library.errorMessage { log("FAIL import: \(message)") }
               let registry = fm.contents(atPath: scratch.appendingPathComponent("custom_lora.json").path).flatMap { String(data: $0, encoding: .utf8) } ?? ""
               check(registry.contains("lcm-lora-sdv1-5"), "listed in SCRATCH's custom_lora.json")
-              check(library.loras.contains { $0.file.hasPrefix("lcm_lora_sdv1_5") && $0.registry.standardizedFileURL.path == scratch.path }, "the LoRA is in the library")
+              check(library.loras.contains { $0.file.hasPrefix("lcm_lora_sdv1_5") && $0.source.folder.standardizedFileURL.path == scratch.path }, "the LoRA is in the library")
               check(!fm.fileExists(atPath: key), "the staging folder is deleted after the import")
             }
           } else {

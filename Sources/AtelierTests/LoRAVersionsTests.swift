@@ -236,6 +236,6 @@ struct LoRAVersionsTests {
   }
 
   private func lora(version: String, also: [String] = []) -> ModelLibrary.LoRA {
-    ModelLibrary.LoRA(name: "L", file: "l.ckpt", prefix: "", version: version, size: 1, registry: URL(fileURLWithPath: "/"), alsoVersions: also)
+    ModelLibrary.LoRA(name: "L", file: "l.ckpt", prefix: "", version: version, size: 1, source: .atelier(URL(fileURLWithPath: "/")), alsoVersions: also)
   }
 }

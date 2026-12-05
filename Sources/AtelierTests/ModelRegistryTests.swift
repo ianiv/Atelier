@@ -190,4 +190,44 @@ struct ModelRegistryTests {
     #expect(merged.loras[0].source == .atelier(a))
     #expect(merged.undecodable == 1)
   }
+
+  // MARK: - Reading
+
+  @Test func readingFindsEveryListAndSkipsAnUnreadableFile() throws {
+    try withTestFolder { root in
+      let a = root.appending(path: "A"), b = root.appending(path: "B")
+      for folder in [a, b] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+      try write(#"{"models": [\#(model("a.ckpt"))]}"#, to: a)
+      try Data("[\(model("dt.ckpt")), 3]".utf8).write(to: a.appending(path: "custom.json"))
+      try Data("not json".utf8).write(to: a.appending(path: "custom_lora.json"))
+      try write("{ broken", to: b)
+      try Data("[\(lora("l.ckpt"))]".utf8).write(to: b.appending(path: "custom_lora.json"))
+      touch(b.appending(path: "dt.ckpt"))
+      let inputs = ModelRegistry.read(directories: [a, b])
+      #expect(inputs.atelier.map(\.folder) == [a])
+      #expect(inputs.unreadable == [b])
+      #expect(inputs.drawThingsModels.map(\.entries.count) == [2])
+      #expect(inputs.drawThingsLoRAs.map(\.url) == [b.appending(path: "custom_lora.json")])
+      #expect(inputs.present.contains("dt.ckpt"))
+      let merged = inputs.merged()
+      #expect(merged.models.map(\.specification.file) == ["a.ckpt", "dt.ckpt"])
+      // A file written into B takes its place in folder order.
+      var file = RegistryFile()
+      file.upsert(try value(model("b.ckpt")), .model)
+      let replaced = inputs.replacing(b, with: file)
+      #expect(replaced.atelier.map(\.folder) == [a, b] && replaced.unreadable.isEmpty)
+      // Counted once per file, from every list.
+      #expect(ModelLibrary.registeredCount(in: a) == 2)
+      #expect(ModelLibrary.registeredFiles(in: a).isSuperset(of: ["a.ckpt", "dt.ckpt"]))
+    }
+  }
+
+  @Test func stampsFollowEveryList() throws {
+    try withTestFolder { folder in
+      let before = ModelRegistry.stamps(in: [folder])
+      #expect(before.lists.count == 3 && before.folders.count == 1)
+      try write("{}", to: folder)
+      #expect(ModelRegistry.stamps(in: [folder]).lists != before.lists)
+    }
+  }
 }

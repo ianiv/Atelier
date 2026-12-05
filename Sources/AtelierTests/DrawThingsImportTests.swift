@@ -149,7 +149,7 @@ struct DrawThingsImportTests {
   }
 
   func lora(_ name: String, _ file: String, prefix: String = "", version: String = "krea_2", here: Bool = true) -> ModelLibrary.LoRA {
-    ModelLibrary.LoRA(name: name, file: file, prefix: prefix, version: version, size: here ? 1 : nil, registry: URL(fileURLWithPath: "/"))
+    ModelLibrary.LoRA(name: name, file: file, prefix: prefix, version: version, size: here ? 1 : nil, source: .atelier(URL(fileURLWithPath: "/")))
   }
 
   /// Draw Things' 8-bit conversion deletes the original, whose entry keeps the trigger words.

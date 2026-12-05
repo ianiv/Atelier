@@ -1619,7 +1619,7 @@ enum Automation {
           library.listForChecks(
             ModelLibrary.LoRA(
               name: "Trigger Check", file: file, prefix: "tcheckword, Second Word", version: version, size: 1,
-              registry: URL(filePath: "/"), weight: nil))
+              source: .atelier(URL(filePath: "/")), weight: nil))
           let styleBefore = model.styleID, promptBefore = model.prompt, choicesBefore = model.triggerWordChoices
           model.styleID = nil
           model.triggerWordChoices = [:]
@@ -2038,7 +2038,7 @@ extension Automation {
         "B's files are offered (\(bFiles.first ?? "none"))")
       check(
         library.loras.contains { $0.file == "folders_a_lora_f16.ckpt" }, "A's LoRA is offered")
-      let bLoRAs = library.loras.filter { $0.registry.path == b }.count
+      let bLoRAs = library.loras.filter { $0.source.folder.path == b }.count
       check(bLoRAs > 0, "B's LoRAs are offered: \(bLoRAs)")
       check(
         ModelZoo.isModelDownloaded(model.models[0].file, memorizedBy: []),

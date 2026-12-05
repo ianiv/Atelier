@@ -168,6 +168,14 @@ nonisolated enum ModelRegistry {
       if case .atelier(let folder) = self { return folder }
       return nil
     }
+
+    /// The folder of the list that has the entry.
+    var folder: URL {
+      switch self {
+      case .atelier(let folder): folder
+      case .drawThings(let list): list.deletingLastPathComponent()
+      }
+    }
   }
 
   static func url(in folder: URL) -> URL {
@@ -396,5 +404,135 @@ nonisolated enum ModelRegistry {
       }
     }
     return merged
+  }
+}
+
+// MARK: - Reading every list
+
+nonisolated extension ModelRegistry {
+  /// The size and date of a file or folder; both nil when it can't be seen.
+  struct FileStamp: Equatable, Sendable {
+    var path: String
+    var modified: Date?
+    var size: Int?
+
+    init(_ url: URL) {
+      path = url.path
+      let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+      modified = attributes?[.modificationDate] as? Date
+      size = (attributes?[.size] as? NSNumber)?.intValue
+    }
+  }
+
+  /// What says the lists may have changed since they were read: each list file's size and date
+  /// (`lists`), and each models folder's date (`folders`): a model or LoRA file added, removed or
+  /// renamed in it, which decides whether a Draw Things entry is listed.
+  struct Stamps: Equatable, Sendable {
+    var lists: [FileStamp] = []
+    var folders: [FileStamp] = []
+  }
+
+  /// The Draw Things lists a models folder holds itself, which Atelier only reads.
+  static let drawThingsListNames = (models: "custom.json", loras: "custom_lora.json")
+
+  /// One models folder's Atelier file as read.
+  struct AtelierList: Sendable {
+    var folder: URL
+    var file: RegistryFile
+  }
+
+  /// Everything one read of the lists found, for `merge`.
+  struct Inputs: Sendable {
+    /// The models folders that could be reached, in the person's order.
+    var directories: [URL] = []
+    var atelier: [AtelierList] = []
+    /// Atelier files that exist but couldn't be read or parsed: nothing is listed from them and
+    /// nothing is written to them.
+    var unreadable: [URL] = []
+    var drawThingsModels: [DrawThingsList] = []
+    var drawThingsLoRAs: [DrawThingsList] = []
+    /// The names of the files in the models folders.
+    var present: Set<String> = []
+    var stamps = Stamps()
+
+    func merged() -> Merged {
+      ModelRegistry.merge(
+        atelier: atelier.map { ($0.folder, $0.file) }, drawThingsModels: drawThingsModels, drawThingsLoRAs: drawThingsLoRAs,
+        isPresent: present.contains)
+    }
+
+    /// The Atelier file of `folder` as last read or written.
+    func atelierFile(_ folder: URL) -> RegistryFile? {
+      atelier.first { $0.folder.standardizedFileURL == folder.standardizedFileURL }?.file
+    }
+
+    /// With `file` as `folder`'s Atelier file, as just written.
+    func replacing(_ folder: URL, with file: RegistryFile) -> Inputs {
+      var inputs = self
+      inputs.unreadable.removeAll { $0.standardizedFileURL == folder.standardizedFileURL }
+      if let index = inputs.atelier.firstIndex(where: { $0.folder.standardizedFileURL == folder.standardizedFileURL }) {
+        inputs.atelier[index].file = file
+      } else {
+        let order = directories.map(\.standardizedFileURL)
+        let rank = order.firstIndex(of: folder.standardizedFileURL) ?? order.count
+        let index = inputs.atelier.firstIndex { (order.firstIndex(of: $0.folder.standardizedFileURL) ?? order.count) > rank }
+        inputs.atelier.insert(AtelierList(folder: folder, file: file), at: index ?? inputs.atelier.count)
+      }
+      return inputs
+    }
+  }
+
+  /// The list files whose stamps say whether to read again: each folder's Atelier file and its
+  /// Draw Things lists.
+  static func listFiles(in directories: [URL]) -> [URL] {
+    directories.flatMap { folder in
+      [fileName, drawThingsListNames.models, drawThingsListNames.loras].map { folder.appendingPathComponent($0) }
+    }
+  }
+
+  static func stamps(in directories: [URL]) -> Stamps {
+    Stamps(lists: listFiles(in: directories).map(FileStamp.init), folders: directories.map(FileStamp.init))
+  }
+
+  /// Reads every models folder's Atelier file and its own Draw Things lists, and lists the files in
+  /// each. Stamps are taken first, so a write during the read shows as a change.
+  static func read(directories: [URL]) -> Inputs {
+    var inputs = Inputs(directories: directories, stamps: stamps(in: directories))
+    for folder in directories {
+      do {
+        if let file = try read(folder: folder) { inputs.atelier.append(AtelierList(folder: folder, file: file)) }
+      } catch {
+        inputs.unreadable.append(folder)
+        Log.library.error("\(url(in: folder).path, privacy: .public) couldn't be read; nothing is listed from it")
+      }
+      inputs.present.formUnion((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+      for (name, isModels) in [(drawThingsListNames.models, true), (drawThingsListNames.loras, false)] {
+        let url = folder.appendingPathComponent(name)
+        guard let entries = readDrawThingsList(url) else { continue }
+        let list = DrawThingsList(url: url, entries: entries)
+        if isModels { inputs.drawThingsModels.append(list) } else { inputs.drawThingsLoRAs.append(list) }
+      }
+    }
+    return inputs
+  }
+
+  /// A Draw Things list's entries, nil when it's missing or can't be read or isn't a JSON array.
+  static func readDrawThingsList(_ url: URL) -> [JSONValue]? {
+    guard let data = try? Data(contentsOf: url) else { return nil }
+    return parseDrawThingsList(data)
+  }
+
+  static func parseDrawThingsList(_ data: Data) -> [JSONValue]? {
+    guard case .array(let entries)? = try? JSONDecoder().decode(JSONValue.self, from: data) else { return nil }
+    return entries
+  }
+
+  /// Every file `file`'s entries name: each model's own file and the files it needs, and each
+  /// LoRA's file.
+  static func namedFiles(_ file: RegistryFile) -> Set<String> {
+    var files = Set(decodeModels(file.models).compactMap(\.self).flatMap(ModelLibrary.files(of:)))
+    files.formUnion(file.models.compactMap(\.file))
+    files.formUnion(file.loras.compactMap(\.file))
+    return files
   }
 }

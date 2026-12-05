@@ -244,7 +244,7 @@ final class CreateModel {
         // Only its name, families and weight are read here: it lives on the server. The other
         // versions it's for come from the server, so they're checked as a file's would be.
         ModelLibrary.LoRA(
-          name: $0.name, file: $0.file, prefix: $0.prefix, version: $0.version, size: 1, registry: URL(filePath: "/"), weight: $0.weight,
+          name: $0.name, file: $0.file, prefix: $0.prefix, version: $0.version, size: 1, source: .atelier(URL(filePath: "/")), weight: $0.weight,
           alsoVersions: LoRAVersions.alsoVersions(primary: $0.version, raw: $0.alsoVersions))
       },
       files: catalog.files, upscalers: catalog.upscalers, features: catalog.features)
@@ -2207,14 +2207,27 @@ final class CreateModel {
     AppSettings.availableModelsDirectories(primary: primary, additional: additional)
   }
 
-  /// Rereads the models when a models folder has come or gone since the last read.
+  /// Rereads the models when a models folder has come or gone since the last read, and the model
+  /// lists when one of them changed (Draw Things wrote its own, say).
   private(set) var isReloadingModels = false
   private func checkModelsDirectories() async {
     guard !isReloadingModels else { return }
     let reachable = await reachableModelsDirectories()
     if reachable != availableModelsDirectories, !isReloadingModels {
       await reloadModels()
+    } else if await ModelLibrary.registryChanged(includingFolders: false), !isReloadingModels {
+      await reloadModelLists()
     }
+  }
+
+  /// Rereads the model lists without dropping the loaded model unless its own entry changed
+  /// (`GenerationEngine.reloadCustomSpecifications`).
+  private func reloadModelLists() async {
+    isReloadingModels = true
+    defer { isReloadingModels = false }
+    await engine.reloadCustomSpecifications()
+    await refreshModelList()
+    onModelsReloaded?()
   }
 
   func reloadModels() async {

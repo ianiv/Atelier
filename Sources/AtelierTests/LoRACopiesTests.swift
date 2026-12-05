@@ -97,7 +97,7 @@ struct LoRACopiesTests {
   ) -> ModelLibrary.LoRA {
     ModelLibrary.LoRA(
       name: name, file: file, prefix: prefix, version: version, size: present ? 1 : nil,
-      registry: folder, folder: present ? folder : nil, weight: weight)
+      source: .atelier(folder), folder: present ? folder : nil, weight: weight)
   }
 
   /// The pairwise version this replaced, as it was.

@@ -305,7 +305,7 @@ extension ModelLibrary {
         continue
       }
       items.append(
-        TrashItem(name: lora.name, file: lora.file, isRegistered: true, entryOnly: !lora.isDownloaded, registry: lora.registry))
+        TrashItem(name: lora.name, file: lora.file, isRegistered: true, entryOnly: !lora.isDownloaded, registry: lora.source.folder))
     }
     guard !items.isEmpty else { return nil }
     return TrashBatch(kind: .lora, items: items, skipped: skipped, bytes: loras.reduce(0) { $0 + ($1.size ?? 0) })
@@ -400,7 +400,7 @@ extension ModelLibrary {
         result.failed.append(BatchFailure(name: url.path, message: error.localizedDescription))
       }
     }
-    // The engine's in-memory table keeps the entries, but with the files gone they're skipped.
+    Self.loadCustomSpecificationsNow(in: directories)
     unlistLoRAs(Set(result.trashed))
     report(result, of: batch)
     Task { await reloadLoRAs() }

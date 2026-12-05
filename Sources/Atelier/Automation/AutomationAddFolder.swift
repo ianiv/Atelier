@@ -125,7 +125,7 @@
           let lora = stem + "_lora_f16.ckpt"
           if let message = library.errorMessage { log("FAIL LoRA import: \(message)") }
           check(here(lora, b) && !here(lora, a), "the LoRA was converted straight into B")
-          check(library.loras.contains { $0.file == lora && $0.registry.standardizedFileURL == b.standardizedFileURL }, "the LoRA is listed in B's custom_lora.json")
+          check(library.loras.contains { $0.file == lora && $0.source.folder.standardizedFileURL == b.standardizedFileURL }, "the LoRA is listed in B's custom_lora.json")
         }
 
         if let index = args.firstIndex(of: "--download"), index + 1 < args.count {

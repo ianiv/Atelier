@@ -296,8 +296,8 @@ struct ProjectMappingTests {
     ]
     let dump = ProjectMapping.dump(of: ProjectMapping.node(for: step(), settings: settings))
     let library = [
-      ModelLibrary.LoRA(name: "Here", file: "here.safetensors", prefix: "", version: "flux1", size: 1, registry: URL(fileURLWithPath: "/")),
-      ModelLibrary.LoRA(name: "Listed", file: "listed.safetensors", prefix: "", version: "flux1", size: nil, registry: URL(fileURLWithPath: "/")),
+      ModelLibrary.LoRA(name: "Here", file: "here.safetensors", prefix: "", version: "flux1", size: 1, source: .atelier(URL(fileURLWithPath: "/"))),
+      ModelLibrary.LoRA(name: "Listed", file: "listed.safetensors", prefix: "", version: "flux1", size: nil, source: .atelier(URL(fileURLWithPath: "/"))),
     ]
     #expect(HistoryLoRA.rows(of: dump, installed: library) == [
       HistoryLoRA(file: "here.safetensors", name: "Here", weight: 0.6, isInstalled: true),

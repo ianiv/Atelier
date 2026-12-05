@@ -168,8 +168,8 @@ actor GenerationEngine {
   }
 
   /// Points MGK's default environment at the models folders (downloads go to the first; a file
-  /// already there is looked up internal drives first, `lookupOrder`), loads their custom.json and
-  /// custom_lora.json, and drops any cached pipeline, along with the engine's kept prompt encoding
+  /// already there is looked up internal drives first, `lookupOrder`), loads their model lists
+  /// (`ModelRegistry`), and drops any cached pipeline, along with the engine's kept prompt encoding
   /// (`WeightsCache.textEncoderOutput`, MiniMax H3), which names its text encoder by path.
   func setModelsDirectories(_ directories: [String]) async {
     let urls = directories.map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -187,8 +187,8 @@ actor GenerationEngine {
     await ModelLibrary.loadCustomSpecifications(in: urls)
   }
 
-  /// Rereads the models folders' custom.json and custom_lora.json, for Refresh after they were
-  /// edited outside the app. Unlike `setModelsDirectories(_:)`, the cached pipeline stays unless
+  /// Rereads the models folders' model lists, for Refresh and when one changed outside the app.
+  /// Unlike `setModelsDirectories(_:)`, the cached pipeline stays unless
   /// the loaded model's own entry changed, since it was built from that entry.
   func reloadCustomSpecifications() async {
     let urls = MediaGenerationEnvironment.default.externalUrls
@@ -214,7 +214,7 @@ actor GenerationEngine {
   /// (`ModelZoo.lookupUrlsOrder`, read by `ModelZoo.filePathForModelDownloaded`): folders on an
   /// internal drive first, which load faster, each group kept in the person's order. Only the
   /// lookup moves: new downloads, imports and conversions still go to the first folder
-  /// (`externalUrls.first`), and custom.json is still found in the person's order.
+  /// (`externalUrls.first`), and the model lists are still read in the person's order.
   nonisolated static func lookupOrder(_ folders: [URL], isInternal: (URL) -> Bool) -> [URL] {
     let onInternal = folders.filter(isInternal)
     return onInternal + folders.filter { !onInternal.contains($0) }
@@ -258,7 +258,7 @@ actor GenerationEngine {
     }
   }
 
-  /// Models from the catalog (built-in plus custom.json) whose files are in the models folders.
+  /// Models from the catalog (built-in plus the model lists) whose files are in the models folders.
   /// Includes the community catalog (fetched once, then cached): the offline list alone misses
   /// downloaded community models such as Krea 2 and Ideogram 4.
   func downloadedModels() async -> [MediaGenerationResolvedModel] {
@@ -306,7 +306,7 @@ actor GenerationEngine {
     let pipeline = try await pipeline(for: request.model)
     // A LoRA listed for both MiniMax H3 Image and H3 video has one version in the engine's table;
     // it's pointed at this run's model's before the engine filters LoRAs by version. Runs here on
-    // whichever device does the job, from that device's custom_lora.json.
+    // whichever device does the job, from that device's model lists.
     let (model, refiner, loras) = (request.model, request.configuration.refinerModel, request.configuration.loras.compactMap(\.file))
     await MainActor.run { LoRAVersions.prepare(model: model, refiner: refiner, loras: loras) }
     await applyPerformanceSettings(using: pipeline)
@@ -914,7 +914,7 @@ actor GenerationEngine {
   /// Runs `work`, which moves model files between the models folders, in the engine's turn with
   /// nothing loaded from them: the cached pipeline and the weights the engine keeps in memory go
   /// first, and the run after waits. Then points MGK at `directories` again, rereading their
-  /// custom.json and custom_lora.json, which a move changes, before that run.
+  /// model lists, which a move changes, before that run.
   func movingModelFiles<T: Sendable>(
     reloading directories: [String], _ work: @concurrent @Sendable () async throws -> T
   ) async throws -> T {

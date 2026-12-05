@@ -235,7 +235,7 @@ extension ModelLibrary {
         continue
       }
       let files = Self.sortFiles(own: [lora.file], needs: [], neededElsewhere: [], from: source, to: destination)
-      let registry = lora.registry.standardizedFileURL == source.standardizedFileURL ? "custom_lora.json" : nil
+      let registry = lora.source.folder.standardizedFileURL == source.standardizedFileURL ? "custom_lora.json" : nil
       items.append(move(.lora, name: lora.name, file: lora.file, files: files, registry: registry, from: source, to: destination))
     }
     return batch(.lora, items: items, skipped: skipped, to: destination)
