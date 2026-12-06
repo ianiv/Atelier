@@ -51,11 +51,11 @@ nonisolated struct H3ImageVAEConverter: VAEConverter {
 
 /// Every family the engine's `AutoencoderImporter` converts (ModelOp, AutoencoderImporter.swift):
 /// KL-f8 with 4, 16 and 32 latent channels (Stable Diffusion and SDXL, SD3 and FLUX.1, FLUX.2),
-/// Wan 2.1 and 2.2, Qwen Image 2.1, Hunyuan Video, LTX-2 and LTX-2.3, and Stable Cascade's stage A,
-/// in their original names (and ComfyUI's, which for these are the same, LDM's for Hunyuan, or
+/// Wan 2.1 and 2.2, Qwen Image 2.1, Hunyuan Video, LTX-2 and LTX-2.3, and Stable Cascade's stage
+/// A, in their original names (and ComfyUI's, which for these are the same, LDM's for Hunyuan, or
 /// Wan's for Qwen Image 2.1, whose diffusers layout converts too), from safetensors or a PyTorch
-/// pickle. Only a file that holds a VAE alone is one: a whole checkpoint
-/// has a VAE inside it too, and goes to the model importer.
+/// pickle. Only a file that holds a VAE alone is one: a whole checkpoint has a VAE inside it too,
+/// and goes to the model importer.
 nonisolated struct EngineVAEConverter: VAEConverter {
   func inspect(_ url: URL) -> VAEConversionMatch? {
     guard let names = VAEImporter.tensorNames(of: url), VAEImporter.holdsVAEAlone(names) else { return nil }

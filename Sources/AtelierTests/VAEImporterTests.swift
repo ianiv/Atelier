@@ -298,6 +298,19 @@ struct VAEImporterTests {
       ]))
       #expect(wanDiffusers.architecture == .wan2_1 && wanDiffusers.isTransparent && !wanDiffusers.isConvertible)
 
+      let comfy2D = try #require(try detect("qwen21_comfy_2d.safetensors", [
+        "decoder.conv1.weight": [1_152, 64, 3, 3], "decoder.head.2.weight": [4, 144, 3, 3], "conv2.weight": [64, 64, 1, 1],
+      ]))
+      #expect(comfy2D.architecture == .qwenImage2_1 && comfy2D.isConvertible && !comfy2D.isTransparent)
+
+      // A malformed header is no VAE, not a crash.
+      #expect(try detect("short_conv1.safetensors", ["decoder.conv1.weight": [1_152, 64, 3], "decoder.head.2.weight": [4, 144, 3, 3]]) == nil)
+      // The engine's SafeTensors reads an empty shape as [1]: a one-channel head, so no alpha.
+      #expect(try detect("empty_head.safetensors", ["decoder.conv1.weight": [384, 16, 3, 3, 3], "decoder.head.2.weight": []])?.isTransparent == false)
+      #expect(try detect("short_conv_in.safetensors", [
+        "decoder.conv_in.weight": [1_152, 64, 3], "decoder.mid_block.attentions.0.to_qkv.weight": [3_456, 1_152, 1, 1],
+      ]) == nil)
+
       // Any other latent channel count is no VAE the engine builds.
       #expect(try detect("wan32.safetensors", Self.wan(32, 3)) == nil)
       #expect(try detect("diffusers32.safetensors", [
