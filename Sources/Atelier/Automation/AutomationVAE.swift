@@ -304,8 +304,11 @@
             expect(
               listed?.kind == .imported && listed?.family == families.familyName(of: architecture),
               "the VAEs sheet lists it as imported, for \(listed?.family ?? "nothing")")
+            // Measured against Model Default made now: Use Settings and another model have
+            // changed settings the runs don't set since `base`.
+            let reference = await run("Model Default, beside the import", vae: nil)
             let decoded = await run("imported \(source.lastPathComponent)", vae: imported)
-            if let a = base.image, let b = decoded.image, let psnr = peakSignalToNoise(a, b) {
+            if let a = reference.image, let b = decoded.image, let psnr = peakSignalToNoise(a, b) {
               // A stock copy (`--vae-source-stock`) may decode exactly as Model Default, or all
               // but; any other VAE is close to it but not the same.
               if args.contains("--vae-source-stock") {
@@ -352,7 +355,6 @@
       while model.isBusy || model.isLoadingModel { try? await Task.sleep(for: .milliseconds(100)) }
     }
 
-    /// A file's size, modification date and the SHA-256 of its first megabyte.
     /// `--vae-source`'s import, as the import sheet does it: inspects `source`, picks the family of
     /// `architecture`, imports it into `folder` and checks the entry it gets. Returns the file and
     /// the family, nil when it wasn't imported.
@@ -396,6 +398,7 @@
       }
     }
 
+    /// A file's size, modification date and the SHA-256 of its first megabyte.
     private nonisolated static func fingerprint(_ path: String) -> String {
       let attributes = try? FileManager.default.attributesOfItem(atPath: path)
       let size = (attributes?[.size] as? NSNumber)?.int64Value ?? -1
