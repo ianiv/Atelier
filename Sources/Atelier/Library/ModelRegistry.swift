@@ -352,16 +352,23 @@ nonisolated enum ModelRegistry {
   }
 
   /// Each entry as the engine's model specification, nil for one it can't decode (an unknown
-  /// version, say), in the same order.
+  /// version, say), in the same order. An entry whose `file` isn't a plain file name is nil too:
+  /// a list is only data, and deletes and moves join its files to a models folder's path.
   static func decodeModels(_ entries: [JSONValue]) -> [ModelZoo.Specification?] {
-    decode(ModelZoo.Specification.self, entries)
+    decode(ModelZoo.Specification.self, entries).map { $0.flatMap { isPlainFileName($0.file) ? $0 : nil } }
+  }
+
+  /// Whether `file` names a file inside a folder: no path, no `..`.
+  static func isPlainFileName(_ file: String) -> Bool {
+    VAEChoices.validFile(file) != nil
   }
 
   /// Each entry as a LoRA with the other versions it's listed for (`LoRAVersions.key`, checked
-  /// against the allowed sets), nil for one the engine can't decode, in the same order.
+  /// against the allowed sets), nil for one the engine can't decode or whose `file` isn't a plain
+  /// file name, in the same order.
   static func decodeLoRAs(_ entries: [JSONValue]) -> [LoRAVersions.Entry?] {
     zip(entries, decode(LoRAZoo.Specification.self, entries)).map { raw, specification in
-      guard let specification else { return nil }
+      guard let specification, isPlainFileName(specification.file) else { return nil }
       let also: [String]? =
         if case .array(let values)? = raw[LoRAVersions.key] {
           values.allSatisfy { $0.string != nil } ? values.compactMap(\.string) : nil
@@ -372,9 +379,9 @@ nonisolated enum ModelRegistry {
   }
 
   /// Each entry as an imported VAE, nil for one this engine can't decode (an unknown version,
-  /// say), in the same order.
+  /// say) or whose `file` isn't a plain file name, in the same order.
   static func decodeVAEs(_ entries: [JSONValue]) -> [RegistryVAE?] {
-    decode(RegistryVAE.self, entries)
+    decode(RegistryVAE.self, entries).map { $0.flatMap { isPlainFileName($0.file) ? $0 : nil } }
   }
 
   /// The entry for an imported VAE.

@@ -276,6 +276,20 @@ struct ModelRegistryTests {
     #expect(file.vaes.compactMap(\.file) == ["future_vae_f16.ckpt"] && file.models.count == 1)
   }
 
+  @Test func entriesNamingAPathAreNotListed() throws {
+    let file = try ModelRegistry.parse(Data("""
+    {"models": [\(model("../../Documents/m.ckpt")), \(model("ok.ckpt"))],
+     "loras": [\(lora("sub/l.ckpt")), \(lora("ok_lora.ckpt"))],
+     "vaes": [{"file": "../x.ckpt", "name": "X", "version": "flux1"}, {"file": "..", "name": "Y", "version": "flux1"},
+              {"file": "fine-vae_f16.ckpt", "name": "Fine", "version": "flux1"}]}
+    """.utf8))
+    let merged = ModelRegistry.merge(atelier: [(URL(fileURLWithPath: "/A"), file)], drawThingsModels: [], drawThingsLoRAs: [], isPresent: { _ in true })
+    #expect(merged.models.map(\.specification.file) == ["ok.ckpt"])
+    #expect(merged.loras.map(\.entry.specification.file) == ["ok_lora.ckpt"])
+    #expect(merged.vaes.map(\.entry.file) == ["fine-vae_f16.ckpt"])
+    #expect(merged.undecodable == 4)
+  }
+
   // MARK: - Reading
 
   @Test func readingFindsEveryListAndSkipsAnUnreadableFile() throws {
