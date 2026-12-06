@@ -54,11 +54,16 @@ extension ModelLibrary {
     VAEImporter.inspect(source, references: references, families: families)
   }
 
+  @concurrent nonisolated static func linkVAEInspection(_ standIn: URL) async -> VAEConversionMatch? {
+    VAEImporter.linkInspection(standIn)
+  }
+
   @concurrent nonisolated static func writeVAE(
-    _ source: URL, format: VAEImporter.Format, referencePath: String, to path: String,
-    progress: @escaping @Sendable (Float) -> Void
+    _ source: URL, format: VAEImporter.Format, candidate: VAEImporter.Candidate,
+    latentStatistics: VAEImporter.LatentStatistics?, to path: String, progress: @escaping @Sendable (Float) -> Void
   ) async throws {
-    try VAEImporter.write(source, format: format, referencePath: referencePath, to: path, progress: progress)
+    try VAEImporter.write(
+      source, format: format, candidate: candidate, latentStatistics: latentStatistics, to: path, progress: progress)
   }
 
   /// The names an imported VAE can't take: every file a model specification or list entry names,
@@ -84,13 +89,13 @@ extension ModelLibrary {
     let reserved = reservedFileNames()
     let searched = directories + [folder]
     let file = VAEImporter.fileName(for: item.source) { name in
-      reserved.contains(name) || [name, name + "-tensordata", name + ".part", name + ".part-tensordata"].contains {
+      reserved.contains(name) || [name, name + "-tensordata", name + ".part", name + ".part-tensordata", name + ".part.part"].contains {
         Self.folder(of: $0, in: searched) != nil
       }
     }
     importProgress(item.id)(0)
     try await Self.writeVAE(
-      item.source, format: vae.format, referencePath: candidate.referencePath,
+      item.source, format: vae.format, candidate: candidate, latentStatistics: VAEImporter.latentStatistics(of: candidate.version),
       to: folder.appendingPathComponent(file).path, progress: importProgress(item.id))
     let trimmed = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
     let name = trimmed.isEmpty ? item.source.deletingPathExtension().lastPathComponent : trimmed

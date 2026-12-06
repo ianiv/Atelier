@@ -228,9 +228,14 @@ extension ModelLibrary {
       let standIn = scratch.appendingPathComponent(entry.modelOutput)
       try SafetensorsMerge.writeSparse(header: header, dataLength: parts.reduce(0) { $0 + $1.dataLength }, to: standIn)
       if await ModelLibrary.isH3ImageVAE(standIn) { return .detected(family: ModelLibrary.h3ImageVAEFamily, version: nil, companions: [], companionBytes: 0) }
-      // A VAE alone in a layout nothing converts yet: said before gigabytes are downloaded.
-      if let problem = (try? SafetensorsHeader.read(standIn)).flatMap(\.self).flatMap(VAEImporter.unsupportedProblem(header:)) {
+      // A VAE alone: what it's for, or why it can't be imported, said before gigabytes are downloaded.
+      switch await ModelLibrary.linkVAEInspection(standIn) {
+      case .fits(_, _, let family)?:
+        return .detected(family: "VAE for \(family)", version: nil, companions: [], companionBytes: 0)
+      case .problem(let problem)?:
         return .problem(problem)
+      case nil:
+        break
       }
       switch await ModelLibrary.inspectedVersion(of: standIn) {
       case .success(let version):

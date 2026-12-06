@@ -1,43 +1,132 @@
 @preconcurrency import Diffusion
+@preconcurrency import Fickling
 import Foundation
 @preconcurrency import ModelOp
 @preconcurrency import ModelZoo
 @preconcurrency import NNC
+import Synchronization
+import ZIPFoundation
 
-/// Converts one family's VAE from a safetensors layout into the engine's format, for
-/// `VAEImporter`. Each family's layout needs its own tensor mapping, so a family is importable
-/// from safetensors once it has one here (`VAEImporter.converters`).
+/// What a `VAEConverter` makes of a file in a layout it reads.
+nonisolated enum VAEConversionMatch: Sendable {
+  /// A VAE for the model families of `versions`, with `modifier` when it decodes differently
+  /// (Qwen Image Layered's transparent decoder). `family` names them for messages.
+  case fits(versions: [ModelVersion], modifier: SamplerModifier, family: String)
+  /// A VAE this converter recognizes but can't convert, and why.
+  case problem(String)
+}
+
+/// Converts VAE files in a third-party layout (safetensors, or a PyTorch pickle) into the engine's
+/// format, for `VAEImporter`.
 nonisolated protocol VAEConverter: Sendable {
-  /// A model family whose VAE architecture the converted file fits.
-  var version: ModelVersion { get }
-  /// Whether `url` is in the layout this converter reads.
-  func accepts(_ url: URL) -> Bool
-  /// Writes the converted VAE at `path`, under a temporary name that `verify` gets before the
-  /// file takes its own; never replaces a file already at `path`.
-  func convert(_ url: URL, to path: String, verify: (String) throws -> Void, progress: @escaping (Float) -> Void) throws
+  /// What `url` is, nil when it isn't a VAE in a layout this converter reads.
+  func inspect(_ url: URL) -> VAEConversionMatch?
+  /// Writes the converted VAE for `candidate`'s family at `path`, under a temporary name that
+  /// `verify` gets before the file takes its own; never replaces a file already at `path`.
+  /// `latentStatistics` are the latents' mean and standard deviation the engine decodes the
+  /// family with, when it has its own.
+  func convert(
+    _ url: URL, for candidate: VAEImporter.Candidate, latentStatistics: VAEImporter.LatentStatistics?, to path: String,
+    verify: (String) throws -> Void, progress: @escaping (Float) -> Void
+  ) throws
 }
 
 /// MiniMax H3 Image's VAE as ComfyUI ships it, MiniMax's or another with its tensor names and
-/// shapes (ostris's fine-tune).
+/// shapes (ostris's fine-tune), or in diffusers' names (`H3ImageVAEImporter.Source`).
 nonisolated struct H3ImageVAEConverter: VAEConverter {
-  var version: ModelVersion { .minimaxH3Image }
+  func inspect(_ url: URL) -> VAEConversionMatch? {
+    H3ImageVAEImporter.isVAE(url)
+      ? .fits(versions: [.minimaxH3Image], modifier: .none, family: ModelZoo.humanReadableNameForVersion(.minimaxH3Image))
+      : nil
+  }
 
-  func accepts(_ url: URL) -> Bool { H3ImageVAEImporter.isVAE(url) }
-
-  func convert(_ url: URL, to path: String, verify: (String) throws -> Void, progress: @escaping (Float) -> Void) throws {
+  func convert(
+    _ url: URL, for _: VAEImporter.Candidate, latentStatistics _: VAEImporter.LatentStatistics?, to path: String,
+    verify: (String) throws -> Void, progress: @escaping (Float) -> Void
+  ) throws {
     try H3ImageVAEImporter.convert(url, to: path, verify: verify, progress: progress)
   }
 }
 
+/// Every family the engine's `AutoencoderImporter` converts (ModelOp, AutoencoderImporter.swift):
+/// KL-f8 with 4, 16 and 32 latent channels (Stable Diffusion and SDXL, SD3 and FLUX.1, FLUX.2),
+/// Wan 2.1 and 2.2, Hunyuan Video, LTX-2 and LTX-2.3, and Stable Cascade's stage A, in their
+/// original names (and ComfyUI's, which for these are the same or LDM's, for Hunyuan), from
+/// safetensors or a PyTorch pickle. Only a file that holds a VAE alone is one: a whole checkpoint
+/// has a VAE inside it too, and goes to the model importer.
+nonisolated struct EngineVAEConverter: VAEConverter {
+  func inspect(_ url: URL) -> VAEConversionMatch? {
+    guard let names = VAEImporter.tensorNames(of: url), VAEImporter.holdsVAEAlone(names) else { return nil }
+    let detection: AutoencoderImporter.Detection?
+    do {
+      detection = try AutoencoderImporter.detect(filePath: url.path)
+    } catch {
+      return .problem(VAEImporter.message(for: error, candidate: nil))
+    }
+    guard let detection else {
+      return .problem(
+        "This VAE's layout isn't one Atelier can convert. A VAE already in Draw Things' format (an s4nnc .ckpt) can be imported.")
+    }
+    let family = VAEImporter.familyName(of: detection.architecture, isTransparent: detection.isTransparent)
+    guard detection.isConvertible else {
+      return .problem(VAEImporter.layoutProblem(detection.layout, family: family))
+    }
+    return .fits(versions: detection.versions, modifier: detection.isTransparent ? .qwenimageLayered : .none, family: family)
+  }
+
+  func convert(
+    _ url: URL, for candidate: VAEImporter.Candidate, latentStatistics: VAEImporter.LatentStatistics?, to path: String,
+    verify: (String) throws -> Void, progress: @escaping (Float) -> Void
+  ) throws {
+    let fileManager = FileManager.default
+    guard !fileManager.fileExists(atPath: path) else { throw VAEImporter.ImportError.exists((path as NSString).lastPathComponent) }
+    // The engine writes `<destination>.part` and moves it to its destination once it reads back,
+    // so its destination is this conversion's temporary name, which `verify` checks before the file
+    // takes its own.
+    let partial = path + ".part"
+    try? fileManager.removeItem(atPath: partial)
+    let access = ScopedAccess(url)
+    defer { withExtendedLifetime(access) {} }
+    let importer = AutoencoderImporter(
+      filePath: url.path, version: candidate.version, modifier: candidate.modifier == .qwenimageLayered ? .qwenimageLayered : .none)
+    do {
+      let conversion: AutoencoderImporter.Conversion
+      do {
+        conversion = try importer.import(to: partial, reference: candidate.referencePath, progress: progress)
+      } catch {
+        throw VAEImporter.ImportError.conversion(VAEImporter.message(for: error, candidate: candidate))
+      }
+      if let statistics = conversion.batchNormStatistics, let latentStatistics,
+         let problem = VAEImporter.batchNormProblem(mean: statistics.mean, variance: statistics.variance, expected: latentStatistics)
+      {
+        throw VAEImporter.ImportError.conversion(problem)
+      }
+      try verify(partial)
+      // moveItem fails rather than replace a file that appeared meanwhile.
+      try fileManager.moveItem(atPath: partial, toPath: path)
+    } catch {
+      try? fileManager.removeItem(atPath: partial)
+      throw error
+    }
+  }
+}
+
 /// Imports a VAE file as an alternative VAE: one already in the engine's format (an s4nnc store)
-/// is copied, a safetensors one in a layout a `VAEConverter` reads is converted. Either way the
+/// is copied, a safetensors or PyTorch one in a layout a `VAEConverter` reads is converted. Either way the
 /// result must have the decoder (and the encoder, if it has one) of a VAE in the models folders,
 /// tensor for tensor (`VAESignature`), which is also how the VAE setting decides a file fits a
 /// model. The file goes in under a name of its own (`fileName(for:taken:)`), never a name a model
 /// specification gives its VAE, so it can't take the place of a model's own VAE.
 nonisolated enum VAEImporter {
-  /// The families importable from safetensors, by the converter that reads their layout.
-  static let converters: [any VAEConverter] = [H3ImageVAEConverter()]
+  /// The converters for files not in the engine's format, asked in turn.
+  static let converters: [any VAEConverter] = [H3ImageVAEConverter(), EngineVAEConverter()]
+
+  /// The latents' per-channel mean and standard deviation the engine decodes a family's latents
+  /// with (`ModelZoo.latentsScalingForModel`).
+  struct LatentStatistics: Hashable, Sendable {
+    var mean: [Float]
+    var std: [Float]
+  }
 
   /// A family a VAE file can be imported for.
   struct Candidate: Hashable, Sendable, Identifiable {
@@ -78,6 +167,10 @@ nonisolated enum VAEImporter {
     case incomplete
     case exists(String)
     case missingTensorData(String)
+    /// A conversion failed or was refused, with the reason in words.
+    case conversion(String)
+    /// Another import is writing the same file.
+    case busy(String)
 
     var errorDescription: String? {
       switch self {
@@ -87,6 +180,8 @@ nonisolated enum VAEImporter {
       case .exists(let file): "\(file) is already in the models folder, and an import never replaces a file."
       case .missingTensorData(let file):
         "\(file) keeps its weights in \(file)-tensordata beside it, which couldn't be read. Keep the two files together; on iPad, pick both of them."
+      case .conversion(let message): message
+      case .busy(let file): "Another import is writing \(file) right now."
       }
     }
   }
@@ -121,29 +216,48 @@ nonisolated enum VAEImporter {
   /// What `url` is as a VAE, against the VAEs in the models folders (`references`). Reads the
   /// file's header or tensor table, so off the main actor.
   static func inspect(_ url: URL, references: [Candidate], families: VAEFamilies) -> Inspection {
-    let pathExtension = url.pathExtension.lowercased()
-    if pathExtension == "safetensors" {
-      if let index = converters.firstIndex(where: { $0.accepts(url) }) {
-        let version = converters[index].version
-        let architecture = families.architecture(of: version)
-        let candidates = withSiblings(unique(references.filter { $0.architecture == architecture }), families: families)
-        guard !candidates.isEmpty else {
-          let family = ModelZoo.humanReadableNameForVersion(version)
-          return .problem("This is a \(family) VAE. It can be imported once a \(family) model's own VAE is in a models folder.")
-        }
+    let access = ScopedAccess(url)
+    defer { withExtendedLifetime(access) {} }
+    if isEngineStore(url) {
+      guard let signature = VAESignature.read(path: url.path) else { return .notVAE }
+      let candidates = matches(signature, references: references, families: families)
+      if candidates.isEmpty {
+        return looksLikeVAE(signature)
+          ? .problem("This VAE doesn't fit any model whose own VAE is in a models folder: its tensors match none of theirs.")
+          : .notVAE
+      }
+      return .vae(.engine, candidates: candidates)
+    }
+    for (index, converter) in converters.enumerated() {
+      switch converter.inspect(url) {
+      case nil:
+        continue
+      case .problem(let problem):
+        return .problem(problem)
+      case .fits(let versions, let modifier, let family):
+        let candidates = candidates(for: versions, modifier: modifier, references: references, families: families)
+        guard !candidates.isEmpty else { return .problem(noReferenceProblem(family: family, versions: versions)) }
         return .vae(.converted(index), candidates: candidates)
       }
-      guard let header = try? SafetensorsHeader.read(url) else { return .notVAE }
-      return unsupportedProblem(header: header).map(Inspection.problem) ?? .notVAE
     }
-    guard isEngineStore(url), let signature = VAESignature.read(path: url.path) else { return .notVAE }
-    let candidates = matches(signature, references: references, families: families)
-    if candidates.isEmpty {
-      return looksLikeVAE(signature)
-        ? .problem("This VAE doesn't fit any model whose own VAE is in a models folder: its tensors match none of theirs.")
-        : .notVAE
-    }
-    return .vae(.engine, candidates: candidates)
+    return .notVAE
+  }
+
+  /// The references of the families a converted VAE is for (`versions`, decoding with `modifier`),
+  /// one per architecture, with the architectures sharing their network (`withSiblings`).
+  static func candidates(
+    for versions: [ModelVersion], modifier: SamplerModifier, references: [Candidate], families: VAEFamilies
+  ) -> [Candidate] {
+    let architectures = Set(versions.compactMap { families.architecture(of: $0, modifier: modifier) })
+    return withSiblings(unique(references.filter { architectures.contains($0.architecture) }), families: families)
+  }
+
+  /// Why a VAE of `family` can't be imported yet: no model of it has its own VAE in a models
+  /// folder, which the converted file is checked against (and for LTX-2, completed from).
+  static func noReferenceProblem(family: String, versions: [ModelVersion]) -> String {
+    let problem = "This is a \(family) VAE. It can be imported once a \(family) model's own VAE is in a models folder."
+    guard versions.contains(where: { [.ltx2, .ltx2_3].contains($0) }) else { return problem }
+    return problem + " Its audio decoder and vocoder come from that VAE."
   }
 
   /// The references `signature` can stand in for, one per architecture, with the architectures
@@ -193,46 +307,155 @@ nonisolated enum VAEImporter {
     }
   }
 
-  /// Why a safetensors file that holds only a VAE can't be imported: its family's layout has no
-  /// converter yet. Nil for a file that isn't a VAE alone (a model checkpoint, which has a VAE
-  /// inside it, goes on to the model importer).
-  static func unsupportedProblem(header: [String: Any]) -> String? {
-    var shapes: [String: [Int]] = [:]
-    for (key, value) in header where key != "__metadata__" {
-      var name = key
-      for prefix in ["first_stage_model.", "vae."] where name.hasPrefix(prefix) { name.removeFirst(prefix.count) }
-      shapes[name] = ((value as? [String: Any])?["shape"] as? [NSNumber])?.map(\.intValue) ?? []
+  /// What a link's file is as a VAE, from a stand-in with its header and no weights
+  /// (`LinkDownload`): a family to import it for, a reason it can't be, or nil when it isn't a VAE
+  /// a converter reads.
+  static func linkInspection(_ url: URL) -> VAEConversionMatch? {
+    for converter in converters {
+      if let match = converter.inspect(url) { return match }
     }
+    return nil
+  }
+
+  // MARK: - Third-party files
+
+  /// The tensor names in a safetensors file or a PyTorch zip pickle, nil for anything else. Reads
+  /// the header or the pickle, not the weights.
+  static func tensorNames(of url: URL) -> [String]? {
+    if let header = try? SafetensorsHeader.read(url) {
+      return header.keys.filter { $0 != "__metadata__" }
+    }
+    guard let zip = Archive(url: url, accessMode: .read), let root = try? Interpreter.unpickle(zip: zip) else { return nil }
+    // As AutoencoderImporter.load reads a pickle: the state dict, or the root object itself.
+    let dictionary = root["state_dict"] as? Interpreter.Dictionary ?? root["module"] as? Interpreter.Dictionary ?? root
+    var names: [String] = []
+    dictionary.forEach { key, value in
+      if value is TensorDescriptor { names.append(key) }
+    }
+    return names
+  }
+
+  /// Whether `names` are a VAE's alone: every name, without the prefixes a VAE has inside a
+  /// checkpoint or a trainer's save (as `AutoencoderImporter` strips them), starts with a part a VAE
+  /// has. A model checkpoint also has its diffusion model and text encoder, and isn't one.
+  static func holdsVAEAlone(_ names: [String]) -> Bool {
+    let stripsModel = !names.isEmpty && names.allSatisfy { $0.hasPrefix("model.") }
     let roots: Set = [
       "encoder", "decoder", "quant_conv", "post_quant_conv", "conv1", "conv2", "bn", "latents_mean", "latents_std",
-      "per_channel_statistics",
+      "per_channel_statistics", "model_ema", "in_block", "down_blocks", "up_blocks", "out_block", "vquantizer",
     ]
-    guard shapes.keys.contains(where: { $0.hasPrefix("decoder.") }),
-          shapes.keys.allSatisfy({ roots.contains(String($0.split(separator: ".").first ?? "")) })
-    else { return nil }
-    let ckptHint = "A VAE already in Draw Things' format (.ckpt) can be imported."
-    if shapes["decoder.x_embedder.weight"] != nil, shapes.keys.contains(where: { $0.hasPrefix("decoder.transformer_blocks.") }) {
-      return "MiniMax H3 Image VAEs in the diffusers layout can't be converted yet; the ComfyUI layout (one file, with to_qkv tensors) can. \(ckptHint)"
+    var hasDecoder = false
+    for name in names {
+      var name = stripsModel ? String(name.dropFirst("model.".count)) : name
+      for prefix in ["first_stage_model.", "vae."] where name.hasPrefix(prefix) { name.removeFirst(prefix.count) }
+      let root = String(name.split(separator: ".", maxSplits: 1).first ?? "")
+      guard roots.contains(root) else { return false }
+      if root == "decoder" || root == "up_blocks" { hasDecoder = true }
     }
-    var family: String?
-    if let conv = shapes["decoder.conv_in.weight"], conv.count == 4 {
-      family = switch conv[1] {
-      case 4: "Stable Diffusion and SDXL"
-      case 16: "SD3 and FLUX.1"
-      case 32: "FLUX.2"
-      default: nil
+    return hasDecoder
+  }
+
+  /// The model families a VAE architecture of the engine's converter decodes for, readable.
+  static func familyName(of architecture: AutoencoderImporter.Architecture, isTransparent: Bool = false) -> String {
+    switch architecture {
+    case .klF8(4): "Stable Diffusion and SDXL"
+    case .klF8(16): "SD3 and FLUX.1"
+    case .klF8(32): "FLUX.2"
+    case .klF8(let channels): "KL-f8 (\(channels) channels)"
+    case .wan2_1: isTransparent ? "Qwen Image Layered" : "Wan 2.1, Qwen Image and Krea 2"
+    case .wan2_2: "Wan 2.2"
+    case .hunyuanVideo: "Hunyuan Video"
+    case .ltx2: "LTX-2"
+    case .ltx2_3: "LTX-2.3"
+    case .wurstchenStageA: "Stable Cascade"
+    }
+  }
+
+  /// Why a VAE in `layout` can't be converted.
+  static func layoutProblem(_ layout: AutoencoderImporter.Layout, family: String) -> String {
+    switch layout {
+    case .twoDimensional:
+      "This copy of the \(family) VAE has its 3D convolutions cut down to 2D, which Atelier can't convert. Use the original or ComfyUI file."
+    default:
+      "This copy of the \(family) VAE uses the diffusers layout, which Atelier can't convert for it. Use the original or ComfyUI file."
+    }
+  }
+
+  /// `error` from `AutoencoderImporter` in words, for a conversion for `candidate` (nil while
+  /// inspecting).
+  static func message(for error: Error, candidate: Candidate?) -> String {
+    let family = candidate?.family
+    let reference = candidate?.reference
+    func listed(_ names: [String]) -> String {
+      let shown = names.prefix(3).joined(separator: ", ")
+      return names.count > 3 ? "\(shown) and \(names.count - 3) more" : shown
+    }
+    func shape(_ dimensions: [Int]) -> String { dimensions.map(String.init).joined(separator: "×") }
+    let against = reference ?? "the model's own VAE"
+    guard let error = error as? AutoencoderImporter.Error else {
+      return "The VAE couldn't be read: \(error.localizedDescription)"
+    }
+    switch error {
+    case .unsupportedVersion(let version):
+      return "Atelier can't convert VAEs for \(ModelZoo.humanReadableNameForVersion(version))."
+    case .notAnAutoencoder:
+      return "This file isn't a VAE Atelier can convert."
+    case .architectureMismatch(let detected):
+      if let candidate, AutoencoderImporter.Architecture(version: candidate.version) == detected {
+        return candidate.modifier == .qwenimageLayered
+          ? "This VAE's decoder has no alpha channel, so it isn't a VAE for Qwen Image Layered."
+          : "This VAE's decoder has an alpha channel (Qwen Image Layered's), so it isn't a VAE for \(candidate.family)."
       }
-    } else if let conv = shapes["decoder.conv1.weight"], conv.count == 5 {
-      family = switch conv[1] {
-      case 16: "Wan 2.1, Qwen Image and Krea 2"
-      case 48: "Wan 2.2"
-      default: nil
+      return "This is a \(familyName(of: detected)) VAE, not one for \(family ?? "this family")."
+    case .layoutNotSupported(let layout):
+      return layoutProblem(layout, family: family ?? "this")
+    case .duplicateTensor(let name):
+      return "The file has the tensor \(name) twice, under two names."
+    case .unmappedTensors(let names):
+      return "The VAE has tensors Atelier doesn't know how to convert: \(listed(names))."
+    case .destinationExists:
+      return "A file with the VAE's name is already there, and an import never replaces one."
+    case .referenceNotReadable:
+      return "\(against), the VAE it's converted against, couldn't be read."
+    case .shapeMismatch(let name, let expected, let actual):
+      return "The tensor \(name) is \(shape(actual)), where \(against) has \(shape(expected)): it's a different network."
+    case .unexpectedTensor(let name):
+      return "The converted tensor \(name) isn't in \(against): it's a different network."
+    case .missingDecoderWeights(let names):
+      return "The VAE is missing decoder tensors: \(listed(names))."
+    case .incompleteEncoder(let names):
+      return "The VAE's encoder is incomplete, missing \(listed(names))."
+    case .verificationFailed(let name):
+      return "The converted VAE didn't read back into the engine's network (\(name))."
+    case .tensorWritesFailed:
+      return "Writing the converted VAE failed."
+    }
+  }
+
+  /// Why a FLUX.2 VAE's latent batch norm (`bn.running_mean`, `bn.running_var`) can't be
+  /// imported: the engine doesn't read it from the file but decodes with the family's own
+  /// statistics (`ModelZoo.latentsScalingForModel`, whose standard deviation is
+  /// √(running_var + 1e-4), FLUX.2's batch-norm epsilon), so a VAE trained with others would decode
+  /// latents in the wrong scale. Differences within 1% of a channel's standard deviation are a
+  /// copy's rounding (BF16 keeps about 0.4%). Nil when the statistics are the family's.
+  static func batchNormProblem(mean: [Float], variance: [Float], expected: LatentStatistics) -> String? {
+    let matches = mean.count == expected.mean.count && variance.count == expected.std.count
+      && zip(zip(mean, variance), zip(expected.mean, expected.std)).allSatisfy { file, stock in
+        let std = (file.1 + 1e-4).squareRoot()
+        return abs(file.0 - stock.0) <= 0.01 * stock.1 && abs(std - stock.1) <= 0.01 * stock.1
       }
-    }
-    guard let family else {
-      return "This VAE's .safetensors layout can't be converted yet. \(ckptHint)"
-    }
-    return "\(family) VAEs can't be converted from .safetensors yet. \(ckptHint)"
+    return matches
+      ? nil
+      : "This VAE was trained with its own latent statistics (bn.running_mean and bn.running_var), and the engine decodes with the model's own, so its images would come out wrong."
+  }
+
+  /// The latent statistics the engine decodes `version`'s latents with, nil when it has none of
+  /// its own (`ModelZoo.latentsScalingForModel` reads them from a model's specification).
+  @MainActor static func latentStatistics(of version: ModelVersion) -> LatentStatistics? {
+    guard let file = ModelZoo.availableSpecifications.first(where: { $0.version == version })?.file else { return nil }
+    let scaling = ModelZoo.latentsScalingForModel(file)
+    guard let mean = scaling.mean, let std = scaling.std else { return nil }
+    return LatentStatistics(mean: mean, std: std)
   }
 
   // MARK: - Writing
@@ -264,19 +487,27 @@ nonisolated enum VAEImporter {
   /// decodes with, then moved into place. s4nnc's writes don't report a tensor they skip, so the
   /// read-back is what says the file is whole. Never replaces a file.
   static func write(
-    _ source: URL, format: Format, referencePath: String, to path: String, progress: @escaping (Float) -> Void
+    _ source: URL, format: Format, candidate: Candidate, latentStatistics: LatentStatistics? = nil, to path: String,
+    progress: @escaping (Float) -> Void
   ) throws {
     let fileManager = FileManager.default
     let name = (path as NSString).lastPathComponent
+    guard writing.withLock({ $0.insert(path).inserted }) else { throw ImportError.busy(name) }
+    defer { _ = writing.withLock { $0.remove(path) } }
     guard !fileManager.fileExists(atPath: path), !fileManager.fileExists(atPath: path + "-tensordata") else {
       throw ImportError.exists(name)
     }
+    let access = ScopedAccess(source)
+    defer { withExtendedLifetime(access) {} }
+    let referencePath = candidate.referencePath
     guard let reference = VAESignature.cached(path: referencePath) else {
       throw ImportError.referenceUnreadable((referencePath as NSString).lastPathComponent)
     }
     switch format {
     case .converted(let index):
-      try converters[index].convert(source, to: path, verify: { try verify($0, fits: reference, as: nil) }, progress: progress)
+      try converters[index].convert(
+        source, for: candidate, latentStatistics: latentStatistics, to: path, verify: { try verify($0, fits: reference, as: nil) },
+        progress: progress)
     case .engine:
       guard let expected = VAESignature.read(path: source.path) else { throw ImportError.notReadable }
       let partial = path + ".part"
@@ -321,6 +552,9 @@ nonisolated enum VAEImporter {
       }
     }
   }
+
+  /// The files being written now, so two imports never write one at a time.
+  private static let writing = Mutex<Set<String>>([])
 
   /// Throws unless the file at `path` can stand in for `reference`, and, when given, has exactly
   /// the tensors of `expected` (the file it was copied from).

@@ -9,7 +9,10 @@ import Foundation
 /// doesn't have it. This follows `convertMiniMaxH3ImageVAE()` in the engine's
 /// Apps/ModelConverter/Converter.swift, tensor for tensor: the encoder is the H3 video encoder
 /// (`MiniMaxH3VideoEncoder`, names `__video_encoder__[t-…]`, NCHW) and the decoder is
-/// `MiniMaxH3ImageDecoder`'s 24-layer, 1,024-wide ViT (`__video_decoder__[t-…]`, NHWC).
+/// `MiniMaxH3ImageDecoder`'s 24-layer, 1,024-wide ViT (`__video_decoder__[t-…]`, NHWC). The same
+/// VAE in diffusers' names (`AutoencoderKLMiniMaxH3Image`, a `vae/` folder's
+/// `diffusion_pytorch_model.safetensors`) is read through `Source`, which gives each ComfyUI name
+/// the diffusers tensors it was made from.
 nonisolated enum H3ImageVAEImporter {
   /// The file MiniMax H3 Image's specification names as its autoencoder.
   static let file = "minimax_h3_image_vae_f16.ckpt"
@@ -40,15 +43,116 @@ nonisolated enum H3ImageVAEImporter {
   static func isVAE(_ url: URL) -> Bool {
     guard url.pathExtension.lowercased() == "safetensors", let archive = SafeTensors(url: url)
     else { return false }
-    let states = archive.states
-    guard
-      ["decoder.transformer_blocks.0.attn.to_qkv.weight", "encoder.conv_in.weight",
-       "post_quant_conv.weight"].allSatisfy({ states[$0] != nil }),
-      states["decoder.transformer_blocks.\(layers - 1).attn.to_qkv.weight"] != nil,
-      states["decoder.transformer_blocks.\(layers).attn.to_qkv.weight"] == nil,
-      let embedder = states["decoder.x_embedder.weight"], embedder.shape.first == hiddenSize
-    else { return false }
-    return true
+    return Layout(archive.states) != nil
+  }
+
+  /// The two namings the VAE comes in, told apart by the decoder's attention: ComfyUI's one
+  /// `to_qkv` projection, diffusers' three.
+  enum Layout {
+    case comfyUI
+    case diffusers
+
+    init?(_ states: [String: TensorDescriptor]) {
+      let block = "decoder.transformer_blocks"
+      let last = layers - 1
+      func isDecoder(projection: String, embedder: String) -> Bool {
+        states["\(block).0.attn.\(projection).weight"] != nil
+          && states["\(block).\(last).attn.\(projection).weight"] != nil
+          && states["\(block).\(layers).attn.\(projection).weight"] == nil
+          && states[embedder]?.shape.first == hiddenSize
+      }
+      guard ["encoder.conv_in.weight", "post_quant_conv.weight"].allSatisfy({ states[$0] != nil }) else { return nil }
+      if isDecoder(projection: "to_qkv", embedder: "decoder.x_embedder.weight") {
+        self = .comfyUI
+      } else if isDecoder(projection: "to_q", embedder: "decoder.proj_in.weight"),
+                states["encoder.down_blocks.0.resnets.0.conv1.weight"] != nil
+      {
+        self = .diffusers
+      } else {
+        return nil
+      }
+    }
+  }
+
+  /// The VAE's tensors under ComfyUI's names, whichever naming the file has. Diffusers splits the
+  /// decoder's `to_qkv` into `to_q`, `to_k` and `to_v` (ComfyUI's rows are grouped by head: each
+  /// head's 64 query, key and value rows in turn), and orders the feed-forward's first projection
+  /// [up; gate] where ComfyUI has [gate; up]; everything else is a rename. Checked tensor for
+  /// tensor against ostris's fine-tune, which comes in both.
+  struct Source {
+    let archive: SafeTensors
+    let layout: Layout
+
+    init?(_ archive: SafeTensors) {
+      guard let layout = Layout(archive.states) else { return nil }
+      self.archive = archive
+      self.layout = layout
+    }
+
+    func contains(_ key: String) -> Bool {
+      layout == .comfyUI ? archive.states[key] != nil : archive.states[Self.diffusersName(key)] != nil
+    }
+
+    /// The tensor ComfyUI names `key`, as FP32 values and a shape.
+    func read(_ key: String) throws -> (values: [Float], shape: [Int]) {
+      guard layout == .diffusers else { return try load(key) }
+      let parts = key.split(separator: ".").map(String.init)
+      if parts.count == 6, parts[0] == "decoder", parts[1] == "transformer_blocks", parts[3] == "attn", parts[4] == "to_qkv" {
+        let prefix = parts[0...3].joined(separator: ".")
+        let projections = try ["to_q", "to_k", "to_v"].map { try load("\(prefix).\($0).\(parts[5])") }
+        let columns = projections[0].values.count / hiddenSize
+        var values = [Float]()
+        values.reserveCapacity(3 * projections[0].values.count)
+        for head in 0..<(hiddenSize / 64) {
+          for projection in projections {
+            values.append(contentsOf: projection.values[(head * 64 * columns)..<((head + 1) * 64 * columns)])
+          }
+        }
+        var shape = projections[0].shape
+        shape[0] *= 3
+        return (values, shape)
+      }
+      let loaded = try load(Self.diffusersName(key))
+      if parts.count == 6, parts[0] == "decoder", parts[4] == "w1" {
+        let half = loaded.values.count / 2
+        return (Array(loaded.values[half...] + loaded.values[..<half]), loaded.shape)
+      }
+      return loaded
+    }
+
+    private func load(_ name: String) throws -> (values: [Float], shape: [Int]) {
+      guard let descriptor = archive.states[name] else { throw Error.missingTensor(name) }
+      let tensor = try archive.with(descriptor) { Tensor<Float>(from: $0).toCPU() }
+      let count = tensor.shape.reduce(1, *)
+      let values = tensor.withUnsafeBytes {
+        Array(UnsafeBufferPointer(start: $0.baseAddress!.assumingMemoryBound(to: Float.self), count: count))
+      }
+      return (values, Array(tensor.shape))
+    }
+
+    /// Diffusers' name for a tensor ComfyUI names `key`, but for the decoder's `to_qkv`, which is
+    /// three tensors there.
+    static func diffusersName(_ key: String) -> String {
+      var parts = key.split(separator: ".").map(String.init)
+      if parts.count > 2, parts[0] == "decoder", parts[1] == "x_embedder" {
+        parts[1] = "proj_in"
+      } else if parts.count == 6, parts[0] == "decoder", parts[1] == "transformer_blocks" {
+        switch (parts[3], parts[4]) {
+        case ("attn", "to_out"): parts.insert("0", at: 5)
+        case ("ff", "w1"): parts.replaceSubrange(4...4, with: ["net", "0", "proj"])
+        case ("ff", "w2"): parts.replaceSubrange(4...4, with: ["net", "2"])
+        default: break
+        }
+      } else if parts.count > 4, parts[0] == "encoder", parts[1] == "down" {
+        if parts[3] == "block" {
+          if parts[5] == "nin_shortcut" { parts[5] = "conv_shortcut" }
+          parts.replaceSubrange(1...3, with: ["down_blocks", parts[2], "resnets"])
+        } else if parts[3] == "downsample" {
+          parts.replaceSubrange(1...3, with: ["down_blocks", parts[2], "downsamplers", "0"])
+        }
+      }
+      return parts.joined(separator: ".")
+    }
   }
 
   /// A VAE to pick up with `model`, in the model file's folder, or in a `vae` folder beside it or
@@ -94,11 +198,11 @@ nonisolated enum H3ImageVAEImporter {
   ) throws {
     let fileManager = FileManager.default
     guard !fileManager.fileExists(atPath: path) else { throw Error.alreadyInstalled }
-    guard let archive = SafeTensors(url: url) else { throw Error.notVAE }
+    guard let archive = SafeTensors(url: url), let source = Source(archive) else { throw Error.notVAE }
     let partial = path + ".part"
     try? fileManager.removeItem(atPath: partial)
     do {
-      try write(archive, to: partial, progress: progress)
+      try write(source, to: partial, progress: progress)
       try verify(partial)
       // moveItem fails rather than replace a file that appeared meanwhile.
       try fileManager.moveItem(atPath: partial, toPath: path)
@@ -108,17 +212,12 @@ nonisolated enum H3ImageVAEImporter {
     }
   }
 
-  private static func write(_ archive: SafeTensors, to path: String, progress: (Float) -> Void) throws {
-    func read(_ key: String) throws -> Tensor<Float> {
-      guard let descriptor = archive.states[key] else { throw Error.missingTensor(key) }
-      return try archive.with(descriptor) { Tensor<Float>(from: $0).toCPU() }
+  private static func write(_ source: Source, to path: String, progress: (Float) -> Void) throws {
+    func read(_ key: String) throws -> (values: [Float], shape: [Int]) {
+      try source.read(key)
     }
-    func values(_ tensor: Tensor<Float>) -> [Float] {
-      let count = tensor.shape.reduce(1, *)
-      return tensor.withUnsafeBytes {
-        Array(UnsafeBufferPointer(
-          start: $0.baseAddress!.assumingMemoryBound(to: Float.self), count: count))
-      }
+    func values(_ tensor: (values: [Float], shape: [Int])) -> [Float] {
+      tensor.values
     }
     func tensor(_ values: [Float], format: TensorFormat, shape: [Int]) -> Tensor<Float16> {
       precondition(values.count == shape.reduce(1, *))
@@ -169,7 +268,7 @@ nonisolated enum H3ImageVAEImporter {
             try encoder("conv1", index, "\(prefix).conv1")
             try encoder("norm2", index, "\(prefix).norm2", norm: true)
             try encoder("conv2", index, "\(prefix).conv2")
-            if archive.states["\(prefix).nin_shortcut.weight"] != nil {
+            if source.contains("\(prefix).nin_shortcut.weight") {
               try encoder("nin_shortcut", shortcuts, "\(prefix).nin_shortcut")
               shortcuts += 1
             }

@@ -61,6 +61,8 @@ Sources/Atelier/History/     | ProjectDeletionTests,ClipSoundTests,HistoryGraphT
 Sources/Atelier/Inspector/   | SizePresetTests,PresetImportTests | --inspector-check
 Sources/Atelier/Library/VAE  | VAEImporterTests,VAEArchitectureTests,VAEChoicesTests,H3ImageVAEImporterTests | --vae-check,--library-check
 Sources/Atelier/Library/ModelLibrary+VAEs.swift | VAEImporterTests,VAEArchitectureTests,ModelRegistryTests | --vae-check,--library-check
+Sources/Atelier/Library/H3ImageVAEImporter.swift | H3ImageVAEImporterTests,VAEImporterTests | --vae-check,--library-check
+Sources/Atelier/Library/LinkDownload.swift | HuggingFaceLinkTests,VAEImporterTests | --hf-link-check
 Sources/Atelier/Library/ModelRegistry.swift | ModelRegistryTests,ModelRegistryMigrationTests,DrawThingsListsTests,VAEArchitectureTests | --registry-check,--vae-check
 Sources/Atelier/Library/     | Hadamard8Tests,H3ImageVAEImporterTests,EightBitSHRepairTests,ModelFileChecksTests,DrawThingsImportTests,LoRACopiesTests,H3VideoVariantTests,MOSSImportTests,ModelMoveTests,LibraryBatchTests,ModelFolderTests,OrphanTests,HuggingFaceLinkTests,SafetensorsMergeTests,LoRAVersionsTests | --library-check,--model-folders-check,--model-move-check,--library-batch-check,--add-folder-check,--catalog-retry-check,--hf-link-check,--registry-check
 Sources/Atelier/Projects/    | ProjectMappingTests,MediaTests,MediaReferenceTests,MediaRecordTests,ProjectCompactionTests,ProjectFilesTests,EditProjectDataTests,ClipDeleteTests,InputEntryTests,EntryTreeFuzzTests,MaskMemoryTests,HistoryGraphTests | --project-check,--delete-project-check,--input-entries-check,--compact-check,--project-pin-check

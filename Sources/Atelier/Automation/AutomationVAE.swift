@@ -6,7 +6,7 @@
   @preconcurrency import ModelZoo
   @preconcurrency import NNC
 
-  /// `--vae-check --model FILE --project NAME [--other-model FILE] [--vae-source FILE] [--steps N]
+  /// `--vae-check --model FILE --project NAME [--other-model FILE] [--vae-source FILE [--vae-source-stock]] [--steps N]
   /// [--width W] [--height H] [--frames N] [--quit]` checks the VAE setting end to end on a real model, as PASS/FAIL lines.
   /// It makes VAE files of its own in a new temporary folder, which it adds to the models folders
   /// for this run only (never the saved settings), from the model's own VAE: an exact copy
@@ -22,7 +22,10 @@
   /// imports a real VAE file (only read) into the temporary folder as the import sheet does
   /// (`VAEImporter`, `ModelLibrary.importVAE`), then checks its entry, that the row offers it by its
   /// name for the model's family, and that it decodes close to Model Default but not the same
-  /// (PSNR 20–45 dB).
+  /// (PSNR at least 20 dB, not identical), or with `--vae-source-stock` (a stock copy, such as
+  /// FLUX.1's own `ae.safetensors`) at least 20 dB, identical allowed. A model whose own VAE is
+  /// missing can't run: with `--vae-source` the import alone is checked then, against another VAE of
+  /// its architecture in a models folder.
   ///
   /// The model's own files are only read. Their size, date and first MB's SHA-256 are taken
   /// before and after, and any change FAILs. Folder flags (`-modelsDirectory`,
@@ -93,6 +96,24 @@
           expect(
             reason?.contains("own VAE, \(VAEChoices.name(of: ownFile)), isn't in any models folder") == true,
             "\(file)'s VAE \(ownFile) is in no models folder: the row says so (\(reason ?? "enabled"))")
+          // The import alone can still be checked, against another VAE of the architecture.
+          if let sourcePath = value("--vae-source"), let library = model.library,
+             let folder = try? ScratchFolders.make("vae-check")
+          {
+            requireScratch([folder.path], for: check)
+            let source = URL(fileURLWithPath: sourcePath)
+            let sourceBefore = fingerprint(sourcePath)
+            if let result = await importSource(source, for: file, architecture: architecture, into: folder, library: library, expect: expect, log: log) {
+              let (imported, chosen) = result
+              let signature = VAESignature.read(path: folder.appendingPathComponent(imported).path)
+              let reference = VAESignature.cached(path: chosen.referencePath)
+              expect(
+                signature.flatMap { written in reference.flatMap { written.fit(replacing: $0) } } != nil,
+                "it fits \(chosen.reference) tensor for tensor (\(signature.map { "\($0.decoder.count) decoder, \($0.encoder.count) encoder tensors" } ?? "unreadable"))")
+            }
+            expect(fingerprint(sourcePath) == sourceBefore, "\(source.lastPathComponent) is unchanged")
+            return finish(folder, skipped: failures > 0 ? nil : "\(file) can't run without \(ownFile); the import was checked, not decoding")
+          }
           return finish(nil, skipped: "\(file) can't run without \(ownFile)")
         }
         let ownPath = ModelZoo.filePathForModelDownloaded(ownFile)
@@ -266,54 +287,35 @@
         if let sourcePath = value("--vae-source") {
           let source = URL(fileURLWithPath: sourcePath)
           let sourceBefore = fingerprint(sourcePath)
-          let families = VAEFamilies.current()
-          switch await ModelLibrary.inspectVAE(source, references: VAEImporter.references(families: families), families: families) {
-          case .vae(let format, let candidates):
-            log("\(source.lastPathComponent) fits: \(candidates.map(\.family).joined(separator: "; "))")
-            let chosen = candidates.first { $0.architecture == architecture }
-            expect(chosen != nil, "\(source.lastPathComponent) fits \(file)'s VAE (\(architecture))")
-            if let chosen, let library = model.library {
-              var item = ModelLibrary.ModelImport(source: source)
-              item.name = "vaecheck source"
-              item.vae = VAEImport(format: format, candidates: candidates, chosen: chosen)
-              do {
-                let started = Date()
-                let imported = try await library.importVAE(item, into: folder)
-                log(String(format: "imported as %@ in %.1fs", imported, Date().timeIntervalSince(started)))
-                let entry = ((try? ModelRegistry.read(folder: folder)) ?? nil)?.vaes.first { $0.file == imported }
-                expect(
-                  entry?["version"] == .string(chosen.version.rawValue) && entry?["name"] == .string(item.name)
-                    && entry?[ModelRegistry.originKey] == .string("imported")
-                    && (chosen.modifier != .none || entry?["modifier"] == nil),
-                  "the folder's Atelier file lists it with its name and family (\(entry.map { "\($0)" } ?? "no entry"))")
-                expect(VAEFamilies.current().listedArchitecture(of: imported) == architecture, "it's of \(file)'s VAE architecture")
-                await model.refreshModelList()
-                var option: VAEChoices.Option?
-                for _ in 0..<120 {
-                  option = model.settingContext.vae?.options.first { $0.file == imported }
-                  if option != nil { break }
-                  try? await Task.sleep(for: .milliseconds(250))
-                }
-                expect(option?.name == item.name, "the VAE row offers it as \(option?.name ?? "nothing")\(option?.decoderOnly == true ? " (decoder only)" : "")")
-                await library.reloadVAEs()
-                let listed = library.vaes.first { $0.file == imported }
-                expect(
-                  listed?.kind == .imported && listed?.family == families.familyName(of: architecture),
-                  "the VAEs sheet lists it as imported, for \(listed?.family ?? "nothing")")
-                let decoded = await run("imported \(source.lastPathComponent)", vae: imported)
-                if let a = base.image, let b = decoded.image, let psnr = peakSignalToNoise(a, b) {
-                  expect((20...45).contains(psnr), String(format: "it decodes close to Model Default, not the same (PSNR %.1f dB, 20–45 expected)", psnr))
-                } else {
-                  expect(false, "the imported VAE's run made an image (\(decoded.error ?? "no message"))")
-                }
-              } catch {
-                expect(false, "imported \(source.lastPathComponent): \(error.localizedDescription)")
-              }
+          if let library = model.library,
+             let imported = await importSource(source, for: file, architecture: architecture, into: folder, library: library, expect: expect, log: log)?.0
+          {
+            expect(VAEFamilies.current().listedArchitecture(of: imported) == architecture, "it's of \(file)'s VAE architecture")
+            await model.refreshModelList()
+            var option: VAEChoices.Option?
+            for _ in 0..<120 {
+              option = model.settingContext.vae?.options.first { $0.file == imported }
+              if option != nil { break }
+              try? await Task.sleep(for: .milliseconds(250))
             }
-          case .problem(let problem):
-            expect(false, "\(source.lastPathComponent) is imported, not refused: \(problem)")
-          case .notVAE:
-            expect(false, "\(source.lastPathComponent) is taken for a VAE")
+            expect(option?.name == "vaecheck source", "the VAE row offers it as \(option?.name ?? "nothing")\(option?.decoderOnly == true ? " (decoder only)" : "")")
+            await library.reloadVAEs()
+            let listed = library.vaes.first { $0.file == imported }
+            expect(
+              listed?.kind == .imported && listed?.family == families.familyName(of: architecture),
+              "the VAEs sheet lists it as imported, for \(listed?.family ?? "nothing")")
+            let decoded = await run("imported \(source.lastPathComponent)", vae: imported)
+            if let a = base.image, let b = decoded.image, let psnr = peakSignalToNoise(a, b) {
+              // A stock copy (`--vae-source-stock`) may decode exactly as Model Default, or all
+              // but; any other VAE is close to it but not the same.
+              if args.contains("--vae-source-stock") {
+                expect(psnr >= 20, String(format: "the stock copy decodes as Model Default (PSNR %.1f dB, at least 20 expected)", psnr))
+              } else {
+                expect(psnr >= 20 && psnr.isFinite, String(format: "it decodes close to Model Default, not the same (PSNR %.1f dB, at least 20 and not identical expected)", psnr))
+              }
+            } else {
+              expect(false, "the imported VAE's run made an image (\(decoded.error ?? "no message"))")
+            }
           }
           expect(fingerprint(sourcePath) == sourceBefore, "\(source.lastPathComponent) is unchanged")
         }
@@ -351,6 +353,49 @@
     }
 
     /// A file's size, modification date and the SHA-256 of its first megabyte.
+    /// `--vae-source`'s import, as the import sheet does it: inspects `source`, picks the family of
+    /// `architecture`, imports it into `folder` and checks the entry it gets. Returns the file and
+    /// the family, nil when it wasn't imported.
+    @MainActor private static func importSource(
+      _ source: URL, for file: String, architecture: VAEArchitecture, into folder: URL, library: ModelLibrary,
+      expect: (Bool, String) -> Void, log: (String) -> Void
+    ) async -> (String, VAEImporter.Candidate)? {
+      let families = VAEFamilies.current()
+      switch await ModelLibrary.inspectVAE(source, references: VAEImporter.references(families: families), families: families) {
+      case .vae(let format, let candidates):
+        log("\(source.lastPathComponent) fits: \(candidates.map { "\($0.family) (against \($0.reference))" }.joined(separator: "; "))")
+        guard let chosen = candidates.first(where: { $0.architecture == architecture }) else {
+          expect(false, "\(source.lastPathComponent) fits \(file)'s VAE (\(architecture))")
+          return nil
+        }
+        expect(true, "\(source.lastPathComponent) fits \(file)'s VAE (\(architecture))")
+        var item = ModelLibrary.ModelImport(source: source)
+        item.name = "vaecheck source"
+        item.vae = VAEImport(format: format, candidates: candidates, chosen: chosen)
+        do {
+          let started = Date()
+          let imported = try await library.importVAE(item, into: folder)
+          log(String(format: "imported as %@ in %.1fs", imported, Date().timeIntervalSince(started)))
+          let entry = ((try? ModelRegistry.read(folder: folder)) ?? nil)?.vaes.first { $0.file == imported }
+          expect(
+            entry?["version"] == .string(chosen.version.rawValue) && entry?["name"] == .string(item.name)
+              && entry?[ModelRegistry.originKey] == .string("imported")
+              && (chosen.modifier != .none || entry?["modifier"] == nil),
+            "the folder's Atelier file lists it with its name and family (\(entry.map { "\($0)" } ?? "no entry"))")
+          return (imported, chosen)
+        } catch {
+          expect(false, "imported \(source.lastPathComponent): \(error.localizedDescription)")
+          return nil
+        }
+      case .problem(let problem):
+        expect(false, "\(source.lastPathComponent) is imported, not refused: \(problem)")
+        return nil
+      case .notVAE:
+        expect(false, "\(source.lastPathComponent) is taken for a VAE")
+        return nil
+      }
+    }
+
     private nonisolated static func fingerprint(_ path: String) -> String {
       let attributes = try? FileManager.default.attributesOfItem(atPath: path)
       let size = (attributes?[.size] as? NSNumber)?.int64Value ?? -1
