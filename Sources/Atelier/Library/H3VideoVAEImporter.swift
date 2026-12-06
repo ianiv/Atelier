@@ -32,7 +32,8 @@ extension VAEImporter {
   /// (`flux2LatentStatistics`) otherwise, which only a FLUX.2 VAE's batch norm is checked against.
   static func latentStatistics(for candidate: Candidate) -> LatentStatistics? {
     guard candidate.version == .minimaxH3 else { return flux2LatentStatistics() }
-    guard let file = ModelZoo.availableSpecifications.first(where: { $0.version == .minimaxH3 })?.file else { return nil }
+    guard let file = ModelZoo.availableSpecifications.first(where: { $0.version == .minimaxH3 && $0.latentsMean != nil })?.file
+    else { return nil }
     let scaling = ModelZoo.latentsScalingForModel(file)
     guard let mean = scaling.mean, let std = scaling.std else { return nil }
     return LatentStatistics(mean: mean, std: std, audioMean: scaling.audioMean, audioStd: scaling.audioStd)
@@ -76,21 +77,39 @@ nonisolated enum H3VideoVAEImporter {
       else { continue }
       tensors[name] = TensorInfo(dtype: dtype.uppercased(), shape: shape)
     }
-    return inspect(tensors)
+    return inspect(tensors, metadata: header["__metadata__"] as? [String: String] ?? [:])
   }
 
   /// What a file of these tensors is. An audio VAE is told by its decoder's input projection and
   /// BigVGAN resblocks, a video VAE by its decoder's register tokens, 2,048 wide (H3 Image's are
   /// 1,024): every H3 video decoder has them, so a variant the engine can't run is refused with
-  /// the reason rather than taken for another family's.
-  static func inspect(_ tensors: [String: TensorInfo]) -> Inspection? {
+  /// the reason rather than taken for another family's. `metadata` is the header's
+  /// `__metadata__`.
+  static func inspect(_ tensors: [String: TensorInfo], metadata: [String: String] = [:]) -> Inspection? {
     if tensors["dec_in_proj.weight"] != nil, tensors.keys.contains(where: { $0.hasPrefix("decoder.resblocks.") }) {
       return inspectAudio(tensors)
     }
     let hasRegisterTokens = tensors.contains { name, info in
       (name == "register_tokens" || name.hasSuffix(".register_tokens")) && info.shape == [1, 4, network.hiddenSize]
     }
-    return hasRegisterTokens ? inspectVideo(tensors) : nil
+    guard hasRegisterTokens else { return nil }
+    if decodesSingleFrames(metadata) {
+      return .problem(
+        "This MiniMax H3 video decoder was trained to decode single frames only, so Atelier can't use it for video: MiniMax H3's decoder decodes every frame of a video together.")
+    }
+    return inspectVideo(tensors)
+  }
+
+  /// Whether a file's metadata says its decoder was trained on single-frame latents (a "T1"
+  /// decoder): dully's records its `h3_t1_*` settings, iamkaikai's names its training run
+  /// `minimax_h3_t1_…`, and copies of iamkaikai's Single-Frame VAE name it as their source. Their
+  /// weights have the stock shapes, but `MiniMaxH3VideoDecoder` attends across every latent frame.
+  static func decodesSingleFrames(_ metadata: [String: String]) -> Bool {
+    if metadata.keys.contains(where: { $0.lowercased().hasPrefix("h3_t1_") }) { return true }
+    let runName = metadata["source_run_name"]?.lowercased() ?? ""
+    if runName.contains("_t1_") || runName.hasPrefix("t1_") { return true }
+    let source = metadata["converted_from"]?.lowercased() ?? ""
+    return source.contains("single-frame") || source.contains("single_frame")
   }
 
   /// Element types the engine reads weights in. Anything else is a quantized copy.
@@ -166,6 +185,47 @@ nonisolated enum H3VideoVAEImporter {
     return shapes
   }
 
+  /// The encoder's tensors under ComfyUI's names, with their shapes: H3 Image's encoder
+  /// (`MiniMaxH3VideoEncoder`, as `H3ImageVAEImporter.writeEncoder` reads it), 128 to 1,024
+  /// channels over six levels, the first four downsampling.
+  static func comfyUIEncoder() -> [String: [Int]] {
+    let channels = [128, 256, 256, 512, 512, 1_024]
+    var shapes: [String: [Int]] = [:]
+    func convolution(_ name: String, _ output: Int, _ input: Int, kernel: Int = 3) {
+      shapes["\(name).weight"] = [output, input, kernel, kernel, kernel]
+      shapes["\(name).bias"] = [output]
+    }
+    func norm(_ name: String, _ width: Int) {
+      shapes["\(name).weight"] = [width]
+      shapes["\(name).bias"] = [width]
+    }
+    convolution("encoder.conv_in", channels[0], 3)
+    var input = channels[0]
+    for (level, output) in channels.enumerated() {
+      for block in 0..<2 {
+        let prefix = "encoder.down.\(level).block.\(block)"
+        norm("\(prefix).norm1", input)
+        convolution("\(prefix).conv1", output, input)
+        norm("\(prefix).norm2", output)
+        convolution("\(prefix).conv2", output, output)
+        if input != output { convolution("\(prefix).nin_shortcut", output, input, kernel: 1) }
+        input = output
+      }
+      if level < 4 { convolution("encoder.down.\(level).downsample.conv", output, output) }
+    }
+    norm("encoder.norm_out", input)
+    convolution("encoder.conv_out", 48, input)
+    convolution("quant_conv", 48, 48, kernel: 1)
+    return shapes
+  }
+
+  /// The encoder's tensors as a file in `layout` names them, with their shapes.
+  static func expectedEncoder(_ layout: H3ImageVAEImporter.Layout) -> [String: [Int]] {
+    let comfyUI = comfyUIEncoder()
+    guard layout == .diffusers else { return comfyUI }
+    return Dictionary(uniqueKeysWithValues: comfyUI.map { (H3ImageVAEImporter.Source.diffusersName($0.key), $0.value) })
+  }
+
   /// Tensors a video VAE file may have that decoding doesn't use: the decoder's mask token (for
   /// training), the latent statistics (checked against the engine's before converting), and the
   /// activation ranges FastVideo's quantization measured.
@@ -178,7 +238,9 @@ nonisolated enum H3VideoVAEImporter {
       var parts = name.split(separator: ".")
       if parts.first == "decoder" { parts.removeFirst() }
       guard parts.count > 2, parts[0] == "transformer_blocks" || parts[0] == "blocks" else { return nil }
-      return Int(parts[1])
+      // An index beyond any real decoder's is left to the check for tensors H3's doesn't have.
+      guard let index = Int(parts[1]), (0..<1_000).contains(index) else { return nil }
+      return index
     })
     let layers = (blocks.max() ?? -1) + 1
     guard layers == network.layers else {
@@ -189,9 +251,24 @@ nonisolated enum H3VideoVAEImporter {
       return .problem(
         "This MiniMax H3 video decoder isn't laid out as MiniMax H3's own, in ComfyUI's or diffusers' names, so Atelier can't convert it.")
     }
-    let expected = expectedDecoder(layout)
+    let decoder = expectedDecoder(layout)
+    if let problem = shapeProblem(tensors, expected: decoder, part: "decoder") { return problem }
+    let hasEncoder = tensors.keys.contains { $0.hasPrefix("encoder.") || $0.hasPrefix("quant_conv.") }
+    let encoder = hasEncoder ? expectedEncoder(layout) : [:]
+    if let problem = shapeProblem(tensors, expected: encoder, part: "encoder") { return problem }
+    let extras = tensors.keys.filter { decoder[$0] == nil && encoder[$0] == nil && !isIgnored($0) }.sorted()
+    guard extras.isEmpty else {
+      return .problem(
+        "The VAE has tensors MiniMax H3's doesn't (\(listed(extras))): it's a different network, which the engine can't run.")
+    }
+    return .fits(.video(layout, hasEncoder: hasEncoder))
+  }
+
+  /// Why `tensors` don't hold each of `expected`'s at its shape in a type the engine reads, if
+  /// they don't.
+  private static func shapeProblem(_ tensors: [String: TensorInfo], expected: [String: [Int]], part: String) -> Inspection? {
     for name in expected.keys.sorted() {
-      guard let info = tensors[name] else { return .problem("The VAE is missing the decoder tensor \(name).") }
+      guard let info = tensors[name] else { return .problem("The VAE is missing the \(part) tensor \(name).") }
       guard floatTypes.contains(info.dtype) else { return quantized(info.dtype, part: "video") }
       let shape = expected[name] ?? []
       guard squeezed(info.shape) == squeezed(shape) else {
@@ -199,20 +276,7 @@ nonisolated enum H3VideoVAEImporter {
           "The tensor \(name) is \(shapeText(info.shape)), where MiniMax H3's is \(shapeText(shape)): it's a different network, which the engine can't run.")
       }
     }
-    let hasEncoder = tensors["encoder.conv_in.weight"] != nil
-    let isEncoder = { (name: String) in hasEncoder && (name.hasPrefix("encoder.") || name.hasPrefix("quant_conv.")) }
-    let extras = tensors.keys.filter { expected[$0] == nil && !isEncoder($0) && !isIgnored($0) }.sorted()
-    guard extras.isEmpty else {
-      return .problem(
-        "The VAE has tensors MiniMax H3's doesn't (\(listed(extras))): it's a different network, which the engine can't run.")
-    }
-    if hasEncoder {
-      for (name, info) in tensors where isEncoder(name) && !floatTypes.contains(info.dtype) {
-        return quantized(info.dtype, part: "video")
-      }
-      guard tensors["quant_conv.weight"] != nil else { return .problem("The VAE's encoder is incomplete, missing quant_conv.weight.") }
-    }
-    return .fits(.video(layout, hasEncoder: hasEncoder))
+    return nil
   }
 
   // MARK: - Audio
@@ -388,19 +452,20 @@ nonisolated enum H3VideoVAEImporter {
           case .video(let layout, let hasEncoder):
             let source = H3ImageVAEImporter.Source(archive, layout: layout, network: network)
             if hasEncoder { try H3ImageVAEImporter.writeEncoder(source, to: store) }
-            progress(0.1)
-            try H3ImageVAEImporter.writeDecoder(source, to: store) { progress(0.1 + 0.8 * $0) }
+            progress(0.05)
+            try H3ImageVAEImporter.writeDecoder(source, to: store) { progress(0.05 + 0.7 * $0) }
             written = hasEncoder ? ["__video_decoder__", "__video_encoder__"] : ["__video_decoder__"]
             keepsEncoders = hasEncoder
           case .audio:
-            try writeAudioDecoder(archive, to: store)
-            progress(0.5)
+            try writeAudioDecoder(archive, to: store) { progress(0.25 * $0) }
             written = ["__audio_decoder__"]
             keepsEncoders = true
           }
-          try carryOver(from: reference, to: store) { part in
-            !written.contains(part) && (keepsEncoders || !part.contains("encoder"))
-          }
+          let carried = kind == .audio ? Float(0.25) : 0.75
+          try carryOver(
+            from: reference, to: store,
+            carries: { part in !written.contains(part) && (keepsEncoders || !part.contains("encoder")) },
+            progress: { progress(carried + (0.95 - carried) * $0) })
         }
       }
       progress(0.95)
@@ -414,8 +479,9 @@ nonisolated enum H3VideoVAEImporter {
     }
   }
 
-  private static func writeAudioDecoder(_ archive: SafeTensors, to store: DynamicGraph.Store) throws {
-    for tensor in audioDecoder {
+  private static func writeAudioDecoder(_ archive: SafeTensors, to store: DynamicGraph.Store, progress: (Float) -> Void) throws {
+    for (index, tensor) in audioDecoder.enumerated() {
+      progress(Float(index) / Float(audioDecoder.count))
       guard let descriptor = archive.states[tensor.source] else { throw H3ImageVAEImporter.Error.missingTensor(tensor.source) }
       let converted = try values(archive, descriptor).map(tensor.transform.apply)
       guard converted.count == tensor.shape.reduce(1, *) else {
@@ -434,15 +500,19 @@ nonisolated enum H3VideoVAEImporter {
 
   /// Copies the reference's tensors whose part (`__audio_decoder__`, …) `carries` says, as the
   /// engine's `AutoencoderImporter.carryOver` copies an LTX-2 VAE's audio parts.
-  private static func carryOver(from reference: String, to store: DynamicGraph.Store, carries: (String) -> Bool) throws {
+  private static func carryOver(
+    from reference: String, to store: DynamicGraph.Store, carries: (String) -> Bool, progress: (Float) -> Void
+  ) throws {
     let name = (reference as NSString).lastPathComponent
     var failed = false
     let result = try DynamicGraph().openStore(
       reference, flags: .readOnly, externalStore: TensorData.externalStore(filePath: reference)
     ) { referenceStore in
-      for key in referenceStore.keys {
-        let part = key.split(separator: "[", maxSplits: 1).first.map(String.init) ?? key
-        guard carries(part) else { continue }
+      let keys = referenceStore.keys.filter { key in
+        carries(key.split(separator: "[", maxSplits: 1).first.map(String.init) ?? key)
+      }
+      for (index, key) in keys.enumerated() {
+        progress(Float(index) / Float(keys.count))
         guard let tensor = referenceStore.read(key, codec: [.jit, .q6p, .q8p, .ezm7, .externalData]) else {
           failed = true
           return

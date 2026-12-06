@@ -23,9 +23,10 @@ nonisolated protocol VAEConverter: Sendable {
   func inspect(_ url: URL) -> VAEConversionMatch?
   /// Writes the converted VAE for `candidate`'s family at `path`, under a temporary name that
   /// `verify` gets before the file takes its own; never replaces a file already at `path`.
-  /// `latentStatistics` are the mean and standard deviation the engine decodes FLUX.2's latents
-  /// with (`VAEImporter.flux2LatentStatistics`), which a FLUX.2 VAE's batch norm must hold. The
-  /// caller reads the source within its security scope.
+  /// `latentStatistics` are the mean and standard deviation the engine decodes the family's
+  /// latents with (`VAEImporter.latentStatistics(for:)`): FLUX.2's, which a FLUX.2 VAE's batch
+  /// norm must hold, or MiniMax H3's for video and sound, which an H3 VAE's recorded statistics
+  /// must match. The caller reads the source within its security scope.
   func convert(
     _ url: URL, for candidate: VAEImporter.Candidate, latentStatistics: VAEImporter.LatentStatistics?, to path: String,
     verify: (String) throws -> Void, progress: @escaping (Float) -> Void

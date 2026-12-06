@@ -94,9 +94,7 @@ struct H3VideoVAEImporterTests {
     tensors["latents_mean"] = Info(dtype: dtype, shape: [24])
     tensors["latents_std"] = Info(dtype: dtype, shape: [24])
     if encoder {
-      tensors["encoder.conv_in.weight"] = Info(dtype: dtype, shape: [128, 3, 3, 3, 3])
-      tensors["encoder.conv_out.weight"] = Info(dtype: dtype, shape: [48, 1_024, 3, 3, 3])
-      tensors["quant_conv.weight"] = Info(dtype: dtype, shape: [48, 48, 1, 1, 1])
+      tensors.merge(H3VideoVAEImporter.expectedEncoder(layout).mapValues { Info(dtype: dtype, shape: $0) }) { $1 }
     }
     return tensors
   }
@@ -112,8 +110,8 @@ struct H3VideoVAEImporterTests {
     return tensors
   }
 
-  private static func problem(_ tensors: [String: Info]) -> String? {
-    if case .problem(let problem)? = H3VideoVAEImporter.inspect(tensors) { return problem }
+  private static func problem(_ tensors: [String: Info], metadata: [String: String] = [:]) -> String? {
+    if case .problem(let problem)? = H3VideoVAEImporter.inspect(tensors, metadata: metadata) { return problem }
     return nil
   }
 
@@ -124,6 +122,14 @@ struct H3VideoVAEImporterTests {
     var fastVideo = Self.video(.diffusers, dtype: "BF16", encoder: false)
     fastVideo["decoder.transformer_blocks.0.attn.to_q.input_amax"] = Info(dtype: "F32", shape: [])
     #expect(H3VideoVAEImporter.inspect(fastVideo) == .fits(.video(.diffusers, hasEncoder: false)))
+    // A diffusers video VAE with its encoder, in down_blocks names.
+    let diffusers = Self.video(.diffusers)
+    #expect(diffusers["encoder.down_blocks.1.resnets.0.conv_shortcut.weight"]?.shape == [256, 128, 1, 1, 1])
+    #expect(diffusers["encoder.down_blocks.3.downsamplers.0.conv.weight"] != nil)
+    #expect(H3VideoVAEImporter.inspect(diffusers) == .fits(.video(.diffusers, hasEncoder: true)))
+    // The stock encoder: 118 tensors, H3 Image's.
+    #expect(H3VideoVAEImporter.comfyUIEncoder().count == 118)
+    #expect(H3VideoVAEImporter.comfyUIEncoder()["encoder.down.5.block.0.nin_shortcut.weight"] == [1_024, 512, 1, 1, 1])
     #expect(H3VideoVAEImporter.inspect(Self.audio()) == .fits(.audio))
   }
 
@@ -163,6 +169,22 @@ struct H3VideoVAEImporterTests {
     var int8 = Self.video()
     int8["decoder.transformer_blocks.3.attn.to_qkv.weight"] = Info(dtype: "I8", shape: [6_144, 2_048])
     #expect(Self.problem(int8)?.contains("quantized") == true)
+    // A transformer block numbered beyond any real decoder's.
+    var farBlock = Self.video()
+    farBlock["decoder.transformer_blocks.9223372036854775807.norm1.weight"] = Info(dtype: "F16", shape: [2_048])
+    #expect(Self.problem(farBlock)?.contains("doesn't") == true)
+
+    // An encoder that isn't H3's, or only part of it.
+    var wideEncoder = Self.video()
+    wideEncoder["encoder.conv_in.weight"] = Info(dtype: "F16", shape: [256, 3, 3, 3, 3])
+    #expect(Self.problem(wideEncoder)?.contains("encoder.conv_in.weight is 256") == true)
+    var partialEncoder = Self.video()
+    partialEncoder["quant_conv.weight"] = nil
+    #expect(Self.problem(partialEncoder)?.contains("missing the encoder tensor quant_conv.weight") == true)
+    var encoderExtra = Self.video()
+    encoderExtra["encoder.mid.attn_1.q.weight"] = Info(dtype: "F16", shape: [1_024, 1_024, 1, 1, 1])
+    #expect(Self.problem(encoderExtra)?.contains("encoder.mid.attn_1.q.weight") == true)
+
     var nvfp4 = Self.video(encoder: false)
     nvfp4["decoder.transformer_blocks.0.ff.w1.weight"] = Info(dtype: "U8", shape: [16_384, 1_024])
     #expect(Self.problem(nvfp4)?.contains("quantized (U8") == true)
@@ -174,6 +196,24 @@ struct H3VideoVAEImporterTests {
     var wideAudio = Self.audio()
     wideAudio["decoder.conv_pre.weight"] = Info(dtype: "F32", shape: [1_536, 2_048, 7])
     #expect(Self.problem(wideAudio)?.contains("decoder.conv_pre.weight") == true)
+  }
+
+  /// dully's, iamkaikai's and alisson's single-frame decoders have the stock shapes; only their
+  /// metadata says what they were trained on.
+  @Test func singleFrameDecodersAreRefused() {
+    let dully = ["h3_t1_output_slice": "3", "h3_t1_direct": "true", "h3_decoder_finetune": "{}"]
+    let kaikai = ["source_run_name": "minimax_h3_t1_hardwarm_scale500k_curriculum256_384_512_768_1024_20260818_v2", "source_step": "62500"]
+    let alisson = ["format": "pt", "converted_from": "iamkaikai/MiniMax-H3-Single-Frame-VAE-500K"]
+    for metadata in [dully, kaikai, alisson, ["h3_t1_direct": "true"]] {
+      #expect(H3VideoVAEImporter.decodesSingleFrames(metadata))
+      #expect(Self.problem(Self.video(), metadata: metadata)?.contains("single frames only") == true)
+    }
+    for metadata in [[:], ["format": "pt"], ["source_run_name": "minimax_h3_mt_finetune"], ["converted_from": "lovartai/H3-VAE-MT"]] {
+      #expect(!H3VideoVAEImporter.decodesSingleFrames(metadata))
+      #expect(H3VideoVAEImporter.inspect(Self.video(), metadata: metadata) == .fits(.video(.comfyUI, hasEncoder: true)))
+    }
+    // An audio VAE's metadata isn't read for it.
+    #expect(H3VideoVAEImporter.inspect(Self.audio(), metadata: dully) == .fits(.audio))
   }
 
   @Test func latentStatisticsMustBeMiniMaxH3s() {
