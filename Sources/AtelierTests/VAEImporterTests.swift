@@ -263,6 +263,82 @@ struct VAEImporterTests {
     }
   }
 
+  /// Qwen Image 2.1's VAE has Wan's names (ComfyUI) or diffusers' with Wan's attention, like a
+  /// Wan 2.1 VAE: only its 64 latent channels tell them apart.
+  @Test func latentChannelsTellQwenImage2_1FromWan() throws {
+    try withTestFolder { folder in
+      func detect(_ name: String, _ tensors: [String: [Int]]) throws -> AutoencoderImporter.Detection? {
+        let url = folder.appending(path: name)
+        try Self.safetensors(url, tensors)
+        return try AutoencoderImporter.detect(filePath: url.path)
+      }
+      let comfy = try #require(try detect("qwen21_comfy.safetensors", [
+        "decoder.conv1.weight": [1_152, 64, 1, 3, 3], "decoder.head.2.weight": [4, 144, 1, 3, 3],
+        "encoder.conv1.weight": [96, 4, 1, 3, 3], "conv1.weight": [128, 128, 1, 1, 1], "conv2.weight": [64, 64, 1, 1, 1],
+      ]))
+      #expect(comfy.architecture == .qwenImage2_1 && comfy.layout == .original)
+      #expect(!comfy.isTransparent && comfy.isConvertible && comfy.hasEncoder)
+      let diffusers = try #require(try detect("qwen21_diffusers.safetensors", [
+        "decoder.conv_in.weight": [1_152, 64, 3, 3], "decoder.conv_out.weight": [4, 144, 3, 3],
+        "decoder.mid_block.attentions.0.to_qkv.weight": [3_456, 1_152, 1, 1], "encoder.conv_in.weight": [96, 4, 3, 3],
+        "quant_conv.weight": [128, 128, 1, 1], "post_quant_conv.weight": [64, 64, 1, 1],
+      ]))
+      #expect(diffusers.architecture == .qwenImage2_1 && diffusers.layout == .diffusers)
+      #expect(!diffusers.isTransparent && diffusers.isConvertible && diffusers.hasEncoder)
+      #expect(diffusers.versions == [.qwenImage2_1])
+
+      let wan21 = try #require(try detect("wan21.safetensors", Self.wan(16, 3)))
+      #expect(wan21.architecture == .wan2_1 && !wan21.isTransparent && wan21.isConvertible)
+      let layered = try #require(try detect("layered.safetensors", Self.wan(16, 4)))
+      #expect(layered.architecture == .wan2_1 && layered.isTransparent && layered.isConvertible)
+      let wan22 = try #require(try detect("wan22.safetensors", Self.wan(48, 12)))
+      #expect(wan22.architecture == .wan2_2 && !wan22.isTransparent && wan22.isConvertible)
+      let wanDiffusers = try #require(try detect("wan_diffusers.safetensors", [
+        "decoder.conv_in.weight": [384, 16, 3, 3, 3], "decoder.conv_out.weight": [4, 96, 3, 3, 3],
+      ]))
+      #expect(wanDiffusers.architecture == .wan2_1 && wanDiffusers.isTransparent && !wanDiffusers.isConvertible)
+
+      // Any other latent channel count is no VAE the engine builds.
+      #expect(try detect("wan32.safetensors", Self.wan(32, 3)) == nil)
+      #expect(try detect("diffusers32.safetensors", [
+        "decoder.conv_in.weight": [512, 32, 3, 3], "decoder.mid_block.attentions.0.to_qkv.weight": [1_536, 512, 1, 1],
+      ]) == nil)
+    }
+  }
+
+  @Test func aQwenImage2_1VAEGoesOnlyToItsOwnFamily() throws {
+    try withTestFolder { folder in
+      let families = VAEFamilies(models: [
+        .init(file: "krea.ckpt", version: .krea2, modifier: .none, autoencoder: "qwen_image_vae_f16.ckpt"),
+        .init(file: "layered.ckpt", version: .qwenImage, modifier: .qwenimageLayered, autoencoder: "qwen_image_layered_vae_f16.ckpt"),
+        .init(file: "qwen21.ckpt", version: .qwenImage2_1, modifier: .none, autoencoder: "qwen_image_2.1_vae_f16.ckpt"),
+      ])
+      let reference = folder.appending(path: "reference.ckpt").path
+      Self.store(reference, Self.decoder)
+      func candidate(_ version: ModelVersion, _ modifier: SamplerModifier = .none) throws -> VAEImporter.Candidate {
+        VAEImporter.Candidate(
+          architecture: try #require(families.architecture(of: version, modifier: modifier)), version: version, modifier: modifier,
+          family: version.rawValue, reference: "\(version.rawValue).ckpt", referencePath: reference)
+      }
+      let qwen21 = folder.appending(path: "qwen_image_2.1_vae_bf16.safetensors")
+      try Self.safetensors(qwen21, [
+        "decoder.conv1.weight": [1_152, 64, 1, 3, 3], "decoder.head.2.weight": [4, 144, 1, 3, 3], "conv2.weight": [64, 64, 1, 1, 1],
+      ])
+      let others = try [candidate(.krea2), candidate(.qwenImage, .qwenimageLayered)]
+      guard case .problem(let problem) = VAEImporter.inspect(qwen21, references: others, families: families) else {
+        Issue.record("a Qwen Image 2.1 VAE was offered to Wan 2.1's families")
+        return
+      }
+      #expect(problem.contains("Qwen Image 2.1"))
+      guard case .vae(_, let candidates) = VAEImporter.inspect(qwen21, references: try others + [candidate(.qwenImage2_1)], families: families) else {
+        Issue.record("a Qwen Image 2.1 VAE isn't converted")
+        return
+      }
+      #expect(candidates.map(\.version) == [.qwenImage2_1] && candidates.first?.modifier == SamplerModifier.none)
+      #expect(VAEImporter.familyName(of: .qwenImage2_1) == "Qwen Image 2.1")
+    }
+  }
+
   @Test func layoutsTheEngineCantConvertAreRefusedWithTheirReason() throws {
     try withTestFolder { folder in
       func problem(_ name: String, _ tensors: [String: [Int]]) throws -> String? {

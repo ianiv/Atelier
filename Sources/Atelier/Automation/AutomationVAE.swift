@@ -23,9 +23,10 @@
   /// (`VAEImporter`, `ModelLibrary.importVAE`), then checks its entry, that the row offers it by its
   /// name for the model's family, and that it decodes close to Model Default but not the same
   /// (PSNR at least 20 dB, not identical), or with `--vae-source-stock` (a stock copy, such as
-  /// FLUX.1's own `ae.safetensors`) at least 20 dB, identical allowed. A model whose own VAE is
-  /// missing can't run: with `--vae-source` the import alone is checked then, against another VAE of
-  /// its architecture in a models folder.
+  /// FLUX.1's own `ae.safetensors`) at least 20 dB, identical allowed; when it has an encoder the
+  /// model uses, image to image with it comes out at least 20 dB from Model Default's. A model
+  /// whose own VAE is missing can't run: with `--vae-source` the import alone is checked then,
+  /// against another VAE of its architecture in a models folder.
   ///
   /// The model's own files are only read. Their size, date and first MB's SHA-256 are taken
   /// before and after, and any change FAILs. Folder flags (`-modelsDirectory`,
@@ -320,6 +321,15 @@
               }
             } else {
               expect(false, "the imported VAE's run made an image (\(decoded.error ?? "no message"))")
+            }
+            if encodesWithVAE, option?.decoderOnly == false, let input = reference.image {
+              let modelDefault = await run("Model Default, image to image beside the import", vae: nil, canvas: input, strength: 0.5)
+              let encoded = await run("imported \(source.lastPathComponent), image to image", vae: imported, canvas: input, strength: 0.5)
+              if let a = modelDefault.image, let b = encoded.image, let psnr = peakSignalToNoise(a, b) {
+                expect(psnr >= 20, String(format: "its encoder makes latents close to Model Default's, image to image (PSNR %.1f dB, at least 20 expected)", psnr))
+              } else {
+                expect(false, "the imported VAE's image to image run made an image (\(encoded.error ?? "no message"))")
+              }
             }
           }
           expect(fingerprint(sourcePath) == sourceBefore, "\(source.lastPathComponent) is unchanged")
