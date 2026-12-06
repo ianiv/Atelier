@@ -104,8 +104,12 @@ nonisolated enum VAEImporter {
             let architecture = families.architecture(of: specification.version, modifier: specification.modifier ?? .none),
             let path = VAEChoices.downloadedPath(file)
       else { return nil }
+      // Only a modifier that changes the decoder (Qwen Image Layered's) is recorded: most say what
+      // the model does (H3 Image's edit), not what decodes its latents.
+      let modifier = specification.modifier ?? .none
+      let decoderModifier = VAEArchitecture.of(specification.version, modifier: modifier) == VAEArchitecture.of(specification.version) ? .none : modifier
       return Candidate(
-        architecture: architecture, version: specification.version, modifier: specification.modifier ?? .none,
+        architecture: architecture, version: specification.version, modifier: decoderModifier,
         family: families.familyName(of: architecture), reference: file, referencePath: path)
     }
   }
