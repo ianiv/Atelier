@@ -416,16 +416,20 @@ final class CreateModel {
     didSet { styles?.reportFailure = { [weak self] in self?.errorMessage = $0 } }
   }
   /// The style Generate writes the prompt into; nil for the prompt as typed. Remembered across
-  /// launches, except for what scripted runs set.
-  var styleID: UUID? = UserDefaults.standard.string(forKey: "style").flatMap(UUID.init(uuidString:)) {
+  /// launches. Scripted runs neither read nor write it, so a check's prompt is exactly what it sets,
+  /// and a check that needs a style picks one itself.
+  var styleID: UUID? =
+    Automation.isRequested ? nil : UserDefaults.standard.string(forKey: "style").flatMap(UUID.init(uuidString:))
+  {
     didSet {
       if !Automation.isRequested { UserDefaults.standard.set(styleID?.uuidString, forKey: "style") }
     }
   }
   /// What the style's tags other than `SUBJECT` (which is `prompt`) take, by tag. Kept across
-  /// style changes, so a tag two styles share keeps its text.
+  /// style changes, so a tag two styles share keeps its text. Like `styleID`, scripted runs start
+  /// with none and don't keep theirs.
   var styleValues: [String: String] =
-    UserDefaults.standard.dictionary(forKey: "styleValues") as? [String: String] ?? [:]
+    Automation.isRequested ? [:] : UserDefaults.standard.dictionary(forKey: "styleValues") as? [String: String] ?? [:]
   {
     didSet {
       if !Automation.isRequested { UserDefaults.standard.set(styleValues, forKey: "styleValues") }
