@@ -22,7 +22,7 @@ nonisolated enum VAEChoices {
     /// The model's own VAE file, nil for a model with none (HiDream O1).
     var modelDefault: String?
     var options: [Option]
-    /// Why nothing can be picked whatever the model (a server too old to use another VAE).
+    /// Why nothing can be picked: the model's own VAE is missing, or a server is too old to use another.
     var unavailableReason: String?
 
     static let none = Offer(modelDefault: nil, options: [])
@@ -44,7 +44,8 @@ nonisolated enum VAEChoices {
     }
     return Offer(
       modelDefault: offer.modelDefault,
-      options: offer.options.map { Option(file: $0.file, name: $0.name, decoderOnly: $0.decoderOnly) })
+      options: offer.options.map { Option(file: $0.file, name: $0.name, decoderOnly: $0.decoderOnly) },
+      unavailableReason: offer.unavailableReason)
   }
 
   /// How a run uses a chosen file: the engine's `autoencoderForDecoding` / `autoencoderForEncoding`.
@@ -203,16 +204,22 @@ nonisolated enum VAEChoices {
     struct Key: Hashable {
       var architecture: VAEArchitecture?
       var modelDefault: String
+      /// A model whose own VAE is missing gets an offer of its own: its reason names it.
+      var alone: String?
     }
     var offers: [Key: RemoteVAEOffer] = [:]
     var order: [Key] = []
     for model in models {
-      let key = Key(architecture: architecture(of: model, families: families), modelDefault: modelDefault(of: model))
+      let own = modelDefault(of: model)
+      let key = Key(
+        architecture: architecture(of: model, families: families), modelDefault: own,
+        alone: ownVAEMissing(model: model) == nil ? nil : model)
       if offers[key] == nil {
         let offer = offer(for: model, folderFiles: folderFiles, families: families)
         offers[key] = RemoteVAEOffer(
           models: [], modelDefault: offer.modelDefault,
-          options: offer.options.map { .init(file: $0.file, name: $0.name, decoderOnly: $0.decoderOnly) })
+          options: offer.options.map { .init(file: $0.file, name: $0.name, decoderOnly: $0.decoderOnly) },
+          unavailableReason: offer.unavailableReason)
         order.append(key)
       }
       offers[key]?.models.append(model)

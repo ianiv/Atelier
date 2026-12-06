@@ -128,7 +128,7 @@ final class AgentTools {
       "name": "list_models",
       "title": "List models",
       "description":
-        "Lists the models downloaded in Atelier (file, name, family), which one is selected in the app, and whether each takes reference images (edit models, FLUX.2, Qwen Image 2.1). Video models say so, with their frame rate, the inputs they take (first_frame: input_image; last_frame: the first reference image; references; reference_video: a clip from History, generate's reference_video; audio) and whether they make sound. vae_default is the model's own VAE file, and vaes the other VAE files it can use (file, name, decoder_only: it only decodes, and input images still go in through the model's own encoder), for settings' autoencoder.",
+        "Lists the models downloaded in Atelier (file, name, family), which one is selected in the app, and whether each takes reference images (edit models, FLUX.2, Qwen Image 2.1). Video models say so, with their frame rate, the inputs they take (first_frame: input_image; last_frame: the first reference image; references; reference_video: a clip from History, generate's reference_video; audio) and whether they make sound. vae_default is the model's own VAE file, and vaes the other VAE files it can use (file, name, decoder_only: it only decodes, and input images still go in through the model's own encoder), for settings' autoencoder; vae_unavailable_reason says why none can be used (its own VAE file is missing).",
       "inputSchema": ["type": "object", "properties": [String: Any]()],
       "annotations": ["readOnlyHint": true],
     ],
@@ -764,6 +764,7 @@ final class AgentTools {
         "video": ModelTraits(model).isVideo,
         "vae_default": vae?.modelDefault ?? NSNull(),
         "vaes": (vae?.options ?? []).map { ["file": $0.file, "name": $0.name, "decoder_only": $0.decoderOnly] as [String: Any] },
+        "vae_unavailable_reason": vae?.unavailableReason ?? NSNull(),
       ]
       if let video = VideoModel(model: model.file) {
         entry["frames_per_second"] = video.framesPerSecond

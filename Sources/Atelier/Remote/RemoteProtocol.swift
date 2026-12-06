@@ -68,6 +68,9 @@ nonisolated struct RemoteVAEOffer: Codable, Hashable, Sendable {
   /// Their own VAE file; nil for models with none (HiDream O1).
   var modelDefault: String?
   var options: [Option]
+  /// Why nothing can be picked (the models' own VAE is in none of the server's folders); nil
+  /// from servers that predate it.
+  var unavailableReason: String?
 
   struct Option: Codable, Hashable, Sendable {
     var file: String

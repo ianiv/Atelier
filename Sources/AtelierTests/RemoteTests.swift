@@ -448,7 +448,10 @@ struct RemoteReferenceVideoTests {
       models: ["krea.ckpt", "qwen.ckpt"], modelDefault: "qwen_image_vae_f16.ckpt",
       options: [.init(file: "texture_vae_f16.ckpt", name: "texture_vae_f16", decoderOnly: true)])
     let upscalers = RemoteUpscalers()
-    for vaes in [[offer, RemoteVAEOffer(models: ["o1.ckpt"], modelDefault: nil, options: [])], nil] {
+    let missing = RemoteVAEOffer(
+      models: ["gone.ckpt"], modelDefault: "gone_vae_f16.ckpt", options: [],
+      unavailableReason: "Gone's own VAE, gone_vae_f16, isn't in any models folder, so it can't run, with that VAE or another.")
+    for vaes in [[offer, RemoteVAEOffer(models: ["o1.ckpt"], modelDefault: nil, options: []), missing], nil] {
       let message = RemoteMessage.catalog(models: [], loras: [], files: [], upscalers: upscalers, features: ["vae"], vaes: vaes)
       let decoded = try JSONDecoder().decode(RemoteMessage.self, from: JSONEncoder().encode(message))
       guard case .catalog(_, _, _, _, _, let back) = decoded else {
@@ -464,6 +467,10 @@ struct RemoteReferenceVideoTests {
     #expect(VAEChoices.offer(for: "o1.ckpt", serverOffers: [offer, RemoteVAEOffer(models: ["o1.ckpt"], modelDefault: nil, options: [])], serverName: "Studio") == .none)
     // A model the catalog doesn't cover yet isn't one without a VAE.
     #expect(VAEChoices.offer(for: "new.ckpt", serverOffers: [offer], serverName: "Studio").unavailableReason?.hasPrefix("Studio hasn't listed") == true)
+    #expect(VAEChoices.offer(for: "gone.ckpt", serverOffers: [offer, missing], serverName: "Studio").unavailableReason == missing.unavailableReason)
+    // Catalogs from servers that predate the reason still decode.
+    let older = try JSONDecoder().decode(RemoteVAEOffer.self, from: Data(#"{"models":["krea.ckpt"],"modelDefault":"qwen_image_vae_f16.ckpt","options":[]}"#.utf8))
+    #expect(older.unavailableReason == nil)
     let old = VAEChoices.offer(for: "krea.ckpt", serverOffers: nil, serverName: "Studio")
     #expect(old.options.isEmpty)
     #expect(old.unavailableReason?.hasPrefix("Studio's Atelier is too old") == true)
