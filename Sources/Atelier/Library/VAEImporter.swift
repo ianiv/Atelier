@@ -245,7 +245,7 @@ nonisolated enum VAEImporter {
   /// writes its own `<name>_vae_f16.ckpt` over an imported VAE.
   static func fileName(for source: URL, taken: (String) -> Bool) -> String {
     var stem = Importer.cleanup(filename: source.deletingPathExtension().lastPathComponent)
-    let endings = ["_fp16", "_bf16", "_fp32", "_fp8", "_f16", "_f32", ".fp16", ".bf16", "_vae", ".vae", "-vae"]
+    let endings = ["_fp16", "_bf16", "_fp32", "_fp8", "_f16", "_f32", ".fp16", ".bf16", "_vae", ".vae"]
     while let ending = endings.first(where: { stem.hasSuffix($0) && stem.count > $0.count }) {
       stem.removeLast(ending.count)
     }
@@ -338,12 +338,19 @@ nonisolated enum VAEImporter {
   /// Whether the largest decoder tensor reads with its data, from the file or its `-tensordata`
   /// (`TensorData.externalStore`), as the engine reads it: the tensor table alone doesn't say the
   /// weights are there. The largest is the one most likely kept in the `-tensordata` file.
+  /// Every codec the engine reads weights with (`FirstStage` reads VAEs with `.q6p, .q8p, .i8x,
+  /// .ezm7` and the external store; other loaders add `.q4p, .q5p, .q7p, .fpzip`), without `.jit`,
+  /// whose loading may rewrite the file.
+  private static let weightCodecs: DynamicGraph.Store.Codec = [
+    .externalData, .q4p, .q5p, .q6p, .q7p, .q8p, .i8x, .ezm7, .fpzip, .zip,
+  ]
+
   static func readsWeights(_ path: String, signature: VAESignature) -> Bool {
     guard let name = signature.decoder.max(by: { $0.value.reduce(1, *) < $1.value.reduce(1, *) })?.key else { return false }
     let graph = DynamicGraph()
     var read = false
     graph.openStore(path, flags: .readOnly, externalStore: TensorData.externalStore(filePath: path)) { store in
-      read = store.read(name, codec: [.externalData, .q6p, .q8p, .ezm7, .fpzip, .zip]) != nil
+      read = store.read(name, codec: weightCodecs) != nil
     }
     return read
   }
