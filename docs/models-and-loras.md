@@ -7,7 +7,7 @@ Atelier keeps models and LoRAs in your models folder (see [Settings](settings.md
 Click **Models** in the sidebar.
 
 - **Show**: Downloaded, Available or All. The catalog is the Draw Things community list plus models you imported.
-- **Refresh** reloads the catalog, rescans the models folder, and rereads the model lists (Atelier's `atelier-models.json` and Draw Things' `custom.json` and `custom_lora.json`), so changes you make to them in a text editor show up without restarting Atelier. If the community list can't be fetched, for example with no network, Atelier uses the copy it shipped with, which may not have the newest models. Refresh tries the download again.
+- **Refresh** reloads the catalog, rescans the models folder, and rereads the model lists (Atelier's `atelier-models.json` and Draw Things' `custom.json` and `custom_lora.json`), so changes you make to them in a text editor show up without restarting Atelier. It also downloads the community list from models.drawthings.ai (hosted on GitHub, so a firewall may show it as github.com). Otherwise Atelier checks for a new list at most every 12 hours, whether the last try worked or not, and uses the last list it downloaded in between. If it has none, for example with no network, it uses the copy it shipped with, which may not have the newest models.
 - Select a model to see its file, family, size on disk and description, and a link to its Hugging Face page when it has one.
 
 ### Selecting several

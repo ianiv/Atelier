@@ -290,12 +290,11 @@ final class ModelLibrary {
 
   // MARK: - Models
 
-  /// Reloads the catalog, LoRAs and disk usage. The community list is fetched once per process
-  /// and cached by MGK, or if that failed, tried again here (`CommunityCatalog`); an offline
-  /// listing would leave out every community model.
-  /// `rereadingModelLists` also rereads the model lists (the Refresh button), whatever their
-  /// stamps say.
-  func refresh(rereadingModelLists: Bool = false) async {
+  /// Reloads the catalog, LoRAs and disk usage, with the community list (`CommunityCatalog`).
+  /// `rereadingModelLists` also rereads the model lists, whatever their stamps say, and
+  /// `fetchingCatalog` fetches the community list now, however recently it was tried: both are
+  /// the Refresh button.
+  func refresh(rereadingModelLists: Bool = false, fetchingCatalog: Bool = false) async {
     catalogRequested = true
     let refresh = refreshRuns.begin()
     isLoadingCatalog = true
@@ -304,14 +303,14 @@ final class ModelLibrary {
     await create.engine.useModelsDirectories(create.availableModelsDirectories)
     if rereadingModelLists { await create.engine.reloadCustomSpecifications(mode: .force) }
     let generation = CommunityCatalog.generation
-    let models = await CommunityCatalog.models()
+    let models = await CommunityCatalog.models(fetching: fetchingCatalog)
     // A newer refresh sets what this one would: wait for it, so a caller never goes on with an
     // older catalog than it asked for.
     guard refreshRuns.isNewest(refresh) else { return await refreshRuns.waitForNewer(refresh) }
     catalog = models.sorted {
       $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
     }
-    // The retry just brought community models in: Create's picker hasn't seen them yet.
+    // A new community list just came in: Create's picker hasn't seen it yet.
     if rereadingModelLists || CommunityCatalog.generation != generation { await create.refreshModelList() }
     customModels = Self.registry.merged.customFiles
     await reloadLoRAs()

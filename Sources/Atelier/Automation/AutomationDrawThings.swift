@@ -25,8 +25,9 @@ extension Automation {
   }
 
   /// `--catalog-retry-check`: fails the models.drawthings.ai fetch, then checks that the shipped copy
-  /// supplies the community models, and that Refresh switches to the real list once the network is
-  /// back. Needs the network, and writes nothing.
+  /// supplies the community models, that reloads don't fetch again within `CommunityCatalog.interval`,
+  /// and that Refresh fetches the real list at once when the network is back. Needs the network,
+  /// and writes nothing: the run keeps the list and its last attempt in memory.
   ///
   ///   Atelier --catalog-retry-check [--expect-model FILE] [--snapshot-sheet FILE] [-AtelierDrawThingsFolders '(A, B)'] \
   ///     [-AtelierShow drawThingsImport] [--quit]
@@ -44,15 +45,22 @@ extension Automation {
       print("while failing: \(before) in the catalog, \(model.models.count) installed listed")
       check(library.catalog.contains { $0.file == "flux_3_klein_q8p.ckpt" }, "the shipped copy supplies the community models")
       check(CommunityCatalog.fallback.count == CommunityCatalog.shipped.count, "the fallback is the shipped copy")
+      check(CommunityCatalog.attempts == 1, "the launch's listings fetched once between them")
       await library.refresh()
-      check(library.catalog.count == before, "Refresh with the network down changes nothing")
+      check(library.catalog.count == before, "a reload with the network down changes nothing")
+      check(CommunityCatalog.attempts == 1, "a reload soon after a failed fetch doesn't fetch again")
       check(CommunityCatalog.generation == 1, "the shipped copy goes in once")
       URLProtocol.unregisterClass(FailingCatalogProtocol.self)
       await library.refresh()
-      print("after retry: \(library.catalog.count) in the catalog, \(model.models.count) installed listed")
-      check(CommunityCatalog.generation == 2, "Refresh replaces it once the network is back")
+      check(CommunityCatalog.attempts == 1 && CommunityCatalog.generation == 1, "a reload doesn't fetch once the network is back either")
+      await library.refresh(fetchingCatalog: true)
+      print("after Refresh: \(library.catalog.count) in the catalog, \(model.models.count) installed listed")
+      check(CommunityCatalog.attempts == 2, "Refresh fetches at once")
+      check(CommunityCatalog.generation == 2, "Refresh replaces the shipped copy once the network is back")
       await library.refresh()
-      check(CommunityCatalog.generation == 2, "a later Refresh doesn't fetch again")
+      check(CommunityCatalog.attempts == 2, "a reload after it doesn't fetch")
+      await library.refresh(fetchingCatalog: true)
+      check(CommunityCatalog.attempts == 3 && CommunityCatalog.generation == 2, "Refresh again fetches, and the same list changes nothing")
       if let index = args.firstIndex(of: "--snapshot-sheet"), index + 1 < args.count {
         // Long enough for the sheet's scan and its own catalog lookup.
         try? await Task.sleep(for: .seconds(4))

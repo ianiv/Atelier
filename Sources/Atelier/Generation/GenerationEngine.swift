@@ -260,7 +260,7 @@ actor GenerationEngine {
   }
 
   /// Models from the catalog (built-in plus the model lists) whose files are in the models folders.
-  /// Includes the community catalog (fetched once, then cached): the offline list alone misses
+  /// Includes the community catalog (`CommunityCatalog`): MGK's offline list alone misses
   /// downloaded community models such as Krea 2 and Ideogram 4.
   func downloadedModels() async -> [MediaGenerationResolvedModel] {
     let models = await CommunityCatalog.models()

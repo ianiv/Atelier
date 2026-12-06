@@ -4,15 +4,15 @@ import SwiftUI
 
 /// Sparkle's updater for the Mac app. It checks the feed in Info.plist (`SUFeedURL`, written by
 /// Scripts/release.sh) once a day, and asks before installing; Atelier ▸ Check for Updates… checks
-/// now. Debug builds don't start it, so runs from Xcode and scripted checks never offer to replace
-/// themselves with a release.
+/// now. Debug builds and scripted runs don't start it, so runs from Xcode and scripted checks never
+/// offer to replace themselves with a release, and checks don't reach the feed.
 @MainActor
 @Observable
 final class Updater {
   #if DEBUG
     private static let starts = false
   #else
-    private static let starts = true
+    private static let starts = !Automation.isRequested
   #endif
   @ObservationIgnored private let controller = SPUStandardUpdaterController(
     startingUpdater: starts, updaterDelegate: nil, userDriverDelegate: nil)

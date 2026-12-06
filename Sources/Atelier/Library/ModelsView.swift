@@ -175,7 +175,7 @@ struct ModelsView: View {
         #endif
         ToolbarItem {
           Button("Refresh", systemImage: "arrow.clockwise") {
-            Task { await library.refresh(rereadingModelLists: true) }
+            Task { await library.refresh(rereadingModelLists: true, fetchingCatalog: true) }
           }
           .disabled(library.isLoadingCatalog)
           .help("Reload the model catalog, the models folders and the model lists, Atelier's and Draw Things'")
