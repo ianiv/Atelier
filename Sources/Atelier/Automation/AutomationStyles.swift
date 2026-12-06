@@ -55,7 +55,7 @@
           if matched?.values != filled || matched?.negativePrompt != "blurry" { unmatched.append(style.name) }
           // Empty tags drop out, and the subject still comes back.
           let bare = style.apply([Style.subject: subject], negativePrompt: "")
-          if style.match(prompt: bare.prompt, negativePrompt: "")?.values[Style.subject] != subject {
+          if style.match(prompt: bare.prompt, negativePrompt: bare.negativePrompt)?.values[Style.subject] != subject {
             unmatched.append(style.name + " (other tags empty)")
           }
         }

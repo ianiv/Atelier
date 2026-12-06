@@ -221,6 +221,59 @@ struct StyleTests {
     #expect(found.values["SUBJECT"] == "a fox")
   }
 
+  /// A tag used in more than one place, beside another tag: each place must hold the same text,
+  /// so the neighbour can't take part of it.
+  @Test func matchKeepsARepeatedTagTheSameEverywhere() throws {
+    let styled = style(
+      "The face of the {{PERSON:woman}} in [Picture 1], including {{PRONOUN:her}} face shape, {{PRONOUN:her}} age and {{PRONOUN:her}} {{HAIR:hair and its colour}}, is [Subject 1]. It looks real, {{STYLE:with natural colour}}.")
+    let written = styled.apply(["SUBJECT": "a lighthouse at dusk", "PERSON": "aaa"], negativePrompt: "")
+    #expect(written.prompt.contains("her age and her hair and its colour,"))
+    let found = try #require(styled.match(prompt: written.prompt, negativePrompt: ""))
+    #expect(found.values == ["SUBJECT": "a lighthouse at dusk", "PERSON": "aaa", "PRONOUN": "", "HAIR": "", "STYLE": ""])
+    let again = styled.apply(found.values, negativePrompt: found.negativePrompt)
+    #expect(again.prompt == written.prompt && again.negativePrompt == written.negativePrompt)
+    let his = written.prompt.replacingOccurrences(of: "her age", with: "his age")
+    #expect(styled.match(prompt: his, negativePrompt: "") == nil)
+    #expect(style("{{SUBJECT}} {{A}}1 and {{A}}2").match(prompt: "x y1 and y2", negativePrompt: "")?.values == ["SUBJECT": "x", "A": "y"])
+  }
+
+  /// Boxes with only a space between them can split a prompt more than one way. Of the splits that
+  /// write it, the one leaving the most boxes empty wins; when splits tie, nothing is taken.
+  @Test func matchPrefersEmptyBoxesAndRefusesATie() throws {
+    let styled = style("{{SUBJECT}}, {{MOOD:calm}} {{SETTING}}.")
+    let filled = try #require(styled.match(prompt: "a fox, warm forest.", negativePrompt: ""))
+    #expect(filled.values == ["SUBJECT": "a fox", "MOOD": "warm", "SETTING": "forest"])
+    let defaulted = try #require(styled.match(prompt: "a fox, calm warm forest.", negativePrompt: ""))
+    #expect(defaulted.values == ["SUBJECT": "a fox", "MOOD": "", "SETTING": "warm forest"])
+    let both = style("{{SUBJECT}}, {{MOOD:calm}} {{SETTING:a forest}}.")
+    #expect(both.match(prompt: "a fox, calm a forest.", negativePrompt: "")?.values == ["SUBJECT": "a fox", "MOOD": "", "SETTING": ""])
+    #expect(both.match(prompt: "a fox, warm misty glade.", negativePrompt: "") == nil)
+  }
+
+  /// A real style with its negative prompt, its other boxes left empty, and a box beside the subject.
+  @Test func matchTakesBackAStyleWithItsNegativeAndEmptyBoxes() throws {
+    let portra = style(
+      "{{SUBJECT}}. 35mm color negative film photo, warm natural skin tones, creamy highlights, soft contrast, slightly muted greens, fine grain.",
+      negative: "worst quality, bad anatomy, watermark, jpeg artifact, cold blue tones, washed out pale colors, pink cast, high contrast, oversaturated, clean digital photo, HDR")
+    let written = portra.apply(["SUBJECT": "A red fox on a mossy log."], negativePrompt: "")
+    let found = try #require(portra.match(prompt: written.prompt, negativePrompt: written.negativePrompt))
+    #expect(found.values == ["SUBJECT": "A red fox on a mossy log."] && found.negativePrompt == "")
+    #expect(portra.match(prompt: written.prompt, negativePrompt: "") == nil)
+    let overlay = style("{{SUBJECT}}. Double exposure, {{OVERLAY:a night city skyline}} printed over the photo. {{EXTRA}} {{FINISH:matte}}")
+    for values in [["SUBJECT": "a fox"], ["SUBJECT": "a fox", "OVERLAY": "a forest"], ["SUBJECT": "a fox", "OVERLAY": "a forest", "FINISH": "glossy"]] {
+      let text = overlay.apply(values, negativePrompt: "")
+      var expected = Dictionary(uniqueKeysWithValues: overlay.tags.map { ($0, "") })
+      expected.merge(values) { $1 }
+      #expect(overlay.match(prompt: text.prompt, negativePrompt: text.negativePrompt)?.values == expected)
+    }
+  }
+
+  @Test func matchRefusesANegativePromptTheStyleDidNotWrite() {
+    let styled = style("A photo of {{SUBJECT}}.", negative: "blurry")
+    #expect(styled.match(prompt: "A photo of a fox.", negativePrompt: "dark, blurry") != nil)
+    #expect(styled.match(prompt: "A photo of a fox.", negativePrompt: "dark ,  blurry") == nil)
+  }
+
   @Test func labelsReadAsWords() {
     #expect(Style.label("CAMERA_ANGLE") == "Camera angle")
     #expect(Style.label("SUBJECT") == "Subject")
