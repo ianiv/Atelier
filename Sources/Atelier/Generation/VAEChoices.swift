@@ -69,11 +69,23 @@ nonisolated enum VAEChoices {
     (file as NSString).deletingPathExtension
   }
 
-  /// The VAE file the engine decodes `model` with (`LocalImageGenerator.autoencoderFiles`):
-  /// its specification's, or the engine's default for models that name none.
+  /// The VAE file `model` decodes with: the one its specification names, or the engine's default
+  /// for a model that names none, as `ModelLibrary.files(of:)` lists it among the files a run needs.
+  /// The engine falls back to its default (Stable Diffusion's) when the named file is missing
+  /// (`LocalImageGenerator.autoencoderFiles`), but a run without the file is refused first
+  /// (`GenerationEngine.checkModelFiles`), so that fallback never decodes another kind's latents.
   static func modelDefault(of model: String) -> String {
-    ModelZoo.autoencoderForModel(model).flatMap { ModelZoo.isModelDownloaded($0) ? $0 : nil }
-      ?? ImageGeneratorUtils.defaultAutoencoder
+    modelDefault(named: ModelZoo.autoencoderForModel(model))
+  }
+
+  /// `modelDefault` for a specification naming `autoencoder`, whether a models folder has it or not.
+  static func modelDefault(named autoencoder: String?) -> String {
+    autoencoder ?? ImageGeneratorUtils.defaultAutoencoder
+  }
+
+  /// Where a VAE file is, nil for one in no models folder.
+  static func downloadedPath(_ file: String) -> String? {
+    ModelZoo.isModelDownloaded(file) ? ModelZoo.filePathForModelDownloaded(file) : nil
   }
 
   /// The architecture of `model`'s VAE, nil when it has none.
@@ -94,19 +106,36 @@ nonisolated enum VAEChoices {
   /// own. Reads the files' tensor tables: call it off the main actor.
   static func offer(for model: String, folderFiles: [String], families: VAEFamilies) -> Offer {
     guard let architecture = architecture(of: model, families: families) else { return .none }
-    let own = modelDefault(of: model)
-    guard ModelZoo.isModelDownloaded(own),
-          let reference = VAESignature.cached(path: ModelZoo.filePathForModelDownloaded(own))
-    else { return Offer(modelDefault: own, options: []) }
-    let names = Set(folderFiles).union(families.files(of: architecture))
-    let options = names.sorted().compactMap { file -> Option? in
-      guard file != own, isCandidate(file, of: architecture, families: families), ModelZoo.isModelDownloaded(file),
-            let signature = VAESignature.cached(path: ModelZoo.filePathForModelDownloaded(file)),
+    return offer(
+      modelName: ModelZoo.specificationForModel(model)?.name ?? model, architecture: architecture,
+      own: modelDefault(of: model), files: Set(folderFiles).union(families.files(of: architecture)),
+      families: families, path: downloadedPath)
+  }
+
+  /// `offer`'s rules for a model named `modelName` of `architecture` whose own VAE file is `own`,
+  /// among `files`; `path` is where a file is, nil for one in no models folder. Other files are
+  /// measured against the model's own, so with it missing nothing is offered, and the row says why:
+  /// the model can't run until it's there.
+  static func offer(
+    modelName: String, architecture: VAEArchitecture, own: String, files: Set<String>, families: VAEFamilies,
+    path: (String) -> String?
+  ) -> Offer {
+    guard let ownPath = path(own) else {
+      return Offer(modelDefault: own, options: [], unavailableReason: ownMissing(modelName: modelName, own: own))
+    }
+    guard let reference = VAESignature.cached(path: ownPath) else { return Offer(modelDefault: own, options: []) }
+    let options = files.sorted().compactMap { file -> Option? in
+      guard file != own, isCandidate(file, of: architecture, families: families), let filePath = path(file),
+            let signature = VAESignature.cached(path: filePath),
             let fit = signature.fit(replacing: reference)
       else { return nil }
       return Option(file: file, name: name(of: file), decoderOnly: fit == .decoderOnly || architecture.encodesWithModel)
     }
     return Offer(modelDefault: own, options: options)
+  }
+
+  private static func ownMissing(modelName: String, own: String) -> String {
+    "\(modelName)'s own VAE, \(name(of: own)), isn't in any models folder, so it can't run, with that VAE or another."
   }
 
   /// Why a run of `model` can't use `file` as its VAE, on the device that runs it: the file is
@@ -120,7 +149,7 @@ nonisolated enum VAEChoices {
       file: file, modelName: ModelZoo.specificationForModel(model)?.name ?? model,
       architecture: architecture(of: model, families: families), own: modelDefault(of: model),
       decoderLoRA: decoderLoRA.map { LoRAZoo.specificationForModel($0)?.name ?? $0 }, families: families,
-      path: { ModelZoo.isModelDownloaded($0) ? ModelZoo.filePathForModelDownloaded($0) : nil })
+      path: downloadedPath)
   }
 
   /// `override`'s rules, in the order a run meets them, for a model named `modelName` of
@@ -140,8 +169,9 @@ nonisolated enum VAEChoices {
     if let decoderLoRA {
       throw Refusal("\(decoderLoRA) brings its own decoder, so it can't run with the VAE \(name(of: file)). Set VAE to Model Default or remove the LoRA.")
     }
+    guard let ownPath = path(own) else { throw Refusal(ownMissing(modelName: modelName, own: own)) }
     guard isCandidate(file, of: architecture, families: families),
-          let ownPath = path(own), let reference = VAESignature.cached(path: ownPath),
+          let reference = VAESignature.cached(path: ownPath),
           let signature = VAESignature.cached(path: filePath),
           let fit = signature.fit(replacing: reference)
     else {

@@ -99,6 +99,40 @@ import Testing
     #expect(try check("texture_fix_vae_f16.ckpt", cascade).get() == .init(decoding: "texture_fix_vae_f16.ckpt", encoding: nil))
   }
 
+  /// A model's own VAE is the file its specification names, present or not: never the engine's
+  /// Stable Diffusion fallback for a model of another kind (Krea 2 names Qwen Image's).
+  @Test func aModelsOwnVAEIsTheOneItsSpecificationNames() throws {
+    #expect(VAEChoices.modelDefault(named: "qwen_image_vae_f16.ckpt") == "qwen_image_vae_f16.ckpt")
+    #expect(VAEChoices.modelDefault(named: nil) == "vae_ft_mse_840000_f16.ckpt")
+    let wan = try #require(Self.families.architecture(of: .krea2))
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("VAEChoicesTests-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let decoder: [String: [Int]] = ["__decoder__[t-conv_in-0-0]": [384, 16, 3, 3]]
+    for file in ["qwen_image_vae_f16.ckpt", "texture_fix_vae_f16.ckpt"] {
+      DynamicGraph().openStore(folder.appendingPathComponent(file).path) { store in
+        for (name, shape) in decoder { store.write(name, tensor: Tensor<Float16>(.CPU, format: .NCHW, shape: TensorShape(shape))) }
+      }
+    }
+    let files: Set = ["qwen_image_vae_f16.ckpt", "texture_fix_vae_f16.ckpt"]
+    func offer(present: Set<String>) -> VAEChoices.Offer {
+      VAEChoices.offer(
+        modelName: "Krea 2", architecture: wan, own: "qwen_image_vae_f16.ckpt", files: files, families: Self.families,
+        path: { present.contains($0) ? folder.appendingPathComponent($0).path : nil })
+    }
+    let complete = offer(present: files)
+    #expect(complete.modelDefault == "qwen_image_vae_f16.ckpt")
+    #expect(complete.options.map(\.file) == ["texture_fix_vae_f16.ckpt"])
+    #expect(complete.unavailableReason == nil)
+    // Without its own VAE nothing is offered, and the row says why.
+    let missing = offer(present: ["texture_fix_vae_f16.ckpt"])
+    #expect(missing.modelDefault == "qwen_image_vae_f16.ckpt")
+    #expect(missing.options.isEmpty)
+    #expect(missing.unavailableReason == "Krea 2's own VAE, qwen_image_vae_f16, isn't in any models folder, so it can't run, with that VAE or another.")
+    let descriptor = try #require(SettingsRegistry.byID["autoencoder"])
+    #expect(descriptor.unavailable?(SettingContext(models: [], files: [], modelName: "Krea 2", vae: missing)) == missing.unavailableReason)
+  }
+
   @Test func onlyPlainFileNamesNameAFile() {
     #expect(VAEChoices.validFile("ostris_h3_image_vae_f16.ckpt") == "ostris_h3_image_vae_f16.ckpt")
     for bad in [nil, "", "..", "a/b.ckpt", "/Volumes/x/vae.ckpt", "..\\vae.ckpt", String(repeating: "v", count: 300)] {
