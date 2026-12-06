@@ -54,7 +54,8 @@ import SwiftUI
 /// (AutomationQueue.swift), and `--project-pin-check` runs jobs into their own project while
 /// another is open, renamed or deleted (AutomationProjectPin.swift). `--color-match-check` matches an edit's colors to its original
 /// (AutomationColorMatch.swift). `--depth-check` extracts depth maps from the canvas menu and
-/// the agent tool (AutomationDepth.swift). `--input-entries-check` records and restores input entries, and
+/// the agent tool (AutomationDepth.swift). `--vae-check` runs models with other VAE files made in a
+/// temporary models folder (AutomationVAE.swift). `--input-entries-check` records and restores input entries, and
 /// `--entries-freeze-check` clicks through the strip after moodboard, Clear and Generate-mode runs
 /// (AutomationInputEntries.swift). `--tab-switch-bench` times switching back to Create
 /// (AutomationTabSwitch.swift). `--edit-render-bench` times the Edit screen's renders
@@ -141,7 +142,7 @@ enum Automation {
       "--timeline-check", "--upscale-check", "--timeline-export-check", "--flashvsr-check", "--recavsr-check", "--kandinsky-image-check", "--kandinsky-video-check",
       "--model-folders-check", "--styles-check", "--cleanup-check", "--engine-check", "--playback-check",
       "--remote-check", "--remote-net-check", "--remote-shots", "--remote-url-check", "--remote-tailnet-check",
-      "--catalog-retry-check", "--model-move-check", "--library-batch-check", "--add-folder-check", "--registry-check", "--hf-link-check", "--color-match-check", "--depth-check", "--canvas-clip-check",
+      "--catalog-retry-check", "--model-move-check", "--library-batch-check", "--add-folder-check", "--registry-check", "--hf-link-check", "--color-match-check", "--depth-check", "--vae-check", "--canvas-clip-check",
       "--create-delete-check", "--reference-video-check", "--reference-video-run",
       "--history-loras-check",
       "--input-entries-check", "--entries-freeze-check", "--tab-switch-bench", "--delete-project-check", "--compact-check", "--project-pin-check",
@@ -381,6 +382,10 @@ enum Automation {
     }
     if args.contains("--depth-check") {
       depthCheck(model, presets: presets)
+      return
+    }
+    if args.contains("--vae-check") {
+      vaeCheck(model)
       return
     }
     if args.contains("--color-match-check") {
@@ -1095,13 +1100,15 @@ enum Automation {
         await shot("model-import-sheet.png")
         let importStart = Date()
         let canImport = library.importingModels.contains(where: \.canImport)
-        // The MiniMax H3 Image VAE adds no model; it's converted into the folder imports go to.
-        let isVAE = library.importingModels.first?.isH3ImageVAE == true
+        // A VAE adds no model. MiniMax H3 Image's goes into the folder imports go to as that model's
+        // own VAE while no folder has one; with one there, a VAE is imported as another VAE, under a
+        // name of its own and listed in that folder's Atelier file, and the installed one stays.
+        let isVAE = library.importingModels.first.map { $0.isH3ImageVAE || $0.vae != nil } ?? false
         let vaeFile = library.addFolder.appendingPathComponent(H3ImageVAEImporter.file)
         let vaeBefore = (try? FileManager.default.attributesOfItem(atPath: vaeFile.path)[.modificationDate]) as? Date
-        // With the VAE installed in any folder, a VAE on its own is refused and nothing is written.
         let vaeInstalled = ModelLibrary.folder(of: H3ImageVAEImporter.file, in: library.directories) != nil
-        let vaeProblem = library.importingModels.first?.problem
+        let importedVAEsBefore = Set(ModelLibrary.registry.merged.vaes.map(\.entry.file))
+        let isAlternativeVAE = vaeInstalled || library.importingModels.first?.vae != nil
         library.runModelImports()
         if !canImport { library.cancelModelImports() }
         var loggedTenth = -1
@@ -1116,10 +1123,12 @@ enum Automation {
         let added = library.catalog.filter { !before.contains($0.file) }
         if isVAE {
           let written = (try? FileManager.default.attributesOfItem(atPath: vaeFile.path)[.modificationDate]) as? Date
-          if vaeInstalled {
+          if isAlternativeVAE {
+            let new = ModelLibrary.registry.merged.vaes.filter { !importedVAEsBefore.contains($0.entry.file) }
+            let landed = new.first.map { ModelLibrary.folder(of: $0.entry.file, in: library.directories) != nil } ?? false
             check(
-              added.isEmpty && !canImport && vaeProblem == H3ImageVAEImporter.alreadyInstalledProblem && written == vaeBefore,
-              "VAE import of \(source.lastPathComponent) refused, the VAE being installed: \(vaeProblem ?? "no problem shown")")
+              canImport && added.isEmpty && new.count == 1 && landed && written == vaeBefore,
+              "VAE import of \(source.lastPathComponent) as another VAE: \(new.map { "\($0.entry.file) (\($0.entry.name), \($0.entry.version.rawValue))" }.joined()), \(H3ImageVAEImporter.file) \(written == vaeBefore ? "unchanged" : "changed")")
           } else {
             check(
               added.isEmpty && written != nil && written != vaeBefore,

@@ -159,6 +159,9 @@ nonisolated enum ProjectMapping {
     /// or 1920×1080 would otherwise read back as 832×576 or 1920×1024, and a later upscale or
     /// export would take that size. Draw Things reads the node's.
     var size: [Int]?
+    /// The VAE file the step was decoded with in place of its model's own (`autoencoder`, the
+    /// settings dump's VAE). Draw Things has no such setting and decodes with the model's own.
+    var autoencoder: String?
 
     /// The band entry keys come from: above the audio tensors' (`Project.append`), so a key is
     /// never a tensor's id.
@@ -195,8 +198,9 @@ nonisolated enum ProjectMapping {
       inputEntry: Bool? = nil, sketch: Bool? = nil, scheduler: String? = nil, media: Media.Record? = nil,
       selfRefine: SelfRefineRecord? = nil, emptyPictureSteps: Int? = nil, useClipSound: Bool? = nil,
       moodboardMedia: [MoodboardMediaRecord]? = nil, ref2vaReferences: [Ref2VAReferenceRecord]? = nil,
-      size: [Int]? = nil
+      size: [Int]? = nil, autoencoder: String? = nil
     ) {
+      self.autoencoder = autoencoder
       self.moodboardMedia = moodboardMedia
       self.ref2vaReferences = ref2vaReferences
       self.size = size
@@ -223,7 +227,7 @@ nonisolated enum ProjectMapping {
     private enum CodingKeys: String, CodingKey {
       case timings, duration, inputTensorId, parentTensorId, inputAudioId, refineRect, refineScale, refineOffset
       case refineMask, colorMatch, edit, depthMap, entryKey, entryMask, inputEntry, sketch, scheduler, media
-      case selfRefine, emptyPictureSteps, useClipSound, moodboardMedia, ref2vaReferences, size
+      case selfRefine, emptyPictureSteps, useClipSound, moodboardMedia, ref2vaReferences, size, autoencoder
     }
 
     /// Lenient past `duration`: a key that doesn't read (written by a later version, say) is left
@@ -249,6 +253,7 @@ nonisolated enum ProjectMapping {
       inputEntry = lenient(Bool.self, .inputEntry)
       sketch = lenient(Bool.self, .sketch)
       scheduler = lenient(String.self, .scheduler)
+      autoencoder = VAEChoices.validFile(lenient(String.self, .autoencoder))
       // Read from a project file: a record that doesn't describe a real video is none.
       media = lenient(Media.Record.self, .media).flatMap { $0.isValid ? $0 : nil }
       selfRefine = lenient(SelfRefineRecord.self, .selfRefine).flatMap(\.validated)
@@ -565,7 +570,8 @@ nonisolated enum ProjectMapping {
           ? d.bool("useClipSound", true) : nil,
         moodboardMedia: step.moodboardMedia.flatMap { $0.isEmpty ? nil : $0 },
         ref2vaReferences: step.ref2vaReferences.flatMap { $0.isEmpty ? nil : $0 },
-        size: offGrid(width: d.int("width", 1024), height: d.int("height", 1024))
+        size: offGrid(width: d.int("width", 1024), height: d.int("height", 1024)),
+        autoencoder: VAEChoices.validFile(d.string("autoencoder"))
       ).bytes,
       teaCacheStart: i32("teaCacheStart", 5), teaCacheEnd: i32("teaCacheEnd", -1),
       teaCacheThreshold: d.float("teaCacheThreshold", 0.06), teaCache: d.bool("teaCache", false),
@@ -755,6 +761,9 @@ nonisolated enum ProjectMapping {
       "solAttentionTau": f(node.solAttentionTau),
       "scheduler": .string(profile?.scheduler ?? defaultScheduler),
       "selfRefine": .bool(profile?.selfRefine != nil),
+      // Always there: a step without one was decoded with its model's own VAE, which Use Settings
+      // brings back.
+      "autoencoder": profile?.autoencoder.map(JSONValue.string) ?? .null,
     ]
     // Off leaves the five numbers out: Use Settings turns it off, and the numbers come from the
     // model's recommended settings, as every key a step doesn't keep does (`CreateModel.use`).

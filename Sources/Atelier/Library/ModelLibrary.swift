@@ -139,12 +139,19 @@ final class ModelLibrary {
     var source: URL
     /// Holds a picked file open until it's imported or removed (iPad).
     private let access: ScopedAccess
+    /// Holds a picked file's `-tensordata`, picked with it, open as long (iPad).
+    private let companionAccess: [ScopedAccess]
     var name = ""
     /// `ModelVersion` raw value the importer detected, once the file has been inspected.
     var version: String?
     var isInspecting = true
-    /// The file is the MiniMax H3 Image VAE, converted on its own (`H3ImageVAEImporter`).
+    /// The file is a MiniMax H3 Image VAE and no models folder has H3 Image's own VAE: it's
+    /// converted to that (`H3ImageVAEImporter`). With one there, it's imported as an alternative
+    /// VAE (`vae`) instead.
     var isH3ImageVAE = false
+    /// For a VAE file imported as an alternative VAE: how, and the families it fits. Nil for a
+    /// checkpoint.
+    var vae: VAEImport?
     /// Why the file can't be imported, if it can't.
     var problem: String?
     var progress: Double?
@@ -159,12 +166,19 @@ final class ModelLibrary {
     var h3Detected: H3VideoVariant.Detection?
 
     var isH3Video: Bool { version == ModelVersion.minimaxH3.rawValue }
-    var canImport: Bool { !isInspecting && problem == nil && (!isH3Video || h3Variant != nil) }
-    var family: String? { isH3ImageVAE ? "MiniMax H3 Image VAE" : version.map(ModelLibrary.familyName) }
+    var canImport: Bool {
+      !isInspecting && problem == nil && (!isH3Video || h3Variant != nil) && (vae == nil || vae?.chosen != nil)
+    }
+    var family: String? {
+      if isH3ImageVAE { return "MiniMax H3 Image VAE" }
+      if let vae { return vae.chosen.map { "VAE for \($0.family)" } ?? "VAE" }
+      return version.map(ModelLibrary.familyName)
+    }
 
-    init(source: URL) {
+    init(source: URL, companions: [URL] = []) {
       self.source = source
       access = ScopedAccess(source)
+      companionAccess = companions.map(ScopedAccess.init)
     }
   }
 
@@ -181,6 +195,11 @@ final class ModelLibrary {
   /// The models folder each downloaded model's file is in (the first that has it).
   private(set) var folders: [String: URL] = [:]
   private(set) var loras: [LoRA] = []
+  /// The VAE files in the models folders and imported VAEs, for the VAEs sheet. Only
+  /// `reloadVAEs` sets it.
+  var vaes: [VAE] = []
+  /// `reloadVAEs()` calls: an older one doesn't overwrite a newer one's list.
+  let vaeRuns = NewestRun()
   #if os(macOS)
     /// Lists a LoRA that has no file or list entry, until the next reread: scripted
     /// checks use one to test what a LoRA's details drive (trigger words) without a download.
@@ -565,11 +584,16 @@ final class ModelLibrary {
     let accepted = urls.filter {
       Self.checkpointExtensions.contains($0.pathExtension.lowercased())
     }
-    if accepted.count < urls.count {
-      errorMessage = "Only .safetensors, .ckpt and .pt model checkpoints can be imported."
+    // A store's -tensordata picked with it: on iPad only a picked file can be read.
+    func companions(of url: URL) -> [URL] {
+      urls.filter { $0.lastPathComponent == url.lastPathComponent + "-tensordata" }
+    }
+    let companionCount = accepted.reduce(0) { $0 + companions(of: $1).count }
+    if accepted.count + companionCount < urls.count {
+      errorMessage = "Only .safetensors, .ckpt and .pt model checkpoints can be imported, with a .ckpt's -tensordata file."
     }
     for url in accepted {
-      var item = ModelImport(source: url)
+      var item = ModelImport(source: url, companions: companions(of: url))
       item.ownedFolder = ownedFolder
       importingModels.append(item)
       Task { await inspect(item.id, source: url) }
@@ -592,11 +616,25 @@ final class ModelLibrary {
   }
 
   private func inspect(_ id: UUID, source: URL) async {
-    if await Self.isH3ImageVAE(source) {
+    if await Self.isH3ImageVAE(source), Self.folder(of: H3ImageVAEImporter.file, in: directories) == nil {
       guard let index = importingModels.firstIndex(where: { $0.id == id }) else { return }
       importingModels[index].isInspecting = false
       importingModels[index].isH3ImageVAE = true
-      importingModels[index].problem = H3ImageVAEImporter.standaloneImportProblem(in: directories)
+      return
+    }
+    let families = VAEFamilies.current()
+    switch await Self.inspectVAE(source, references: VAEImporter.references(families: families), families: families) {
+    case .notVAE:
+      break
+    case .vae(let format, let candidates):
+      guard let index = importingModels.firstIndex(where: { $0.id == id }) else { return }
+      importingModels[index].isInspecting = false
+      importingModels[index].vae = VAEImport(format: format, candidates: candidates, chosen: candidates.count == 1 ? candidates[0] : nil)
+      return
+    case .problem(let problem):
+      guard let index = importingModels.firstIndex(where: { $0.id == id }) else { return }
+      importingModels[index].isInspecting = false
+      importingModels[index].problem = problem
       return
     }
     let result = await Self.inspectedVersion(of: source)
@@ -627,6 +665,12 @@ final class ModelLibrary {
   func updateModelImport(_ id: UUID, name: String) {
     guard let index = importingModels.firstIndex(where: { $0.id == id }) else { return }
     importingModels[index].name = name
+  }
+
+  /// The family the person picked for a VAE file that fits more than one.
+  func updateModelImport(_ id: UUID, vaeFamily: VAEImporter.Candidate) {
+    guard let index = importingModels.firstIndex(where: { $0.id == id }), importingModels[index].vae != nil else { return }
+    importingModels[index].vae?.chosen = vaeFamily
   }
 
   /// The FL2VA or Ref2VA the person picked for a MiniMax H3 video checkpoint in the sheet.
@@ -667,7 +711,9 @@ final class ModelLibrary {
         if item.canImport {
           do {
             if item.isH3ImageVAE {
-              try await importH3ImageVAE(from: item.source, itemID: item.id)
+              try await importH3ImageVAE(item)
+            } else if item.vae != nil {
+              try await importVAE(item)
             } else {
               // Before the model, so a model whose text encoder can't be made isn't imported.
               try await importFibo2TextEncoderIfNeeded(for: item)
@@ -810,7 +856,7 @@ final class ModelLibrary {
   }
 
   /// The progress callback for the import with `id`.
-  private func importProgress(_ id: UUID) -> @Sendable (Float) -> Void {
+  func importProgress(_ id: UUID) -> @Sendable (Float) -> Void {
     { [weak self] value in
       Task { @MainActor [weak self] in
         guard let self, let index = importingModels.firstIndex(where: { $0.id == id }) else {
@@ -829,16 +875,26 @@ final class ModelLibrary {
       source, to: folder.appendingPathComponent(H3ImageVAEImporter.file).path, progress: progress)
   }
 
-  /// Imports the VAE file on its own, for a MiniMax H3 Image model that is waiting on it. Checked
-  /// again here: another file in the same import may have installed the VAE since inspection.
-  private func importH3ImageVAE(from source: URL, itemID: UUID) async throws {
-    guard H3ImageVAEImporter.standaloneImportProblem(in: directories) == nil else {
-      throw H3ImageVAEImporter.Error.alreadyInstalled
+  /// Imports the VAE file on its own as MiniMax H3 Image's VAE, which no models folder had when
+  /// it was inspected. Checked again here: another file in the same import may have installed it
+  /// since, and then this one is imported as an alternative VAE, never over it.
+  private func importH3ImageVAE(_ item: ModelImport) async throws {
+    if Self.folder(of: H3ImageVAEImporter.file, in: directories) != nil {
+      let families = VAEFamilies.current()
+      let inspection = await Self.inspectVAE(item.source, references: VAEImporter.references(families: families), families: families)
+      guard case .vae(let format, let candidates) = inspection, let candidate = candidates.first else {
+        if case .problem(let problem) = inspection { throw ImportError.problem(problem) }
+        throw H3ImageVAEImporter.Error.notVAE
+      }
+      var alternative = item
+      alternative.vae = VAEImport(format: format, candidates: candidates, chosen: candidate)
+      try await importVAE(alternative)
+      return
     }
-    if let index = importingModels.firstIndex(where: { $0.id == itemID }) {
+    if let index = importingModels.firstIndex(where: { $0.id == item.id }) {
       importingModels[index].progress = 0
     }
-    try await Self.convertH3ImageVAE(source, into: addFolder, progress: importProgress(itemID))
+    try await Self.convertH3ImageVAE(item.source, into: addFolder, progress: importProgress(item.id))
   }
 
   /// After importing `file`: when it's MiniMax H3 Image and no models folder has its VAE, converts
@@ -1186,7 +1242,7 @@ final class ModelLibrary {
     files: [URL], format: MOSSImporter.EightBit = .rowwise8BitHadamard, trashFullPrecision: Bool
   ) async -> Bool {
     // Holds picked files open (iPad) until the install ends.
-    let held = files.map(ModelImport.init(source:))
+    let held = files.map { ModelImport(source: $0) }
     defer { withExtendedLifetime(held) {} }
     return await runH3ImageInstallSession(format: format) {
       // The person downloaded the files themselves.
@@ -1414,8 +1470,11 @@ final class ModelLibrary {
     case unconvertible(String)
     /// Text encoders or VAE the model needs that no folder has and nothing can download.
     case missingCompanions([String])
+    /// A file that can't be imported, and why.
+    case problem(String)
     var errorDescription: String? {
       switch self {
+      case .problem(let message): message
       case .unconvertible(let family): "\(family) checkpoints can't be converted yet."
       case .missingCompanions(let files) where files == [Fibo2TextEncoderImporter.file]:
         ModelLibrary.fibo2NeedsTextEncoder
@@ -1451,14 +1510,30 @@ final class ModelLibrary {
   /// `_f16.ckpt` (and `_vae_f16.ckpt` and the like for companion files).
   private static func availableModelName(for stem: String, in directories: [URL]) -> String {
     let base = Importer.cleanup(filename: stem)
+    let importedVAEs = Set(registry.merged.vaes.map(\.entry.file))
+    // The importer replaces its companions' files too (`<name>_vae_f16.ckpt` and the like), so a
+    // name is taken when any of them is there or listed.
+    func taken(_ name: String) -> Bool {
+      (["f16.ckpt"] + importerCompanionSuffixes).contains { suffix in
+        let file = name + "_" + suffix
+        return importedVAEs.contains(file) || !files(of: file, in: directories).isEmpty
+      }
+    }
     var candidate = base
     var counter = 2
-    while !files(of: candidate + "_f16.ckpt", in: directories).isEmpty {
+    while taken(candidate) {
       candidate = "\(base)_\(counter)"
       counter += 1
     }
     return candidate
   }
+
+  /// What ModelImporter adds to a model's name (after `_`) for the encoders and VAE it writes beside
+  /// `<name>_f16.ckpt`.
+  nonisolated static let importerCompanionSuffixes = [
+    "vae_f16.ckpt", "clip_vit_l14_f16.ckpt", "open_clip_vit_h14_f16.ckpt",
+    "open_clip_vit_bigg14_f16.ckpt", "ministral_3_3b_q8p.ckpt",
+  ]
 
   /// Files an import of `file` wrote next to it (`<name>_vae_f16.ckpt` and the like, the
   /// suffixes ModelImporter uses), when its specification names them. Shared encoders and VAEs
@@ -1476,10 +1551,7 @@ final class ModelLibrary {
   ) -> [String] {
     guard file.hasSuffix("_f16.ckpt"), let specification else { return [] }
     let stem = String(file.dropLast("f16.ckpt".count))
-    let suffixes = [
-      "vae_f16.ckpt", "clip_vit_l14_f16.ckpt", "open_clip_vit_h14_f16.ckpt",
-      "open_clip_vit_bigg14_f16.ckpt", "ministral_3_3b_q8p.ckpt",
-    ]
+    let suffixes = importerCompanionSuffixes
     let named = Set(
       [specification.autoencoder, specification.textEncoder, specification.clipEncoder]
         .compactMap(\.self) + (specification.additionalClipEncoders ?? []))
@@ -1538,9 +1610,12 @@ final class ModelLibrary {
   /// Things list has, else `fallback`.
   static func origin(of file: String, _ kind: ModelRegistry.Kind, else fallback: String) -> String {
     let fromDrawThings =
-      kind == .model
-        ? registry.merged.models.contains { $0.specification.file == file && !$0.source.isAtelier }
-        : registry.merged.loras.contains { $0.entry.specification.file == file && !$0.source.isAtelier }
+      switch kind {
+      case .model: registry.merged.models.contains { $0.specification.file == file && !$0.source.isAtelier }
+      case .lora: registry.merged.loras.contains { $0.entry.specification.file == file && !$0.source.isAtelier }
+      // Draw Things has no list of VAEs.
+      case .vae: false
+      }
     return fromDrawThings ? "drawthings" : fallback
   }
 
@@ -2023,16 +2098,9 @@ final class ModelLibrary {
 
   /// A model's file and the files it needs, as `ModelZoo.availableFiles(excluding:)` lists them.
   nonisolated static func files(of specification: ModelZoo.Specification) -> Set<String> {
-    var files: Set<String> = [
-      specification.file, specification.textEncoder ?? "clip_vit_l14_f16.ckpt",
-      specification.autoencoder ?? "vae_ft_mse_840000_f16.ckpt",
-    ]
-    for file in [specification.imageEncoder, specification.clipEncoder, specification.t5Encoder, specification.diffusionMapping] {
-      if let file { files.insert(file) }
-    }
-    files.formUnion(specification.additionalClipEncoders ?? [])
-    files.formUnion(specification.stageModels ?? [])
-    files.formUnion((specification.latentsUpscalers ?? []).map(\.file))
+    var files = Set(ModelRegistry.files(of: specification))
+    if specification.textEncoder == nil { files.insert("clip_vit_l14_f16.ckpt") }
+    if specification.autoencoder == nil { files.insert("vae_ft_mse_840000_f16.ckpt") }
     // Not one of the specification's fields: see `downloadAudioEncoder(for:progress:)`.
     if let audioEncoder = ModelZoo.audioEncoderForModel(specification.file) { files.insert(audioEncoder) }
     return files
@@ -2151,7 +2219,10 @@ final class ModelLibrary {
     registry = RegistryState(inputs: inputs, merged: merged)
     DrawThingsSync.shared.update(inputs)
     if merged.undecodable > 0 {
-      Log.library.info("\(merged.undecodable) model list entries need a newer engine; they're kept but not listed")
+      Log.library.info("\(merged.undecodable) model list entries can't be read by this engine (a newer version, say); they're kept but not listed")
+    }
+    if merged.namingAPath > 0 {
+      Log.library.error("\(merged.namingAPath) model list entries name a file with a folder path; they're kept but not listed")
     }
     let custom = merged.models.map(\.specification)
     let files = Set(custom.map(\.file))

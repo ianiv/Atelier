@@ -245,6 +245,61 @@ struct ModelRegistryTests {
     #expect(merged.undecodable == 1)
   }
 
+  @Test func vaesAreAListOfTheirOwn() throws {
+    let folder = URL(fileURLWithPath: "/A")
+    var file = RegistryFile()
+    // A file without VAEs is written without the key, as an older Atelier wrote it.
+    let plain = try JSONDecoder().decode(JSONValue.self, from: ModelRegistry.encode(file))
+    #expect(plain["vaes"] == nil)
+    let entry = try ModelRegistry.entry(vae: RegistryVAE(file: "ostris_h3_image_vae_f16.ckpt", name: "Ostris", version: .minimaxH3Image))
+    file.upsert(entry, .vae, origin: "imported")
+    file.upsert(try value(#"{"file": "future_vae_f16.ckpt", "name": "Future", "version": "a_version_from_the_future"}"#), .vae)
+    // A model with the same file name is another list.
+    file.upsert(try value(model("ostris_h3_image_vae_f16.ckpt")), .model)
+    #expect(file.vaes.count == 2 && file.models.count == 1 && file.loras.isEmpty)
+    #expect(file.vaes[0][ModelRegistry.originKey] == .string("imported"))
+    #expect(file.vaes[0]["version"] == .string("minimax_h3_image"))
+    #expect(file.vaes[0]["modifier"] == nil)
+    let again = try ModelRegistry.parse(ModelRegistry.encode(file))
+    #expect(again == file)
+    #expect(throws: ModelRegistry.RegistryError.self) { try ModelRegistry.parse(Data(#"{"vaes": {}}"#.utf8)) }
+
+    let merged = ModelRegistry.merge(atelier: [(folder, file), (URL(fileURLWithPath: "/B"), file)], drawThingsModels: [], drawThingsLoRAs: [], isPresent: { _ in false })
+    #expect(merged.vaes.map(\.entry.file) == ["ostris_h3_image_vae_f16.ckpt"])
+    #expect(merged.vaes.first?.entry.name == "Ostris")
+    #expect(merged.vaes.first?.source == .atelier(folder))
+    // The future version is kept in the file but not listed.
+    #expect(merged.undecodable == 2)
+    #expect(ModelRegistry.namedFiles(file).contains("future_vae_f16.ckpt"))
+    let removed = file.remove(files: ["ostris_h3_image_vae_f16.ckpt"], .vae)
+    #expect(removed)
+    #expect(file.vaes.compactMap(\.file) == ["future_vae_f16.ckpt"] && file.models.count == 1)
+  }
+
+  @Test func entriesNamingAPathAreNotListed() throws {
+    let file = try ModelRegistry.parse(Data("""
+    {"models": [\(model("../../Documents/m.ckpt")), \(model("ok.ckpt")), \(model("c.ckpt", extra: #", "autoencoder": "../v.ckpt""#)),
+                \(model("s.ckpt", extra: #", "stage_models": ["fine.ckpt", "/etc/x.ckpt"]"#))],
+     "loras": [\(lora("sub/l.ckpt")), \(lora("ok_lora.ckpt"))],
+     "vaes": [{"file": "../x.ckpt", "name": "X", "version": "flux1"}, {"file": "..", "name": "Y", "version": "flux1"},
+              {"file": "fine-vae_f16.ckpt", "name": "Fine", "version": "flux1"}]}
+    """.utf8))
+    // An empty companion name names nothing, in Atelier's files and Draw Things' lists alike.
+    let empty = #", "autoencoder": "", "stage_models": [""]"#
+    let withEmpty = try ModelRegistry.parse(Data(#"{"models": [\#(model("e.ckpt", extra: empty))]}"#.utf8))
+    let dtModels = ModelRegistry.DrawThingsList(url: URL(fileURLWithPath: "/DT/custom.json"), entries: try [
+      model("dt_e.ckpt", extra: empty), model("dt_path.ckpt", extra: #", "text_encoder": "../t.ckpt""#),
+    ].map(value))
+    let merged = ModelRegistry.merge(
+      atelier: [(URL(fileURLWithPath: "/A"), file), (URL(fileURLWithPath: "/B"), withEmpty)], drawThingsModels: [dtModels],
+      drawThingsLoRAs: [], isPresent: { _ in true })
+    #expect(merged.models.map(\.specification.file) == ["ok.ckpt", "e.ckpt", "dt_e.ckpt"])
+    #expect(!ModelLibrary.files(of: merged.models[1].specification).contains(""))
+    #expect(merged.loras.map(\.entry.specification.file) == ["ok_lora.ckpt"])
+    #expect(merged.vaes.map(\.entry.file) == ["fine-vae_f16.ckpt"])
+    #expect(merged.namingAPath == 7 && merged.undecodable == 0)
+  }
+
   // MARK: - Reading
 
   @Test func readingFindsEveryListAndSkipsAnUnreadableFile() throws {

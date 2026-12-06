@@ -365,6 +365,9 @@ struct SettingRow: View {
 
   private var help: String {
     var help = descriptor.help
+    if let reason = descriptor.unavailable?(model.settingContext), !reason.isEmpty {
+      help += " " + reason
+    }
     if !descriptor.applies(model.traits) {
       help += " Not used by \(model.selectedModelInfo?.name ?? "this model")."
     } else if descriptor.hasNoEffect(model.traits) {
@@ -400,12 +403,12 @@ struct SettingRow: View {
   }
 
   /// Files offered for a file setting, plus the current value if it isn't among them.
-  private func fileOptions(_ source: (SettingContext) -> [SettingOption]) -> [SettingOption] {
-    var options = source(model.settingContext)
+  private func fileOptions(_ source: (SettingContext) -> [SettingOption], context: SettingContext) -> [SettingOption] {
+    var options = source(context)
     if case .string(let file)? = model.value(descriptor),
        !options.contains(where: { $0.value == .string(file) })
     {
-      options.append(SettingOption(value: .string(file), title: file))
+      options.append(SettingOption(value: .string(file), title: descriptor.unlistedTitle?(context, file) ?? file))
     }
     return options
   }
@@ -469,7 +472,8 @@ struct SettingRow: View {
         .fixedSize()
       }
     case .file(let source):
-      let options = fileOptions(source)
+      let context = model.settingContext
+      let options = fileOptions(source, context: context)
       // Sections with an enable checkbox (refiner, upscaler) show "Off" instead of a None choice.
       let hasEnable = descriptor.section.enableSetting == descriptor.id
       InspectorRow {
@@ -477,12 +481,15 @@ struct SettingRow: View {
       } control: {
         Picker(descriptor.title, selection: bindings.json) {
           if !hasEnable || model.value(descriptor) == .null {
-            Text(hasEnable ? "Off" : "None").tag(JSONValue.null)
+            Text(hasEnable ? "Off" : descriptor.noneTitle?(context) ?? "None").tag(JSONValue.null)
           }
           ForEach(options, id: \.self) { Text($0.title).tag($0.value) }
         }
         .labelsHidden()
         .frame(maxWidth: 190)
+        // Nothing else to pick: disabled, though never while a file is picked, which must stay
+        // changeable back to the no-file choice.
+        .disabled(descriptor.unavailable?(context) != nil && model.value(descriptor) == .null)
       }
     case .text:
       VStack(alignment: .leading, spacing: 4) {

@@ -1,3 +1,4 @@
+@preconcurrency import Diffusion
 import Foundation
 @preconcurrency import ModelZoo
 
@@ -28,10 +29,11 @@ nonisolated extension JSONValue {
   }
 }
 
-/// One models folder's `atelier-models.json`: Atelier's own list of the models and LoRAs whose
-/// files are in that folder. Entries keep exactly the encoding of Draw Things' custom.json and
-/// custom_lora.json (the engine's `Specification`s, snake case), so an entry can be copied into
-/// either by hand and migration is a raw copy.
+/// One models folder's `atelier-models.json`: Atelier's own list of the models, LoRAs and VAEs
+/// whose files are in that folder. Model and LoRA entries keep exactly the encoding of Draw Things'
+/// custom.json and custom_lora.json (the engine's `Specification`s, snake case), so an entry can be
+/// copied into either by hand and migration is a raw copy. VAE entries (`RegistryVAE`) are
+/// Atelier's own: Draw Things has no list of VAEs.
 nonisolated struct RegistryFile: Hashable, Sendable {
   static let currentFormat = 1
 
@@ -46,13 +48,18 @@ nonisolated struct RegistryFile: Hashable, Sendable {
   var format = currentFormat
   var models: [JSONValue] = []
   var loras: [JSONValue] = []
+  var vaes: [JSONValue] = []
   /// By list name: "custom.json", "custom_lora.json".
   var migrated: [String: MigrationStamp] = [:]
   /// Top-level keys this version doesn't know, written back as they were.
   var other: [String: JSONValue] = [:]
 
   func entries(_ kind: ModelRegistry.Kind) -> [JSONValue] {
-    kind == .model ? models : loras
+    switch kind {
+    case .model: models
+    case .lora: loras
+    case .vae: vaes
+    }
   }
 
   /// The entry for `file`, if the list has one.
@@ -112,8 +119,23 @@ nonisolated struct RegistryFile: Hashable, Sendable {
   }
 
   private mutating func set(_ list: [JSONValue], _ kind: ModelRegistry.Kind) {
-    if kind == .model { models = list } else { loras = list }
+    switch kind {
+    case .model: models = list
+    case .lora: loras = list
+    case .vae: vaes = list
+    }
   }
+}
+
+/// A VAE Atelier imported (`VAEImporter`), as its entry in `RegistryFile.vaes`: the file, the name
+/// it shows, and the model family whose VAE architecture it fits (`version`, with `modifier` for a
+/// family whose modifier changes the decoder, Qwen Image Layered's). The family is recorded
+/// because the file alone can't always say: SD 1 and SDXL, SD3 and FLUX.1 share a network.
+nonisolated struct RegistryVAE: Codable, Hashable, Sendable {
+  var file: String
+  var name: String
+  var version: ModelVersion
+  var modifier: SamplerModifier?
 }
 
 /// Atelier's own model list, one `atelier-models.json` per models folder (`RegistryFile`), and how
@@ -135,7 +157,18 @@ nonisolated enum ModelRegistry {
   /// Informational only: nothing reads it.
   static let originKey = "atelier_origin"
 
-  enum Kind: Sendable { case model, lora }
+  enum Kind: Sendable, CaseIterable {
+    case model, lora, vae
+
+    /// The file's key for the list of this kind.
+    var key: String {
+      switch self {
+      case .model: "models"
+      case .lora: "loras"
+      case .vae: "vaes"
+      }
+    }
+  }
 
   enum RegistryError: LocalizedError, Equatable {
     case unreadable(String)
@@ -184,8 +217,8 @@ nonisolated enum ModelRegistry {
 
   // MARK: - The file
 
-  /// Reads a file's contents. Unreadable: not a JSON object, or `models` or `loras` that aren't
-  /// arrays, or a `format` that isn't a number. Elements that aren't objects are kept as they are.
+  /// Reads a file's contents. Unreadable: not a JSON object, or `models`, `loras` or `vaes` that
+  /// aren't arrays, or a `format` that isn't a number. Elements that aren't objects are kept as they are.
   static func parse(_ data: Data) throws -> RegistryFile {
     guard case .object(var fields)? = try? JSONDecoder().decode(JSONValue.self, from: data) else {
       throw RegistryError.unreadable("")
@@ -196,10 +229,15 @@ nonisolated enum ModelRegistry {
     case .number(let format)? where format.rounded() == format && abs(format) < 1e9: file.format = Int(format)
     default: throw RegistryError.unreadable("")
     }
-    for kind in [Kind.model, .lora] {
-      switch fields.removeValue(forKey: kind == .model ? "models" : "loras") {
+    for kind in Kind.allCases {
+      switch fields.removeValue(forKey: kind.key) {
       case nil: break
-      case .array(let entries)?: if kind == .model { file.models = entries } else { file.loras = entries }
+      case .array(let entries)?:
+        switch kind {
+        case .model: file.models = entries
+        case .lora: file.loras = entries
+        case .vae: file.vaes = entries
+        }
       default: throw RegistryError.unreadable("")
       }
     }
@@ -219,6 +257,8 @@ nonisolated enum ModelRegistry {
     fields["format"] = .number(Double(file.format))
     fields["models"] = .array(file.models)
     fields["loras"] = .array(file.loras)
+    // Only once there's one, so a file without VAEs is written as an older Atelier wrote it.
+    if !file.vaes.isEmpty { fields["vaes"] = .array(file.vaes) }
     if !file.migrated.isEmpty {
       fields["migrated"] = try .object(file.migrated.mapValues { try JSONValue.encoding($0) })
     }
@@ -312,16 +352,48 @@ nonisolated enum ModelRegistry {
   }
 
   /// Each entry as the engine's model specification, nil for one it can't decode (an unknown
-  /// version, say), in the same order.
+  /// version, say), in the same order. An entry naming any file that isn't a plain file name is
+  /// nil too (`namesAPath`): a list is only data, and deletes and moves join its files to a models
+  /// folder's path.
   static func decodeModels(_ entries: [JSONValue]) -> [ModelZoo.Specification?] {
-    decode(ModelZoo.Specification.self, entries)
+    decode(ModelZoo.Specification.self, entries).map { $0.flatMap { files(of: $0).allSatisfy(isPlainFileName) ? $0 : nil } }
+  }
+
+  /// Every file a model specification names itself: the model and its encoders, VAE and stage
+  /// models (`ModelLibrary.files(of:)` adds the engine's defaults for those it leaves out). An empty
+  /// companion name names nothing: lists may write one for a companion a model doesn't use.
+  static func files(of specification: ModelZoo.Specification) -> [String] {
+    let companions =
+      [specification.textEncoder, specification.autoencoder, specification.imageEncoder, specification.clipEncoder,
+       specification.t5Encoder, specification.diffusionMapping].compactMap(\.self)
+      + (specification.additionalClipEncoders ?? []) + (specification.stageModels ?? [])
+      + (specification.latentsUpscalers ?? []).map(\.file)
+    return [specification.file] + companions.filter { !$0.isEmpty }
+  }
+
+  /// Whether `raw`, a `kind` entry, decodes but names a file that isn't a plain file name, which
+  /// is why the decode functions leave it out.
+  static func namesAPath(_ raw: JSONValue, _ kind: Kind) -> Bool {
+    let files: [String]? =
+      switch kind {
+      case .model: decode(ModelZoo.Specification.self, [raw]).first?.map(files(of:))
+      case .lora: decode(LoRAZoo.Specification.self, [raw]).first?.map { [$0.file] }
+      case .vae: decode(RegistryVAE.self, [raw]).first?.map { [$0.file] }
+      }
+    return files.map { !$0.allSatisfy(isPlainFileName) } ?? false
+  }
+
+  /// Whether `file` names a file inside a folder: no path, no `..`.
+  static func isPlainFileName(_ file: String) -> Bool {
+    VAEChoices.validFile(file) != nil
   }
 
   /// Each entry as a LoRA with the other versions it's listed for (`LoRAVersions.key`, checked
-  /// against the allowed sets), nil for one the engine can't decode, in the same order.
+  /// against the allowed sets), nil for one the engine can't decode or whose `file` isn't a plain
+  /// file name, in the same order.
   static func decodeLoRAs(_ entries: [JSONValue]) -> [LoRAVersions.Entry?] {
     zip(entries, decode(LoRAZoo.Specification.self, entries)).map { raw, specification in
-      guard let specification else { return nil }
+      guard let specification, isPlainFileName(specification.file) else { return nil }
       let also: [String]? =
         if case .array(let values)? = raw[LoRAVersions.key] {
           values.allSatisfy { $0.string != nil } ? values.compactMap(\.string) : nil
@@ -329,6 +401,17 @@ nonisolated enum ModelRegistry {
       return LoRAVersions.Entry(
         specification: specification, also: LoRAVersions.alsoVersions(primary: specification.version.rawValue, raw: also))
     }
+  }
+
+  /// Each entry as an imported VAE, nil for one this engine can't decode (an unknown version,
+  /// say) or whose `file` isn't a plain file name, in the same order.
+  static func decodeVAEs(_ entries: [JSONValue]) -> [RegistryVAE?] {
+    decode(RegistryVAE.self, entries).map { $0.flatMap { isPlainFileName($0.file) ? $0 : nil } }
+  }
+
+  /// The entry for an imported VAE.
+  static func entry(vae: RegistryVAE) throws -> JSONValue {
+    try entry(vae)
   }
 
   private static func decode<Value: Decodable>(_: Value.Type, _ entries: [JSONValue]) -> [Value?] {
@@ -356,6 +439,12 @@ nonisolated enum ModelRegistry {
       var source: Source
     }
 
+    struct VAE {
+      var entry: RegistryVAE
+      var raw: JSONValue
+      var source: Source
+    }
+
     struct LoRA {
       var entry: LoRAVersions.Entry
       var raw: JSONValue
@@ -370,8 +459,17 @@ nonisolated enum ModelRegistry {
 
     var models: [Model] = []
     var loras: [LoRA] = []
+    /// Imported VAEs, from Atelier's files only.
+    var vaes: [VAE] = []
     /// Entries this engine can't decode, kept in their files but not listed.
     var undecodable = 0
+    /// Entries naming a file with a path (`namesAPath`), kept in their files but not listed.
+    var namingAPath = 0
+
+    mutating func countUnlisted(_ raw: JSONValue, _ kind: Kind) {
+      guard raw.object != nil else { return }
+      if ModelRegistry.namesAPath(raw, kind) { namingAPath += 1 } else { undecodable += 1 }
+    }
 
     /// Every listed model's file: models that came from a list, which can't be downloaded again.
     var customFiles: Set<String> { Set(models.map(\.specification.file)) }
@@ -391,10 +489,11 @@ nonisolated enum ModelRegistry {
     var merged = Merged()
     var seenModels = Set<String>()
     var seenLoRAs = Set<String>()
+    var seenVAEs = Set<String>()
     for (folder, file) in atelier {
       for (raw, specification) in zip(file.models, decodeModels(file.models)) {
         guard let specification else {
-          if raw.object != nil { merged.undecodable += 1 }
+          merged.countUnlisted(raw, .model)
           continue
         }
         guard seenModels.insert(specification.file).inserted else { continue }
@@ -402,18 +501,26 @@ nonisolated enum ModelRegistry {
       }
       for (raw, entry) in zip(file.loras, decodeLoRAs(file.loras)) {
         guard let entry else {
-          if raw.object != nil { merged.undecodable += 1 }
+          merged.countUnlisted(raw, .lora)
           continue
         }
         guard seenLoRAs.insert(entry.specification.file).inserted else { continue }
         merged.loras.append(
           Merged.LoRA(entry: entry, raw: raw, source: .atelier(folder), isPresent: isPresent(entry.specification.file)))
       }
+      for (raw, entry) in zip(file.vaes, decodeVAEs(file.vaes)) {
+        guard let entry else {
+          merged.countUnlisted(raw, .vae)
+          continue
+        }
+        guard seenVAEs.insert(entry.file).inserted else { continue }
+        merged.vaes.append(Merged.VAE(entry: entry, raw: raw, source: .atelier(folder)))
+      }
     }
     for list in drawThingsModels {
       for (raw, specification) in zip(list.entries, decodeModels(list.entries)) {
         guard let specification else {
-          if raw.object != nil { merged.undecodable += 1 }
+          merged.countUnlisted(raw, .model)
           continue
         }
         guard isPresent(specification.file), seenModels.insert(specification.file).inserted else { continue }
@@ -423,7 +530,7 @@ nonisolated enum ModelRegistry {
     for list in drawThingsLoRAs {
       for (raw, entry) in zip(list.entries, decodeLoRAs(list.entries)) {
         guard let entry else {
-          if raw.object != nil { merged.undecodable += 1 }
+          merged.countUnlisted(raw, .lora)
           continue
         }
         guard seenLoRAs.insert(entry.specification.file).inserted else { continue }
@@ -615,11 +722,12 @@ nonisolated extension ModelRegistry {
   }
 
   /// Every file `file`'s entries name: each model's own file and the files it needs, and each
-  /// LoRA's file.
+  /// LoRA's and VAE's file.
   static func namedFiles(_ file: RegistryFile) -> Set<String> {
     var files = Set(decodeModels(file.models).compactMap(\.self).flatMap(ModelLibrary.files(of:)))
     files.formUnion(file.models.compactMap(\.file))
     files.formUnion(file.loras.compactMap(\.file))
+    files.formUnion(file.vaes.compactMap(\.file))
     return files
   }
 }

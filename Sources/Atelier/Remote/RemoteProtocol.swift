@@ -22,6 +22,7 @@ nonisolated enum RemoteProtocol {
   static let features = [
     maskFeature, schedulerFeature, comfySamplersFeature, referenceVideoFeature, selfRefineFeature,
     emptyPictureFeature, referenceVideoAudioFeature, ref2vaReferencesFeature, imageSolAttentionFeature,
+    vaeFeature,
   ]
   /// Runs a job's inpainting mask (`RemoteJobRequest.mask`). A server without it would ignore the
   /// mask and regenerate the whole frame.
@@ -53,6 +54,29 @@ nonisolated enum RemoteProtocol {
   /// Runs Sol attention for MiniMax H3 Image (the settings' `usesSolAttention…`). A server without
   /// it would run full attention and make another image.
   static let imageSolAttentionFeature = "image-sol-attention"
+  /// Runs a job with another VAE (the settings' `autoencoder`) and lists what each model can use
+  /// (the catalog's `vaes`). A server without it would decode with the model's own VAE, so a
+  /// client refuses such a job up front (`RemoteBackend.submit`).
+  static let vaeFeature = "vae"
+}
+
+/// The VAE files some of a server's models can use (`VAEChoices.offer`), worked out there: models
+/// whose VAEs are of one architecture and have the same own file share one.
+nonisolated struct RemoteVAEOffer: Codable, Hashable, Sendable {
+  /// The models it's for, by file.
+  var models: [String]
+  /// Their own VAE file; nil for models with none (HiDream O1).
+  var modelDefault: String?
+  var options: [Option]
+  /// Why nothing can be picked (the models' own VAE is in none of the server's folders); nil
+  /// from servers that predate it.
+  var unavailableReason: String?
+
+  struct Option: Codable, Hashable, Sendable {
+    var file: String
+    var name: String
+    var decoderOnly: Bool
+  }
 }
 
 nonisolated struct RemoteModelInfo: Codable, Hashable, Sendable {
@@ -236,9 +260,10 @@ nonisolated enum RemoteMessage: Codable, Sendable {
   case catalogRequest
   /// `files`: every file name in the server's models folders, which offer refiners and upscalers.
   /// `features`: `RemoteProtocol.features`; nil from servers older than the list.
+  /// `vaes`: what each model can use for VAE; nil from servers older than `RemoteProtocol.vaeFeature`.
   case catalog(
     models: [RemoteModelInfo], loras: [RemoteLoRAInfo], files: [String], upscalers: RemoteUpscalers,
-    features: [String]? = nil)
+    features: [String]? = nil, vaes: [RemoteVAEOffer]? = nil)
   case modelDefaultsRequest(model: String)
   case modelDefaults(settings: [String: JSONValue])
   case stylesRequest

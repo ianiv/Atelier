@@ -22,6 +22,10 @@ nonisolated struct PipelineConfiguration: Sendable {
   /// clips brought their sound. Not an engine setting: Atelier reads the soundtrack or leaves it
   /// out (`CreateModel.run`).
   var useClipSound = true
+  /// A VAE file to decode (and, when it has an encoder, encode) with in place of the model's own;
+  /// nil is the model's. A run turns it into the engine's `autoencoderForDecoding` /
+  /// `autoencoderForEncoding` after checking it fits (`VAEChoices.override`).
+  var autoencoder: String?
 
   init(_ base: MediaGenerationPipeline.Configuration) { self.base = base }
 
@@ -202,6 +206,10 @@ struct SettingContext {
   var models: [MediaGenerationResolvedModel]
   /// File names in the models directory, listed once per reload (it may be a slow external disk).
   var files: [String]
+  /// The selected model's name, for help text.
+  var modelName: String?
+  /// The VAE files the selected model can use, nil until they've been looked for.
+  var vae: VAEChoices.Offer?
 }
 
 enum SettingControl {
@@ -237,11 +245,19 @@ struct SettingDescriptor: Identifiable {
   /// (the ComfyUI samplers on Stable Cascade and MiniMax H3 video).
   var optionHasNoEffect: (ModelTraits, JSONValue) -> Bool = { _, _ in false }
   let get: (PipelineConfiguration) -> JSONValue
-  let set: (inout PipelineConfiguration, JSONValue) -> Void
+  var set: (inout PipelineConfiguration, JSONValue) -> Void
   /// Reads this setting from a sidecar's configuration dump (keyed by property name).
   var read: ([String: JSONValue]) -> JSONValue? = { _ in nil }
   /// A line the inspector shows under the row, worked out from the screen (Strength's steps).
   var hint: (@MainActor (CreateModel) -> SettingHint?)?
+  /// For a file setting: what its no-file choice reads (VAE's "Model Default (…)"); nil reads
+  /// None.
+  var noneTitle: ((SettingContext) -> String)?
+  /// For a file setting: why there's nothing to pick, which disables the row while it's on its
+  /// no-file choice; nil when there is.
+  var unavailable: ((SettingContext) -> String?)?
+  /// For a file setting: how a current value its options don't list reads (a missing file).
+  var unlistedTitle: ((SettingContext, String) -> String)?
 
   var isFeatureToggle: Bool { section.featureToggle == id }
 
@@ -483,6 +499,33 @@ enum SettingsRegistry {
       },
       read: { $0["loras"] })
 
+    var vae = file(
+      "autoencoder", \.autoencoder, "VAE", .essentials,
+      "Decodes the result with another VAE made for this kind of model, and encodes input images with it when it has an encoder. A decoder-only VAE keeps the model's own encoder.",
+      keywords: ["vae", "decoder", "autoencoder"]
+    ) { context in
+      (context.vae?.options ?? []).map {
+        SettingOption(value: .string($0.file), title: $0.decoderOnly ? "\($0.name) (decoder only)" : $0.name)
+      }
+    }
+    vae.set = { configuration, value in
+      if case .string(let file) = value { configuration.autoencoder = VAEChoices.validFile(file) } else { configuration.autoencoder = nil }
+    }
+    vae.noneTitle = { context in
+      context.vae?.modelDefault.map { "Model Default (\(VAEChoices.name(of: $0)))" } ?? "Model Default"
+    }
+    vae.unavailable = { context in
+      guard let offer = context.vae else { return "" }
+      if let reason = offer.unavailableReason { return reason }
+      if offer.modelDefault == nil { return "This model has no VAE." }
+      return offer.options.isEmpty ? "No other VAEs fit \(context.modelName ?? "this model")." : nil
+    }
+    vae.unlistedTitle = { context, file in
+      let name = context.vae?.names[file] ?? VAEChoices.name(of: file)
+      if file == context.vae?.modelDefault { return name }
+      return context.files.contains(file) ? "\(name) (doesn't fit)" : "\(name) (missing)"
+    }
+
     return [
       // Essentials
       size,
@@ -505,6 +548,7 @@ enum SettingsRegistry {
         "How the sampler spaces its steps. Sampler's Own keeps the sampler's schedule (Karras, Trailing, …).",
         titles: schedulerTitles, keywords: ["schedule", "sigmas", "karras", "beta", "comfyui"],
         applies: { $0.takesScheduler }),
+      vae,
       loras,
 
       // Sampling

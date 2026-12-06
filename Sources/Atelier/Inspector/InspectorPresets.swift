@@ -731,6 +731,11 @@ nonisolated enum ImageMetadata {
       json["empty_picture_steps"] = Int(steps)
       description += ", Empty Picture: \(Int(steps)) step\(Int(steps) == 1 ? "" : "s")"
     }
+    // Nor a VAE of another file than the model's own; `v2` carries the file for Load Settings.
+    if case .string(let file)? = dump["autoencoder"], let file = VAEChoices.validFile(file) {
+      json["vae"] = file
+      description += ", VAE: \(VAEChoices.name(of: file))"
+    }
     if let data = DrawThingsJSON.encode(values, model: sidecar.model, seed: sidecar.seed),
        let v2 = try? JSONSerialization.jsonObject(with: data)
     {
