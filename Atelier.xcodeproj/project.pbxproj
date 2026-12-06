@@ -127,6 +127,7 @@
 		A1B2C3D4E5F6A7B8C9D0E1F7 /* PlatformViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6A7B8C9D0E1F8 /* PlatformViews.swift */; };
 		BC35127EE448C21DDE1CFF8F /* PortOwner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F91B1CE4586E68926AC00E6 /* PortOwner.swift */; };
 		7D0C1A5E00000000000000A1 /* ToolUI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D0C1A5E00000000000000A2 /* ToolUI.swift */; };
+		F10A1A0000000000000000B1 /* FlowLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = F10A1A0000000000000000B2 /* FlowLayout.swift */; };
 		7D0C1A5E00000000000000B1 /* ToolUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D0C1A5E00000000000000B2 /* ToolUITests.swift */; };
 		06037B7F7EBF9F7FDAC1544A /* PortClaims.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5356DFE35B407D904E0270A3 /* PortClaims.swift */; };
 		A1B2C3D4E5F6A7B8C9D0E1F5 /* iPadPlatform.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F6A7B8C9D0E1F6 /* iPadPlatform.swift */; };
@@ -617,6 +618,7 @@
 		A1B2C3D4E5F6A7B8C9D0E1F8 /* PlatformViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlatformViews.swift; sourceTree = "<group>"; };
 		9F91B1CE4586E68926AC00E6 /* PortOwner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortOwner.swift; sourceTree = "<group>"; };
 		7D0C1A5E00000000000000A2 /* ToolUI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolUI.swift; sourceTree = "<group>"; };
+		F10A1A0000000000000000B2 /* FlowLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowLayout.swift; sourceTree = "<group>"; };
 		7D0C1A5E00000000000000B2 /* ToolUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolUITests.swift; sourceTree = "<group>"; };
 		5356DFE35B407D904E0270A3 /* PortClaims.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PortClaims.swift; sourceTree = "<group>"; };
 		A1B2C3D4E5F6A7B8C9D0E1F6 /* iPadPlatform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iPadPlatform.swift; sourceTree = "<group>"; };
@@ -928,6 +930,7 @@
 				9F91B1CE4586E68926AC00E6 /* PortOwner.swift */,
 				AB5EEF01A0000000000A0002 /* SleepHold.swift */,
 				7D0C1A5E00000000000000A2 /* ToolUI.swift */,
+				F10A1A0000000000000000B2 /* FlowLayout.swift */,
 				5356DFE35B407D904E0270A3 /* PortClaims.swift */,
 				A1B2C3D4E5F6A7B8C9D0E1F6 /* iPadPlatform.swift */,
 			);
@@ -1850,6 +1853,7 @@
 				BC35127EE448C21DDE1CFF8F /* PortOwner.swift in Sources */,
 				AB5EEF01A0000000000A0001 /* SleepHold.swift in Sources */,
 				7D0C1A5E00000000000000A1 /* ToolUI.swift in Sources */,
+				F10A1A0000000000000000B1 /* FlowLayout.swift in Sources */,
 				06037B7F7EBF9F7FDAC1544A /* PortClaims.swift in Sources */,
 				A1B2C3D4E5F6A7B8C9D0E1F5 /* iPadPlatform.swift in Sources */,
 				4862B9A4F2A7A226E9BB6C7C /* SettingsRegistry.swift in Sources */,
