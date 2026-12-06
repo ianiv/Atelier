@@ -17,8 +17,19 @@ nonisolated enum H3ImageVAEImporter {
   /// The file MiniMax H3 Image's specification names as its autoencoder.
   static let file = "minimax_h3_image_vae_f16.ckpt"
 
-  private static let hiddenSize = 1_024
-  private static let layers = 24
+  /// A decoder's size: H3 Image's 24-layer, 1,024-wide ViT, or H3 video's 36-layer, 2,048-wide
+  /// one (`MiniMaxH3VideoDecoder`), which is the same network otherwise. Heads are 64 wide, and the
+  /// feed-forward is 4 × `hiddenSize` wide.
+  struct Network: Equatable, Sendable {
+    var hiddenSize: Int
+    var layers: Int
+    /// The leading rows of each head the rotary embedding turns (the reference's
+    /// `rope_dim_ratio` of 64: 0.5 for H3 Image, 0.75 for H3 video).
+    var rotaryRows: Int
+
+    static let image = Network(hiddenSize: 1_024, layers: 24, rotaryRows: 32)
+    static let video = Network(hiddenSize: 2_048, layers: 36, rotaryRows: 48)
+  }
 
   /// The start of the name MiniMax's VAE has on Hugging Face (`minimax_h3_image_vae_fp16.safetensors`),
   /// also when a browser numbers a second download of it.
@@ -53,20 +64,27 @@ nonisolated enum H3ImageVAEImporter {
     case diffusers
 
     init?(_ states: [String: TensorDescriptor]) {
+      guard ["encoder.conv_in.weight", "post_quant_conv.weight"].allSatisfy({ states[$0] != nil }),
+            let layout = Layout(decoder: states.mapValues(\.shape), network: .image)
+      else { return nil }
+      if layout == .diffusers, states["encoder.down_blocks.0.resnets.0.conv1.weight"] == nil { return nil }
+      self = layout
+    }
+
+    /// The naming of a decoder of `network`'s size, from its tensors' shapes by name, whatever the
+    /// file has beside it.
+    init?(decoder shapes: [String: [Int]], network: Network) {
       let block = "decoder.transformer_blocks"
-      let last = layers - 1
+      let last = network.layers - 1
       func isDecoder(projection: String, embedder: String) -> Bool {
-        states["\(block).0.attn.\(projection).weight"] != nil
-          && states["\(block).\(last).attn.\(projection).weight"] != nil
-          && states["\(block).\(layers).attn.\(projection).weight"] == nil
-          && states[embedder]?.shape.first == hiddenSize
+        shapes["\(block).0.attn.\(projection).weight"] != nil
+          && shapes["\(block).\(last).attn.\(projection).weight"] != nil
+          && shapes["\(block).\(network.layers).attn.\(projection).weight"] == nil
+          && shapes[embedder]?.first == network.hiddenSize
       }
-      guard ["encoder.conv_in.weight", "post_quant_conv.weight"].allSatisfy({ states[$0] != nil }) else { return nil }
       if isDecoder(projection: "to_qkv", embedder: "decoder.x_embedder.weight") {
         self = .comfyUI
-      } else if isDecoder(projection: "to_q", embedder: "decoder.proj_in.weight"),
-                states["encoder.down_blocks.0.resnets.0.conv1.weight"] != nil
-      {
+      } else if isDecoder(projection: "to_q", embedder: "decoder.proj_in.weight") {
         self = .diffusers
       } else {
         return nil
@@ -81,11 +99,17 @@ nonisolated enum H3ImageVAEImporter {
   struct Source {
     let archive: SafeTensors
     let layout: Layout
+    let network: Network
 
     init?(_ archive: SafeTensors) {
       guard let layout = Layout(archive.states) else { return nil }
+      self.init(archive, layout: layout, network: .image)
+    }
+
+    init(_ archive: SafeTensors, layout: Layout, network: Network) {
       self.archive = archive
       self.layout = layout
+      self.network = network
     }
 
     func contains(_ key: String) -> Bool {
@@ -99,10 +123,10 @@ nonisolated enum H3ImageVAEImporter {
       if parts.count == 6, parts[0] == "decoder", parts[1] == "transformer_blocks", parts[3] == "attn", parts[4] == "to_qkv" {
         let prefix = parts[0...3].joined(separator: ".")
         let projections = try ["to_q", "to_k", "to_v"].map { try load("\(prefix).\($0).\(parts[5])") }
-        let columns = projections[0].values.count / hiddenSize
+        let columns = projections[0].values.count / network.hiddenSize
         var values = [Float]()
         values.reserveCapacity(3 * projections[0].values.count)
-        for head in 0..<(hiddenSize / 64) {
+        for head in 0..<(network.hiddenSize / 64) {
           for projection in projections {
             values.append(contentsOf: projection.values[(head * 64 * columns)..<((head + 1) * 64 * columns)])
           }
@@ -212,136 +236,149 @@ nonisolated enum H3ImageVAEImporter {
   }
 
   private static func write(_ source: Source, to path: String, progress: (Float) -> Void) throws {
-    func tensor(_ values: [Float], format: TensorFormat, shape: [Int]) -> Tensor<Float16> {
-      precondition(values.count == shape.reduce(1, *))
-      return Tensor<Float16>(
-        from: Tensor<Float>(values, kind: .CPU, format: format, shape: TensorShape(shape)))
-    }
-    // Rows of a [rows, columns] matrix (or a vector), with the first 32 rows of every 64-row head
-    // interleaved: rows i and i + 16 become rows 2i and 2i + 1. The reference rotates the two
-    // halves of those channels, the engine rotates adjacent pairs.
-    func interleave(_ values: [Float], rows: Int) -> [Float] {
-      let columns = values.count / rows
-      var result = values
-      for row in 0..<rows {
-        let head = row / 64
-        let i = row % 64
-        guard i < 32 else { continue }
-        let target = head * 64 + (i < 16 ? i * 2 : (i - 16) * 2 + 1)
-        for column in 0..<columns {
-          result[target * columns + column] = values[row * columns + column]
-        }
-      }
-      return result
-    }
-    let hiddenSize = hiddenSize
     let graph = DynamicGraph()
     try graph.openStore(path) { store in
       try store.withTransaction {
-        // Encoder: causal 3D convolutions and group norms, named by order of appearance.
-        func encoder(_ name: String, _ index: Int, _ key: String, norm: Bool = false) throws {
-          for (parameter, suffix) in ["weight", "bias"].enumerated() {
-            let loaded = try source.read("\(key).\(suffix)")
-            var shape = loaded.shape
-            if norm {
-              shape = [1, shape[0], 1, 1]
-            }
-            store.write(
-              "__video_encoder__[t-\(name)-\(index)-\(parameter)]",
-              tensor: tensor(loaded.values, format: .NCHW, shape: shape))
-          }
-        }
-        try encoder("conv_in", 0, "encoder.conv_in")
-        var shortcuts = 0
-        for level in 0..<6 {
-          for block in 0..<2 {
-            let prefix = "encoder.down.\(level).block.\(block)"
-            let index = level * 2 + block
-            try encoder("norm1", index, "\(prefix).norm1", norm: true)
-            try encoder("conv1", index, "\(prefix).conv1")
-            try encoder("norm2", index, "\(prefix).norm2", norm: true)
-            try encoder("conv2", index, "\(prefix).conv2")
-            if source.contains("\(prefix).nin_shortcut.weight") {
-              try encoder("nin_shortcut", shortcuts, "\(prefix).nin_shortcut")
-              shortcuts += 1
-            }
-          }
-          if level < 4 {
-            try encoder("downsample_\(level)", 0, "encoder.down.\(level).downsample.conv")
-          }
-        }
-        try encoder("norm_out", 0, "encoder.norm_out", norm: true)
-        try encoder("conv_out", 0, "encoder.conv_out")
-        try encoder("quant_conv", 0, "quant_conv")
+        try writeEncoder(source, to: store)
         progress(0.1)
-        // Decoder: a 24-layer, 1,024-wide 2D ViT.
-        func decoder(_ name: String, _ index: Int, _ parameter: Int, _ values: [Float], shape: [Int]) {
-          store.write(
-            "__video_decoder__[t-\(name)-\(index)-\(parameter)]",
-            tensor: tensor(values, format: .NHWC, shape: shape))
+        try writeDecoder(source, to: store) { progress(0.1 + 0.9 * $0) }
+      }
+    }
+  }
+
+  private static func tensor(_ values: [Float], format: TensorFormat, shape: [Int]) -> Tensor<Float16> {
+    precondition(values.count == shape.reduce(1, *))
+    return Tensor<Float16>(from: Tensor<Float>(values, kind: .CPU, format: format, shape: TensorShape(shape)))
+  }
+
+  /// Rows of a [rows, columns] matrix (or a vector), with the first `rotaryRows` rows of every
+  /// 64-row head interleaved: rows i and i + `rotaryRows` / 2 become rows 2i and 2i + 1. The
+  /// reference rotates the two halves of those channels, the engine rotates adjacent pairs.
+  static func interleave(_ values: [Float], rows: Int, rotaryRows: Int) -> [Float] {
+    let columns = values.count / rows
+    let half = rotaryRows / 2
+    var result = values
+    for row in 0..<rows {
+      let head = row / 64
+      let i = row % 64
+      guard i < rotaryRows else { continue }
+      let target = head * 64 + (i < half ? i * 2 : (i - half) * 2 + 1)
+      for column in 0..<columns {
+        result[target * columns + column] = values[row * columns + column]
+      }
+    }
+    return result
+  }
+
+  /// Writes the encoder (`MiniMaxH3VideoEncoder`, H3 Image's and H3 video's alike): causal 3D
+  /// convolutions and group norms, named by order of appearance, NCHW.
+  static func writeEncoder(_ source: Source, to store: DynamicGraph.Store) throws {
+    func encoder(_ name: String, _ index: Int, _ key: String, norm: Bool = false) throws {
+      for (parameter, suffix) in ["weight", "bias"].enumerated() {
+        let loaded = try source.read("\(key).\(suffix)")
+        var shape = loaded.shape
+        if norm {
+          shape = [1, shape[0], 1, 1]
         }
-        func dense(_ name: String, _ index: Int, _ key: String) throws {
-          let weight = try source.read("\(key).weight")
-          let bias = try source.read("\(key).bias")
-          decoder(name, index, 0, weight.values, shape: [weight.shape[0], weight.shape[1]])
-          decoder(name, index, 1, bias.values, shape: [bias.shape[0]])
-        }
-        try dense("post_quant_conv", 0, "post_quant_conv")
-        try dense("decoder_proj_in", 0, "decoder.x_embedder")
-        try dense("decoder_proj_out", 0, "decoder.proj_out")
-        decoder(
-          "decoder_norm_out", 0, 0, try source.read("decoder.norm_out.weight").values,
-          shape: [1, 1, hiddenSize])
-        decoder(
-          "decoder_norm_out", 0, 1, try source.read("decoder.norm_out.bias").values,
-          shape: [1, 1, hiddenSize])
-        decoder(
-          "register_tokens", 0, 0, try source.read("decoder.register_tokens").values,
-          shape: [1, 4, hiddenSize])
-        for layer in 0..<layers {
-          let prefix = "decoder.transformer_blocks.\(layer)"
-          let qkvWeight = try source.read("\(prefix).attn.to_qkv.weight").values
-          let qkvBias = try source.read("\(prefix).attn.to_qkv.bias").values
-          for (index, projection) in ["to_q", "to_k", "to_v"].enumerated() {
-            // The reference views the output as [heads, 3 * 64] and chunks it, so each head's
-            // query, key and value rows sit together.
-            var weight = [Float]()
-            var bias = [Float]()
-            weight.reserveCapacity(hiddenSize * hiddenSize)
-            for head in 0..<(hiddenSize / 64) {
-              let row = head * 192 + index * 64
-              weight.append(contentsOf: qkvWeight[(row * hiddenSize)..<((row + 64) * hiddenSize)])
-              bias.append(contentsOf: qkvBias[row..<(row + 64)])
-            }
-            if index < 2 {
-              weight = interleave(weight, rows: hiddenSize)
-              bias = interleave(bias, rows: hiddenSize)
-            }
-            decoder(projection, layer, 0, weight, shape: [hiddenSize, hiddenSize])
-            decoder(projection, layer, 1, bias, shape: [hiddenSize])
-          }
-          try dense("to_out", layer, "\(prefix).attn.to_out")
-          // The feed-forward's first projection is [gate; up].
-          let inner = 4 * hiddenSize
-          let w1Weight = try source.read("\(prefix).ff.w1.weight").values
-          let w1Bias = try source.read("\(prefix).ff.w1.bias").values
-          decoder(
-            "ff_gate", layer, 0, Array(w1Weight[0..<(inner * hiddenSize)]),
-            shape: [inner, hiddenSize])
-          decoder("ff_gate", layer, 1, Array(w1Bias[0..<inner]), shape: [inner])
-          decoder(
-            "ff_up", layer, 0, Array(w1Weight[(inner * hiddenSize)...]), shape: [inner, hiddenSize])
-          decoder("ff_up", layer, 1, Array(w1Bias[inner...]), shape: [inner])
-          try dense("ff_down", layer, "\(prefix).ff.w2")
-          for name in ["norm1", "norm2", "scale1", "scale2"] {
-            decoder(
-              name, layer, 0,
-              try source.read("\(prefix).\(name)\(name.hasPrefix("norm") ? ".weight" : "")").values,
-              shape: [1, 1, hiddenSize])
-          }
-          progress(0.1 + 0.9 * Float(layer + 1) / Float(layers))
+        try store.write(
+          "__video_encoder__[t-\(name)-\(index)-\(parameter)]",
+          tensor: tensor(loaded.values, format: .NCHW, shape: shape), strict: true)
+      }
+    }
+    try encoder("conv_in", 0, "encoder.conv_in")
+    var shortcuts = 0
+    for level in 0..<6 {
+      for block in 0..<2 {
+        let prefix = "encoder.down.\(level).block.\(block)"
+        let index = level * 2 + block
+        try encoder("norm1", index, "\(prefix).norm1", norm: true)
+        try encoder("conv1", index, "\(prefix).conv1")
+        try encoder("norm2", index, "\(prefix).norm2", norm: true)
+        try encoder("conv2", index, "\(prefix).conv2")
+        if source.contains("\(prefix).nin_shortcut.weight") {
+          try encoder("nin_shortcut", shortcuts, "\(prefix).nin_shortcut")
+          shortcuts += 1
         }
       }
+      if level < 4 {
+        try encoder("downsample_\(level)", 0, "encoder.down.\(level).downsample.conv")
+      }
+    }
+    try encoder("norm_out", 0, "encoder.norm_out", norm: true)
+    try encoder("conv_out", 0, "encoder.conv_out")
+    try encoder("quant_conv", 0, "quant_conv")
+  }
+
+  /// Writes the decoder, a ViT of `source.network`'s size (`MiniMaxH3ImageDecoder`,
+  /// `MiniMaxH3VideoDecoder`), NHWC, reporting progress from 0 to 1.
+  static func writeDecoder(_ source: Source, to store: DynamicGraph.Store, progress: (Float) -> Void) throws {
+    let network = source.network
+    let hiddenSize = network.hiddenSize
+    func decoder(_ name: String, _ index: Int, _ parameter: Int, _ values: [Float], shape: [Int]) throws {
+      try store.write(
+        "__video_decoder__[t-\(name)-\(index)-\(parameter)]",
+        tensor: tensor(values, format: .NHWC, shape: shape), strict: true)
+    }
+    func dense(_ name: String, _ index: Int, _ key: String) throws {
+      let weight = try source.read("\(key).weight")
+      let bias = try source.read("\(key).bias")
+      try decoder(name, index, 0, weight.values, shape: [weight.shape[0], weight.shape[1]])
+      try decoder(name, index, 1, bias.values, shape: [bias.shape[0]])
+    }
+    try dense("post_quant_conv", 0, "post_quant_conv")
+    try dense("decoder_proj_in", 0, "decoder.x_embedder")
+    try dense("decoder_proj_out", 0, "decoder.proj_out")
+    try decoder(
+      "decoder_norm_out", 0, 0, try source.read("decoder.norm_out.weight").values,
+      shape: [1, 1, hiddenSize])
+    try decoder(
+      "decoder_norm_out", 0, 1, try source.read("decoder.norm_out.bias").values,
+      shape: [1, 1, hiddenSize])
+    try decoder(
+      "register_tokens", 0, 0, try source.read("decoder.register_tokens").values,
+      shape: [1, 4, hiddenSize])
+    for layer in 0..<network.layers {
+      let prefix = "decoder.transformer_blocks.\(layer)"
+      let qkvWeight = try source.read("\(prefix).attn.to_qkv.weight").values
+      let qkvBias = try source.read("\(prefix).attn.to_qkv.bias").values
+      for (index, projection) in ["to_q", "to_k", "to_v"].enumerated() {
+        // The reference views the output as [heads, 3 * 64] and chunks it, so each head's
+        // query, key and value rows sit together.
+        var weight = [Float]()
+        var bias = [Float]()
+        weight.reserveCapacity(hiddenSize * hiddenSize)
+        for head in 0..<(hiddenSize / 64) {
+          let row = head * 192 + index * 64
+          weight.append(contentsOf: qkvWeight[(row * hiddenSize)..<((row + 64) * hiddenSize)])
+          bias.append(contentsOf: qkvBias[row..<(row + 64)])
+        }
+        if index < 2 {
+          weight = interleave(weight, rows: hiddenSize, rotaryRows: network.rotaryRows)
+          bias = interleave(bias, rows: hiddenSize, rotaryRows: network.rotaryRows)
+        }
+        try decoder(projection, layer, 0, weight, shape: [hiddenSize, hiddenSize])
+        try decoder(projection, layer, 1, bias, shape: [hiddenSize])
+      }
+      try dense("to_out", layer, "\(prefix).attn.to_out")
+      // The feed-forward's first projection is [gate; up].
+      let inner = 4 * hiddenSize
+      let w1Weight = try source.read("\(prefix).ff.w1.weight").values
+      let w1Bias = try source.read("\(prefix).ff.w1.bias").values
+      try decoder(
+        "ff_gate", layer, 0, Array(w1Weight[0..<(inner * hiddenSize)]),
+        shape: [inner, hiddenSize])
+      try decoder("ff_gate", layer, 1, Array(w1Bias[0..<inner]), shape: [inner])
+      try decoder(
+        "ff_up", layer, 0, Array(w1Weight[(inner * hiddenSize)...]), shape: [inner, hiddenSize])
+      try decoder("ff_up", layer, 1, Array(w1Bias[inner...]), shape: [inner])
+      try dense("ff_down", layer, "\(prefix).ff.w2")
+      for name in ["norm1", "norm2", "scale1", "scale2"] {
+        try decoder(
+          name, layer, 0,
+          try source.read("\(prefix).\(name)\(name.hasPrefix("norm") ? ".weight" : "")").values,
+          shape: [1, 1, hiddenSize])
+      }
+      progress(Float(layer + 1) / Float(network.layers))
     }
   }
 }

@@ -60,9 +60,10 @@ Sources/Atelier/Generation/ReferenceVideo.swift | ReferenceVideoTests,RemoteRefe
 Sources/Atelier/Generation/VAE | VAEArchitectureTests,VAEChoicesTests,RemoteReferenceVideoTests | --vae-check
 Sources/Atelier/History/     | ProjectDeletionTests,ClipSoundTests,HistoryGraphTests,ProjectCompactionTests,ProjectFilesTests,InputEntryTests,EntryTreeFuzzTests,PNGTextTests,JSONValueTests,ClipTests | --input-entries-check,--entries-freeze-check,--history-loras-check,--canvas-clip-check,--delete-project-check,--project-pin-check
 Sources/Atelier/Inspector/   | SizePresetTests,PresetImportTests | --inspector-check
-Sources/Atelier/Library/VAE  | VAEImporterTests,VAEArchitectureTests,VAEChoicesTests,H3ImageVAEImporterTests | --vae-check,--library-check
+Sources/Atelier/Library/VAE  | VAEImporterTests,VAEArchitectureTests,VAEChoicesTests,H3ImageVAEImporterTests,H3VideoVAEImporterTests | --vae-check,--library-check
 Sources/Atelier/Library/ModelLibrary+VAEs.swift | VAEImporterTests,VAEArchitectureTests,ModelRegistryTests | --vae-check,--library-check
-Sources/Atelier/Library/H3ImageVAEImporter.swift | H3ImageVAEImporterTests,VAEImporterTests | --vae-check,--library-check
+Sources/Atelier/Library/H3ImageVAEImporter.swift | H3ImageVAEImporterTests,H3VideoVAEImporterTests,VAEImporterTests | --vae-check,--library-check
+Sources/Atelier/Library/H3VideoVAEImporter.swift | H3VideoVAEImporterTests,VAEImporterTests | --vae-check
 Sources/Atelier/Library/LinkDownload.swift | HuggingFaceLinkTests,VAEImporterTests | --hf-link-check
 Sources/Atelier/Library/ModelRegistry.swift | ModelRegistryTests,ModelRegistryMigrationTests,DrawThingsListsTests,VAEArchitectureTests | --registry-check,--vae-check
 Sources/Atelier/Library/     | Hadamard8Tests,CommunityCatalogTests,H3ImageVAEImporterTests,EightBitSHRepairTests,ModelFileChecksTests,DrawThingsImportTests,LoRACopiesTests,H3VideoVariantTests,MOSSImportTests,ModelMoveTests,LibraryBatchTests,ModelFolderTests,OrphanTests,HuggingFaceLinkTests,SafetensorsMergeTests,LoRAVersionsTests | --library-check,--model-folders-check,--model-move-check,--library-batch-check,--add-folder-check,--catalog-retry-check,--hf-link-check,--registry-check
