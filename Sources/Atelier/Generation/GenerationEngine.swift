@@ -301,6 +301,11 @@ actor GenerationEngine {
     {
       throw MediaGenerationKitError.generationFailed(ModelDefaults.missingFilesMessage(model: specification.name, files: missing))
     }
+    // Without the VAE file its specification names, the engine would decode with its default
+    // (Stable Diffusion's) VAE whatever the model, and `checkModelFiles` passes over missing files.
+    if let message = VAEChoices.ownVAEMissing(model: request.model) {
+      throw MediaGenerationKitError.generationFailed(message)
+    }
     // A VAE that can't be used stops the run here rather than running with the model's own: the
     // run asked for that VAE. Checked on whichever device does the job, from its own files, off
     // this actor (it reads the files' tensor tables).

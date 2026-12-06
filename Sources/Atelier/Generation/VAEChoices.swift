@@ -73,7 +73,8 @@ nonisolated enum VAEChoices {
   /// for a model that names none, as `ModelLibrary.files(of:)` lists it among the files a run needs.
   /// The engine falls back to its default (Stable Diffusion's) when the named file is missing
   /// (`LocalImageGenerator.autoencoderFiles`), but a run without the file is refused first
-  /// (`GenerationEngine.checkModelFiles`), so that fallback never decodes another kind's latents.
+  /// (`ownVAEMissing`, in `GenerationEngine.generate`), so that fallback never decodes another
+  /// kind's latents.
   static func modelDefault(of model: String) -> String {
     modelDefault(named: ModelZoo.autoencoderForModel(model))
   }
@@ -132,6 +133,13 @@ nonisolated enum VAEChoices {
       return Option(file: file, name: name(of: file), decoderOnly: fit == .decoderOnly || architecture.encodesWithModel)
     }
     return Offer(modelDefault: own, options: options)
+  }
+
+  /// Why a run of `model` can't start: the VAE file its specification names is in no models
+  /// folder. Nil when it's there, or the specification names none.
+  static func ownVAEMissing(model: String) -> String? {
+    guard let own = ModelZoo.autoencoderForModel(model), downloadedPath(own) == nil else { return nil }
+    return ownMissing(modelName: ModelZoo.specificationForModel(model)?.name ?? model, own: own)
   }
 
   private static func ownMissing(modelName: String, own: String) -> String {

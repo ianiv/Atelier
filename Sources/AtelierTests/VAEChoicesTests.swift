@@ -75,11 +75,13 @@ import Testing
     }
     let path = { (file: String) in files[file] != nil ? folder.appendingPathComponent(file).path : nil }
     let wan = Self.families.architecture(of: .krea2)
-    func check(_ file: String, _ architecture: VAEArchitecture?, lora: String? = nil) -> Result<VAEChoices.Override, VAEChoices.Refusal> {
+    func check(
+      _ file: String, _ architecture: VAEArchitecture?, lora: String? = nil, ownMissing: Bool = false
+    ) -> Result<VAEChoices.Override, VAEChoices.Refusal> {
       Result { () throws(VAEChoices.Refusal) in
         try VAEChoices.override(
           file: file, modelName: "Krea 2", architecture: architecture, own: "qwen_image_vae_f16.ckpt", decoderLoRA: lora,
-          families: Self.families, path: path)
+          families: Self.families, path: { ownMissing && $0 == "qwen_image_vae_f16.ckpt" ? nil : path($0) })
       }
     }
     func refusal(_ result: Result<VAEChoices.Override, VAEChoices.Refusal>) -> String? {
@@ -88,6 +90,8 @@ import Testing
     #expect(refusal(check("gone_vae_f16.ckpt", nil, lora: "Layer")) == "Krea 2 has no VAE, so it can't use gone_vae_f16. Set VAE to Model Default.")
     #expect(refusal(check("gone_vae_f16.ckpt", wan, lora: "Layer"))?.hasPrefix("The VAE gone_vae_f16 isn't in any models folder.") == true)
     #expect(refusal(check("wide_vae_f16.ckpt", wan, lora: "Layer"))?.hasPrefix("Layer brings its own decoder") == true)
+    #expect(refusal(check("wide_vae_f16.ckpt", wan, ownMissing: true)) == "Krea 2's own VAE, qwen_image_vae_f16, isn't in any models folder, so it can't run, with that VAE or another.")
+    #expect(refusal(check("texture_fix_vae_f16.ckpt", wan, ownMissing: true))?.hasPrefix("Krea 2's own VAE") == true)
     #expect(refusal(check("wide_vae_f16.ckpt", wan))?.hasPrefix("The VAE wide_vae_f16 doesn't fit Krea 2.") == true)
     // Named by another kind of model: it doesn't fit, whatever its tensors.
     #expect(refusal(check("minimax_h3_image_vae_f16.ckpt", wan))?.hasPrefix("The VAE minimax_h3_image_vae_f16 doesn't fit") == true)
