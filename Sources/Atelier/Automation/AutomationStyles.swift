@@ -1,4 +1,5 @@
 #if os(macOS)
+  import CoreGraphics
   import Foundation
 
   /// `--styles-check --file STYLES.md [--library-out FILE.html] [--export-library FILE.html] [--snapshot-dir DIR] [--quit]` reads a style file
@@ -46,16 +47,26 @@
           Dictionary(uniqueKeysWithValues: style.tags.map { ($0, $0 == Style.subject ? subject : "a misty pine forest (\($0))") })
         }
         var unmatched: [String] = []
+        var resplit: [String] = []
         var leftovers: [String] = []
         for style in parsed {
           let filled = values(style)
           let applied = style.apply(filled, negativePrompt: "blurry")
           if applied.prompt.contains("{{") { leftovers.append(style.name) }
-          let matched = style.match(prompt: applied.prompt, negativePrompt: applied.negativePrompt)
-          if matched?.values != filled || matched?.negativePrompt != "blurry" { unmatched.append(style.name) }
+          // Boxes side by side can come back split another way that writes the same prompt.
+          if let matched = style.match(prompt: applied.prompt, negativePrompt: applied.negativePrompt) {
+            let again = style.apply(matched.values, negativePrompt: matched.negativePrompt)
+            if again != applied || matched.negativePrompt != "blurry" {
+              unmatched.append(style.name)
+            } else if matched.values != filled {
+              resplit.append(style.name)
+            }
+          } else {
+            unmatched.append(style.name)
+          }
           // Empty tags drop out, and the subject still comes back.
           let bare = style.apply([Style.subject: subject], negativePrompt: "")
-          if style.match(prompt: bare.prompt, negativePrompt: "")?.values[Style.subject] != subject {
+          if style.match(prompt: bare.prompt, negativePrompt: bare.negativePrompt)?.values[Style.subject] != subject {
             unmatched.append(style.name + " (other tags empty)")
           }
         }
@@ -69,7 +80,8 @@
         check(back == [Style.subject: "a fox", "SETTING": "", "MOOD": "warm"], "a default comes back as an empty box: \(back ?? [:])")
         log("tags used: \(Set(parsed.flatMap(\.tags)).sorted())")
         check(leftovers.isEmpty, "no placeholders left in written prompts \(leftovers.prefix(5))")
-        check(unmatched.isEmpty, "every style finds its tag values again \(unmatched.prefix(5))")
+        check(unmatched.isEmpty, "every style finds its tag values again, or ones writing the same prompt \(unmatched.prefix(5))")
+        if !resplit.isEmpty { log("boxes side by side split another way, writing the same prompt: \(resplit)") }
         let wrong = parsed.filter { $0.match(prompt: subject, negativePrompt: "") != nil && $0.tags != [Style.subject] }
         check(wrong.isEmpty, "a plain prompt matches no style \(wrong.prefix(3).map(\.name))")
 
@@ -251,6 +263,104 @@
             // End on Create, for a look at the composer.
             navigation.section = .create
           }
+        }
+      }
+    }
+
+    /// `--use-settings-style-check --model FILE --project NAME [--steps N] [--width W --height H] [--quit]`
+    /// makes an image with a style whose template repeats a tag beside another tag, then uses
+    /// Use Settings on it (without its image) and generates again: the style comes back, the run
+    /// sends the very prompt the step recorded, and the image is the same pixels. Generations go
+    /// into `--project`, which must be a scratch project.
+    static func useSettingsStyleCheck(_ model: CreateModel) {
+      let args = CommandLine.arguments
+      func value(_ name: String) -> String? {
+        guard let index = args.firstIndex(of: name), index + 1 < args.count else { return nil }
+        return args[index + 1]
+      }
+      let check = "--use-settings-style-check"
+      guard args.contains("--project"), let file = value("--model") else {
+        print("FAIL \(check): pass --model FILE and --project NAME (a scratch project); nothing was changed")
+        fflush(stdout)
+        exit(2)
+      }
+      Task { @MainActor in
+        let started = Date()
+        var failures = 0
+        func log(_ message: String) {
+          print(String(format: "[%7.2fs] ", Date().timeIntervalSince(started)) + message)
+          fflush(stdout)
+        }
+        func expect(_ ok: Bool, _ message: String) {
+          if !ok { failures += 1 }
+          log("\(ok ? "PASS" : "FAIL") \(message)")
+        }
+        defer {
+          log(failures == 0 ? "use settings style check: all passed" : "use settings style check: \(failures) failed")
+          if args.contains("--quit") { AppLifecycle.quit() }
+        }
+        @MainActor func settle() async {
+          try? await Task.sleep(for: .milliseconds(200))
+          while model.isBusy || model.isLoadingModel { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        while model.models.isEmpty || model.settings == nil || model.isBusy || !model.history.isLoaded {
+          try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard model.models.contains(where: { $0.file == file }) else { return expect(false, "\(file) is a downloaded model") }
+        expect(model.styleID == nil && model.styleValues.isEmpty, "a scripted run starts without a style")
+        model.selectedModel = file
+        await settle()
+        guard let store = model.styles else { return expect(false, "there's a style store") }
+        let style = Style(
+          name: "Use Settings check", category: "Checks",
+          template: "{{SUBJECT}}. The {{PERSON:keeper}} stands by the door, {{PRONOUN:her}} coat buttoned, {{PRONOUN:her}} lamp lit and {{PRONOUN:her}} {{HAIR:hair in the wind}}, {{LIGHT:soft dusk light}}.")
+        guard let id = store.importStyles([style]).ids.first else { return expect(false, "the check's style is added") }
+        model.styleID = id
+        model.styleValues = [:]
+        model.prompt = "an old stone lighthouse on a rocky shore at dusk, waves breaking on the rocks, deep focus, sharp detail"
+        model.negativePrompt = ""
+        model.seed = 1_234
+        model.seedLocked = true
+        @MainActor func run(_ label: String) async -> (image: CGImage?, item: HistoryItem?) {
+          guard var settings = model.settings else { return (nil, nil) }
+          settings.steps = value("--steps").flatMap(Int.init) ?? 4
+          if let width = value("--width").flatMap(Int.init) { settings.width = width }
+          if let height = value("--height").flatMap(Int.init) { settings.height = height }
+          model.settings = settings
+          model.clearCanvas()
+          model.canvasMode = .generate
+          model.errorMessage = nil
+          let previous = model.lastSavedStep
+          let runStarted = Date()
+          model.generate()
+          try? await Task.sleep(for: .milliseconds(200))
+          while model.isBusy { try? await Task.sleep(for: .milliseconds(100)) }
+          guard let step = model.lastSavedStep, step != previous, let item = model.history.item(step) else {
+            log("\(label): no step saved\(model.errorMessage.map { " (\($0))" } ?? "")")
+            return (nil, nil)
+          }
+          log(String(format: "%@: step %d in %.1fs", label, step.logicalTime, Date().timeIntervalSince(runStarted)))
+          return (await model.history.image(for: item), item)
+        }
+
+        let first = await run("with the style")
+        guard let item = first.item, let image = first.image else { return expect(false, "the first run saved an image") }
+        let recorded = item.sidecar.prompt
+        expect(recorded.contains("her lamp lit and her hair in the wind,"), "the style wrote the prompt (\(recorded))")
+        model.styleID = nil
+        model.prompt = ""
+        model.use(item, loadImage: false)
+        await settle()
+        try? await Task.sleep(for: .milliseconds(500))
+        expect(model.styleID == id, "Use Settings brings the style back")
+        expect(model.prompt == "an old stone lighthouse on a rocky shore at dusk, waves breaking on the rocks, deep focus, sharp detail", "and the subject (\(model.prompt))")
+        expect(model.generationPrompts.prompt == recorded, "and would send the recorded prompt (\(model.generationPrompts.prompt))")
+        let again = await run("after Use Settings")
+        expect(again.item?.sidecar.prompt == recorded, "the rerun recorded the same prompt")
+        if let other = again.image, let difference = pixelDifference(image, other) {
+          expect(difference.count == 0, "the rerun is the same image (\(difference.count) of \(difference.total) pixels differ, at most by \(difference.maxDelta))")
+        } else {
+          expect(false, "the rerun made an image")
         }
       }
     }

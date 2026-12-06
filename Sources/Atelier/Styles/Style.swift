@@ -19,7 +19,7 @@ nonisolated struct Style: Codable, Identifiable, Hashable {
   static let subject = "SUBJECT"
   static let subjectPlaceholder = "{{SUBJECT}}"
   /// `{{TAG}}` or `{{TAG:default}}`: group 1 is the tag, group 2 its default.
-  private static let placeholder = try! NSRegularExpression(pattern: #"\{\{([A-Za-z_][A-Za-z0-9_]*)(?::([^}]*))?\}\}"#)
+  fileprivate static let placeholder = try! NSRegularExpression(pattern: #"\{\{([A-Za-z_][A-Za-z0-9_]*)(?::([^}]*))?\}\}"#)
 
   /// The template, with `{{SUBJECT}}` in front when it has none: the prompt goes first.
   private var fullTemplate: String {
@@ -83,36 +83,15 @@ nonisolated struct Style: Codable, Identifiable, Hashable {
   /// The reverse of `apply`: the tag values and the user's own negative prompt of a prompt this
   /// style wrote, or nil when it didn't write it. Lets a reused image bring its style back instead
   /// of the style wrapping its already-styled prompt again.
+  ///
+  /// Only values that `apply` turns back into exactly `prompt` and `negativePrompt` count, so a
+  /// rerun sends the text the step ran with. A tag used in several places holds the same text in
+  /// each. A prompt can split more than one way only across spaces, or across text the boxes' own
+  /// text also contains; of the splits that write it, the one leaving the most boxes empty
+  /// (at their default, or blank) wins, then one with a subject, then the one whose boxes end
+  /// earliest, in template order. Any of them writes the same prompt. Nil too when the prompt would
+  /// take too long to split (`StyleMatcher.workLimit`).
   func match(prompt: String, negativePrompt: String) -> (values: [String: String], negativePrompt: String)? {
-    // Literal text with any run of spaces matching any run (an empty tag closes a gap), and each
-    // tag a group.
-    let text = fullTemplate as NSString
-    var pattern = "^\\s*"
-    var slots: [String] = []
-    var location = 0
-    func literal(_ text: String) -> String {
-      text.split(omittingEmptySubsequences: false) { $0 == " " || $0 == "\t" }
-        .map { NSRegularExpression.escapedPattern(for: String($0)) }
-        .joined(separator: "[ \\t]*")
-    }
-    for found in Self.placeholder.matches(in: fullTemplate, range: NSRange(location: 0, length: text.length)) {
-      pattern += literal(text.substring(with: NSRange(location: location, length: found.range.location - location)))
-      slots.append(text.substring(with: found.range(at: 1)))
-      pattern += "(.*?)"
-      location = found.range.location + found.range.length
-    }
-    pattern += literal(text.substring(from: location)) + "\\s*$"
-    let prompt = prompt as NSString
-    guard let regex = try? NSRegularExpression(pattern: pattern, options: .dotMatchesLineSeparators),
-          let found = regex.firstMatch(in: prompt as String, range: NSRange(location: 0, length: prompt.length))
-    else { return nil }
-    var values: [String: String] = [:]
-    for (index, slot) in slots.enumerated() where values[slot] == nil {
-      values[slot] = prompt.substring(with: found.range(at: index + 1)).trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-    guard values[Self.subject]?.isEmpty == false else { return nil }
-    // A tag holding its default was left empty: its box comes back empty, showing the default.
-    for (tag, value) in defaults where values[tag] == value { values[tag] = "" }
     var userNegative = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
     let styleNegative = negative.trimmingCharacters(in: .whitespacesAndNewlines)
     if !styleNegative.isEmpty {
@@ -122,7 +101,175 @@ nonisolated struct Style: Codable, Identifiable, Hashable {
         userNegative = String(userNegative.dropLast(styleNegative.count + 2))
       }
     }
-    return (values, userNegative)
+    guard apply([Self.subject: "x"], negativePrompt: userNegative).negativePrompt == negativePrompt else { return nil }
+    let matcher = StyleMatcher(template: fullTemplate)
+    let defaults = defaults
+    var best: [String: String]?
+    var bestRank = -1
+    let finished = matcher.splits(of: prompt) { split in
+      // A template that is only tags fits any prompt, so there the subject can't be empty.
+      if !matcher.hasText, split[Self.subject]?.isEmpty != false { return }
+      var values = split
+      // A tag holding its default was left empty: its box comes back empty, showing the default.
+      for (tag, value) in defaults where values[tag] == value { values[tag] = "" }
+      let empty = values.count { $0.key != Self.subject && $0.value.isEmpty }
+      let rank = empty * 2 + (values[Self.subject]?.isEmpty == false ? 1 : 0)
+      guard rank > bestRank, apply(values, negativePrompt: userNegative).prompt == prompt else { return }
+      (best, bestRank) = (values, rank)
+    }
+    guard finished, let best else { return nil }
+    return (best, userNegative)
+  }
+}
+
+/// Every way a prompt fits a style template's text, for `Style.match`: the template's text matched
+/// exactly, except that any run of spaces, tabs or line breaks in it matches any such run (an empty
+/// tag closes a gap, `Style.apply`), and each tag takes the text between, trimmed; a tag in several
+/// places takes the same text in each.
+nonisolated struct StyleMatcher {
+  private enum Piece {
+    case text([UInt16])
+    case blanks
+    case tag(String)
+  }
+
+  private let pieces: [Piece]
+  /// The template has text besides its tags.
+  let hasText: Bool
+  /// How much work one match may do, in characters compared or copied: each place a tag could end,
+  /// the template text checked there, each repeated tag's text compared and each whole split counts.
+  /// Past it the prompt isn't matched, so a long prompt against a template of tags side by side
+  /// can't hold up the caller.
+  static let workLimit = 2_000_000
+
+  private static func isSpace(_ unit: UInt16) -> Bool {
+    Unicode.Scalar(unit).map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false
+  }
+
+  init(template: String) {
+    let text = template as NSString
+    var pieces: [Piece] = []
+    func literal(_ string: String) {
+      var run: [UInt16] = []
+      for unit in string.utf16 {
+        if Self.isSpace(unit) {
+          if !run.isEmpty { pieces.append(.text(run)) }
+          run = []
+          if case .blanks? = pieces.last {} else { pieces.append(.blanks) }
+        } else {
+          run.append(unit)
+        }
+      }
+      if !run.isEmpty { pieces.append(.text(run)) }
+    }
+    var location = 0
+    for found in Style.placeholder.matches(in: template, range: NSRange(location: 0, length: text.length)) {
+      literal(text.substring(with: NSRange(location: location, length: found.range.location - location)))
+      pieces.append(.tag(text.substring(with: found.range(at: 1))))
+      location = found.range.location + found.range.length
+    }
+    literal(text.substring(from: location))
+    self.pieces = pieces
+    hasText = pieces.contains { if case .text = $0 { true } else { false } }
+  }
+
+  /// Calls `visit` with each split of `prompt`, by tag, in order of where each tag's text ends (the
+  /// first tag's earliest first, then the next's). False when the work limit ran out before every
+  /// split was seen.
+  func splits(of prompt: String, visit: ([String: String]) -> Void) -> Bool {
+    let units = Array(prompt.utf16)
+    let isSpace = Self.isSpace
+    // Only spaces and line breaks from here to the end.
+    var trailing = units.count
+    while trailing > 0, isSpace(units[trailing - 1]) { trailing -= 1 }
+    // A tag's text: the range of the prompt it takes, spaces and line breaks around it trimmed.
+    func trimmed(_ range: Range<Int>) -> Range<Int> {
+      var (lower, upper) = (range.lowerBound, range.upperBound)
+      while lower < upper, isSpace(units[lower]) { lower += 1 }
+      while upper > lower, isSpace(units[upper - 1]) { upper -= 1 }
+      return lower..<upper
+    }
+    var work = 0
+    // Where the template's text from `index` up to its next tag ends when it starts at
+    // `position`, and that tag's index; nil when the prompt doesn't have that text there.
+    func textEnd(from index: Int, at position: Int) -> (end: Int, next: Int)? {
+      var index = index, position = position
+      while index < pieces.count {
+        switch pieces[index] {
+        case .blanks:
+          while position < units.count, isSpace(units[position]) { position += 1 }
+        case .text(let run):
+          work += run.count
+          guard position + run.count <= units.count, units[position..<(position + run.count)].elementsEqual(run) else { return nil }
+          position += run.count
+        case .tag:
+          return (position, index)
+        }
+        index += 1
+      }
+      return (position, index)
+    }
+    // Where a tag at piece `index` can end with some text in it, in order: the template's text after
+    // it fits there, a space follows when that text starts with one (or the prompt ends), and the
+    // tag's text doesn't end in a space (it's trimmed, so that would repeat an earlier split).
+    var ends: [Int: [Int]] = [:]
+    func candidateEnds(after index: Int) -> [Int] {
+      if let known = ends[index] { return known }
+      var found: [Int] = []
+      let spaceFirst = if index + 1 < pieces.count, case .blanks = pieces[index + 1] { true } else { false }
+      for end in 1...max(units.count, 1) where end <= units.count {
+        work += 1
+        if isSpace(units[end - 1]) { continue }
+        if spaceFirst, end < units.count, !isSpace(units[end]) { continue }
+        guard let after = textEnd(from: index + 1, at: end), after.next < pieces.count || after.end >= trailing else { continue }
+        found.append(end)
+      }
+      ends[index] = found
+      return found
+    }
+    var taken: [String: Range<Int>] = [:]
+    var exhausted = false
+    func search(_ index: Int, _ position: Int) {
+      guard !exhausted, let (start, index) = textEnd(from: index, at: position) else { return }
+      guard index < pieces.count, case .tag(let tag) = pieces[index] else {
+        if start >= trailing {
+          work += units.count
+          if work > Self.workLimit { return exhausted = true }
+          visit(taken.mapValues { String(decoding: units[$0], as: UTF16.self) })
+        }
+        return
+      }
+      let previous = taken[tag]
+      func tryEnd(_ end: Int) {
+        let range = trimmed(start..<end)
+        if let previous {
+          work += range.count
+          guard units[previous].elementsEqual(units[range]) else { return }
+        }
+        taken[tag] = range
+        search(index + 1, end)
+        taken[tag] = previous
+      }
+      // Empty, then each place it can end after where it starts.
+      if let after = textEnd(from: index + 1, at: start), after.next < pieces.count || after.end >= trailing { tryEnd(start) }
+      let candidates = candidateEnds(after: index)
+      if work > Self.workLimit { return exhausted = true }
+      var low = 0, high = candidates.count
+      while low < high {
+        let middle = (low + high) / 2
+        if candidates[middle] <= start { low = middle + 1 } else { high = middle }
+      }
+      for end in candidates[low...] {
+        work += 1
+        if work > Self.workLimit { return exhausted = true }
+        tryEnd(end)
+        if exhausted { return }
+      }
+    }
+    var start = 0
+    while start < units.count, isSpace(units[start]) { start += 1 }
+    search(0, start)
+    return !exhausted
   }
 }
 
@@ -272,10 +419,9 @@ final class StyleStore {
   }
   /// Thumbnails read so far, by style (StyleThumbnails.swift); nil marks one with none.
   var thumbnails: [UUID: CGImage?] = [:]
+  nonisolated static let defaultThumbnailValues = [Style.subject: "A woman with a red umbrella walking down a rainy city street"]
   /// What each tag takes when making thumbnails, by tag (`SUBJECT` included).
-  var thumbnailValues = UserDefaults.standard.dictionary(forKey: "styleThumbnailValues") as? [String: String]
-    ?? [Style.subject: "A woman with a red umbrella walking down a rainy city street"]
-  {
+  var thumbnailValues = StyleStore.defaultThumbnailValues {
     didSet { remember(thumbnailValues, "styleThumbnailValues") }
   }
 
@@ -286,21 +432,21 @@ final class StyleStore {
   }
   // The Styles screen's filter, category, selection, layout and scroll position, kept while you visit
   // other screens and across launches.
-  var screenSearch = UserDefaults.standard.string(forKey: "stylesSearch") ?? "" {
+  var screenSearch = "" {
     didSet { remember(screenSearch, "stylesSearch") }
   }
-  var screenCategory = UserDefaults.standard.string(forKey: "stylesCategory") {
+  var screenCategory: String? {
     didSet { remember(screenCategory, "stylesCategory") }
   }
-  var screenSelection = Set((UserDefaults.standard.stringArray(forKey: "stylesSelection") ?? []).compactMap(UUID.init(uuidString:))) {
+  var screenSelection: Set<UUID> = [] {
     didSet { remember(screenSelection.map(\.uuidString), "stylesSelection") }
   }
   /// Thumbnails in a grid rather than rows with the start of each template.
-  var screenGrid = UserDefaults.standard.bool(forKey: "stylesGrid") {
+  var screenGrid = false {
     didSet { remember(screenGrid, "stylesGrid") }
   }
   /// The style at the top of the list.
-  var screenScrolledTo = UserDefaults.standard.string(forKey: "stylesScrolledTo").flatMap(UUID.init(uuidString:)) {
+  var screenScrolledTo: UUID? {
     didSet { remember(screenScrolledTo?.uuidString, "stylesScrolledTo") }
   }
 
@@ -362,6 +508,16 @@ final class StyleStore {
     let remembered = isUserData ? UserDefaults.standard.string(forKey: "stylesLibrary").flatMap(UUID.init(uuidString:)) : nil
     currentLibraryID = loaded.first { $0.id == remembered }?.id ?? loaded[0].id
     if persists, listed == nil { writeLibraryList() }
+    // Scripted runs and tests keep the defaults, not the user's thumbnail text and screen.
+    if isUserData {
+      let defaults = UserDefaults.standard
+      if let values = defaults.dictionary(forKey: "styleThumbnailValues") as? [String: String] { thumbnailValues = values }
+      screenSearch = defaults.string(forKey: "stylesSearch") ?? ""
+      screenCategory = defaults.string(forKey: "stylesCategory")
+      screenSelection = Set((defaults.stringArray(forKey: "stylesSelection") ?? []).compactMap(UUID.init(uuidString:)))
+      screenGrid = defaults.bool(forKey: "stylesGrid")
+      screenScrolledTo = defaults.string(forKey: "stylesScrolledTo").flatMap(UUID.init(uuidString:))
+    }
   }
 
   var currentLibrary: StyleCollection {

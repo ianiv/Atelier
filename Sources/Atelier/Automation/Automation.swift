@@ -43,6 +43,7 @@ import SwiftUI
 /// compares the new image's pixels with the original.
 ///
 /// `--styles-check` reads a style file (AutomationStyles.swift).
+/// `--use-settings-style-check` checks that Use Settings on a styled step reruns it exactly (AutomationStyles.swift).
 ///
 /// `--project-check` exercises the project format on a scratch project, `--edit-input-check`
 /// Use Settings on Edit steps, and `--delete-project-check` Delete Project… on scratch projects
@@ -140,7 +141,7 @@ enum Automation {
       "--reuse", "--generate", "--ux-check", "--edit-input-check", "--refine-check", "--agent-canvas-check", "--agent-net-check", "--agent-skills-check",
       "--automask-check", "--queue-check",
       "--timeline-check", "--upscale-check", "--timeline-export-check", "--flashvsr-check", "--recavsr-check", "--kandinsky-image-check", "--kandinsky-video-check",
-      "--model-folders-check", "--styles-check", "--cleanup-check", "--engine-check", "--playback-check",
+      "--model-folders-check", "--styles-check", "--use-settings-style-check", "--cleanup-check", "--engine-check", "--playback-check",
       "--remote-check", "--remote-net-check", "--remote-shots", "--remote-url-check", "--remote-tailnet-check",
       "--catalog-retry-check", "--model-move-check", "--library-batch-check", "--add-folder-check", "--registry-check", "--hf-link-check", "--color-match-check", "--depth-check", "--vae-check", "--canvas-clip-check",
       "--create-delete-check", "--reference-video-check", "--reference-video-run",
@@ -338,6 +339,10 @@ enum Automation {
     }
     if args.contains("--cleanup-check") {
       cleanupCheck(model)
+      return
+    }
+    if args.contains("--use-settings-style-check") {
+      useSettingsStyleCheck(model)
       return
     }
     if args.contains("--styles-check") {
