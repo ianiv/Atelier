@@ -301,9 +301,10 @@ actor GenerationEngine {
     {
       throw MediaGenerationKitError.generationFailed(ModelDefaults.missingFilesMessage(model: specification.name, files: missing))
     }
-    // Without the VAE file its specification names, the engine would decode with its default
-    // (Stable Diffusion's) VAE whatever the model, and `checkModelFiles` passes over missing files.
-    if let message = VAEChoices.ownVAEMissing(model: request.model) {
+    // Without the model's own VAE file, the engine would decode with its default (Stable
+    // Diffusion's) VAE whatever the model, and `checkModelFiles` passes over missing files.
+    let families = await MainActor.run { VAEFamilies.current() }
+    if let message = VAEChoices.ownVAEMissing(model: request.model, families: families) {
       throw MediaGenerationKitError.generationFailed(message)
     }
     // A VAE that can't be used stops the run here rather than running with the model's own: the
@@ -311,7 +312,6 @@ actor GenerationEngine {
     // this actor (it reads the files' tensor tables).
     var vae = VAEChoices.Override.none
     if let file = request.configuration.autoencoder {
-      let families = await MainActor.run { VAEFamilies.current() }
       do {
         vae = try await VAEChoices.checked(
           model: request.model, file: file, loras: request.configuration.loras.compactMap(\.file), families: families)

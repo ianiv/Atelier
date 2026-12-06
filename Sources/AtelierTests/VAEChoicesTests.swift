@@ -125,6 +125,11 @@ import Testing
         path: { present.contains($0) ? folder.appendingPathComponent($0).path : nil })
     }
     let complete = offer(present: files)
+    // A run needs the model's own file, whether its specification names it or not.
+    let present = { (file: String) in files.contains(file) ? folder.appendingPathComponent(file).path : nil }
+    #expect(VAEChoices.ownVAEMissing(modelName: "Krea 2", own: "qwen_image_vae_f16.ckpt", path: present) == nil)
+    #expect(VAEChoices.ownVAEMissing(modelName: "Krea 2", own: "qwen_image_vae_f16.ckpt", path: { _ in nil }) == "Krea 2's own VAE, qwen_image_vae_f16, isn't in any models folder, so it can't run, with that VAE or another.")
+    #expect(VAEChoices.ownVAEMissing(modelName: "SD 1.5", own: VAEChoices.modelDefault(named: nil), path: present) == "SD 1.5's own VAE, vae_ft_mse_840000_f16, isn't in any models folder, so it can't run, with that VAE or another.")
     #expect(complete.modelDefault == "qwen_image_vae_f16.ckpt")
     #expect(complete.options.map(\.file) == ["texture_fix_vae_f16.ckpt"])
     #expect(complete.unavailableReason == nil)

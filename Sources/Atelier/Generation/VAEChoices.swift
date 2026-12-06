@@ -136,11 +136,19 @@ nonisolated enum VAEChoices {
     return Offer(modelDefault: own, options: options)
   }
 
-  /// Why a run of `model` can't start: the VAE file its specification names is in no models
-  /// folder. Nil when it's there, or the specification names none.
-  static func ownVAEMissing(model: String) -> String? {
-    guard let own = ModelZoo.autoencoderForModel(model), downloadedPath(own) == nil else { return nil }
-    return ownMissing(modelName: ModelZoo.specificationForModel(model)?.name ?? model, own: own)
+  /// Why a run of `model` can't start: it has a VAE and its own file (`modelDefault`, the one its
+  /// specification names or the engine's default) is in no models folder. Nil when it's there, or
+  /// the model has no VAE.
+  static func ownVAEMissing(model: String, families: VAEFamilies) -> String? {
+    guard architecture(of: model, families: families) != nil else { return nil }
+    return ownVAEMissing(
+      modelName: ModelZoo.specificationForModel(model)?.name ?? model, own: modelDefault(of: model), path: downloadedPath)
+  }
+
+  /// `ownVAEMissing`'s rule for a model named `modelName` whose own VAE file is `own`; `path` is
+  /// where a file is, nil for one in no models folder.
+  static func ownVAEMissing(modelName: String, own: String, path: (String) -> String?) -> String? {
+    path(own) == nil ? ownMissing(modelName: modelName, own: own) : nil
   }
 
   private static func ownMissing(modelName: String, own: String) -> String {
@@ -213,7 +221,7 @@ nonisolated enum VAEChoices {
       let own = modelDefault(of: model)
       let key = Key(
         architecture: architecture(of: model, families: families), modelDefault: own,
-        alone: ownVAEMissing(model: model) == nil ? nil : model)
+        alone: ownVAEMissing(model: model, families: families) == nil ? nil : model)
       if offers[key] == nil {
         let offer = offer(for: model, folderFiles: folderFiles, families: families)
         offers[key] = RemoteVAEOffer(
