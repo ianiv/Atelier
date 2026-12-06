@@ -101,14 +101,29 @@ nonisolated struct VAEFamilies: Sendable {
     var autoencoder: String?
   }
 
+  /// A VAE Atelier imported (`RegistryVAE`), with the family it was imported for.
+  struct Imported: Sendable {
+    var file: String
+    var name: String
+    var version: ModelVersion
+    var modifier: SamplerModifier
+  }
+
   /// Each architecture's joined form: architectures whose models name the same VAE file are one
   /// (a version this table doesn't know, or two the engine treats alike).
   private var canonical: [VAEArchitecture: VAEArchitecture] = [:]
   /// VAE files named by specifications, with their architecture.
   private(set) var architectureOfFile: [String: VAEArchitecture] = [:]
+  /// Imported VAE files no specification names, with the architecture of the family each was
+  /// imported for: what a signature alone can't tell where networks are shared (SD 1 and SDXL).
+  private(set) var architectureOfImportedFile: [String: VAEArchitecture] = [:]
+  /// The names imported VAEs were given.
+  private var importedNames: [String: String] = [:]
   private var architectures: Set<VAEArchitecture> = []
+  /// The model versions of each joined architecture, in the order the models listed them.
+  private var versionsOfArchitecture: [VAEArchitecture: [ModelVersion]] = [:]
 
-  init(models: [Model]) {
+  init(models: [Model], imported: [Imported] = []) {
     var parent: [VAEArchitecture: VAEArchitecture] = [:]
     func find(_ architecture: VAEArchitecture) -> VAEArchitecture {
       var current = architecture
@@ -141,13 +156,52 @@ nonisolated struct VAEFamilies: Sendable {
     }
     for architecture in architectures { canonical[architecture] = find(architecture) }
     architectureOfFile = firstArchitectureOfFile.mapValues { find($0) }
+    for model in models {
+      guard let architecture = VAEArchitecture.of(model.version, modifier: model.modifier) else { continue }
+      let root = find(architecture)
+      if versionsOfArchitecture[root]?.contains(model.version) != true { versionsOfArchitecture[root, default: []].append(model.version) }
+    }
+    // A file a specification names is that specification's, whatever an import recorded.
+    for vae in imported where architectureOfFile[vae.file] == nil && architectureOfImportedFile[vae.file] == nil {
+      guard let architecture = VAEArchitecture.of(vae.version, modifier: vae.modifier) else { continue }
+      architectureOfImportedFile[vae.file] = canonical[architecture] ?? architecture
+      importedNames[vae.file] = vae.name
+    }
   }
 
-  /// The families of every model the engine knows (`ModelZoo.availableSpecifications`).
+  /// The families of every model the engine knows (`ModelZoo.availableSpecifications`), with the
+  /// VAEs imported into the models folders' Atelier files.
   @MainActor static func current() -> VAEFamilies {
-    VAEFamilies(models: ModelZoo.availableSpecifications.map {
-      Model(file: $0.file, version: $0.version, modifier: $0.modifier ?? .none, autoencoder: $0.autoencoder)
-    })
+    VAEFamilies(
+      models: ModelZoo.availableSpecifications.map {
+        Model(file: $0.file, version: $0.version, modifier: $0.modifier ?? .none, autoencoder: $0.autoencoder)
+      },
+      imported: ModelLibrary.registry.merged.vaes.map {
+        Imported(file: $0.entry.file, name: $0.entry.name, version: $0.entry.version, modifier: $0.entry.modifier ?? .none)
+      })
+  }
+
+  /// The architecture `file` belongs to by where it's listed: a specification's VAE, or an
+  /// imported one. Nil for a file neither names.
+  func listedArchitecture(of file: String) -> VAEArchitecture? {
+    architectureOfFile[file] ?? architectureOfImportedFile[file]
+  }
+
+  /// The name a VAE file shows: the one it was imported with, else the file name without its
+  /// extension.
+  func name(of file: String) -> String {
+    importedNames[file] ?? (file as NSString).deletingPathExtension
+  }
+
+  /// The model families whose models decode with `architecture`, readable, as the VAE import and
+  /// the VAEs sheet name them.
+  func familyName(of architecture: VAEArchitecture) -> String {
+    var names: [String] = []
+    for version in versionsOfArchitecture[architecture] ?? [] {
+      let name = ModelZoo.humanReadableNameForVersion(version)
+      if !names.contains(name) { names.append(name) }
+    }
+    return names.isEmpty ? architecture.description : names.formatted(.list(type: .and))
   }
 
   /// A model's architecture, joined with those sharing its files.

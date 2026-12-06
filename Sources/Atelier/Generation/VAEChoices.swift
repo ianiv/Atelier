@@ -96,11 +96,12 @@ nonisolated enum VAEChoices {
   }
 
   /// Whether `file` could be a VAE of `architecture` by its name and where it's listed: one a
-  /// specification of that architecture names, or a `*vae*.ckpt` no specification names, unless
+  /// specification of that architecture names, one imported for a family of it, or a `*vae*.ckpt`
+  /// neither names, unless
   /// the architecture's network also serves another latent space (SD 1 and SDXL), where a file
   /// alone can't say which it was made for.
   static func isCandidate(_ file: String, of architecture: VAEArchitecture, families: VAEFamilies) -> Bool {
-    if let owner = families.architectureOfFile[file] { return owner == architecture }
+    if let owner = families.listedArchitecture(of: file) { return owner == architecture }
     return file.hasSuffix(".ckpt") && file.localizedCaseInsensitiveContains("vae") && !families.isAmbiguous(architecture)
   }
 
@@ -131,7 +132,7 @@ nonisolated enum VAEChoices {
             let signature = VAESignature.cached(path: filePath),
             let fit = signature.fit(replacing: reference)
       else { return nil }
-      return Option(file: file, name: name(of: file), decoderOnly: fit == .decoderOnly || architecture.encodesWithModel)
+      return Option(file: file, name: families.name(of: file), decoderOnly: fit == .decoderOnly || architecture.encodesWithModel)
     }
     return Offer(modelDefault: own, options: options)
   }
@@ -178,13 +179,13 @@ nonisolated enum VAEChoices {
   ) throws(Refusal) -> Override {
     guard file != own else { return .none }
     guard let architecture else {
-      throw Refusal("\(modelName) has no VAE, so it can't use \(name(of: file)). Set VAE to Model Default.")
+      throw Refusal("\(modelName) has no VAE, so it can't use \(families.name(of: file)). Set VAE to Model Default.")
     }
     guard let filePath = path(file) else {
-      throw Refusal("The VAE \(name(of: file)) isn't in any models folder. Pick another VAE, or Model Default.")
+      throw Refusal("The VAE \(families.name(of: file)) isn't in any models folder. Pick another VAE, or Model Default.")
     }
     if let decoderLoRA {
-      throw Refusal("\(decoderLoRA) brings its own decoder, so it can't run with the VAE \(name(of: file)). Set VAE to Model Default or remove the LoRA.")
+      throw Refusal("\(decoderLoRA) brings its own decoder, so it can't run with the VAE \(families.name(of: file)). Set VAE to Model Default or remove the LoRA.")
     }
     guard let ownPath = path(own) else { throw Refusal(ownMissing(modelName: modelName, own: own)) }
     guard isCandidate(file, of: architecture, families: families),
@@ -192,7 +193,7 @@ nonisolated enum VAEChoices {
           let signature = VAESignature.cached(path: filePath),
           let fit = signature.fit(replacing: reference)
     else {
-      throw Refusal("The VAE \(name(of: file)) doesn't fit \(modelName). Pick another VAE, or Model Default.")
+      throw Refusal("The VAE \(families.name(of: file)) doesn't fit \(modelName). Pick another VAE, or Model Default.")
     }
     let encodes = fit == .full && !architecture.encodesWithModel
     return Override(decoding: file, encoding: encodes ? file : nil)

@@ -1100,13 +1100,15 @@ enum Automation {
         await shot("model-import-sheet.png")
         let importStart = Date()
         let canImport = library.importingModels.contains(where: \.canImport)
-        // The MiniMax H3 Image VAE adds no model; it's converted into the folder imports go to.
-        let isVAE = library.importingModels.first?.isH3ImageVAE == true
+        // A VAE adds no model. MiniMax H3 Image's goes into the folder imports go to as that model's
+        // own VAE while no folder has one; with one there, a VAE is imported as another VAE, under a
+        // name of its own and listed in that folder's Atelier file, and the installed one stays.
+        let isVAE = library.importingModels.first.map { $0.isH3ImageVAE || $0.vae != nil } ?? false
         let vaeFile = library.addFolder.appendingPathComponent(H3ImageVAEImporter.file)
         let vaeBefore = (try? FileManager.default.attributesOfItem(atPath: vaeFile.path)[.modificationDate]) as? Date
-        // With the VAE installed in any folder, a VAE on its own is refused and nothing is written.
         let vaeInstalled = ModelLibrary.folder(of: H3ImageVAEImporter.file, in: library.directories) != nil
-        let vaeProblem = library.importingModels.first?.problem
+        let importedVAEsBefore = Set(ModelLibrary.registry.merged.vaes.map(\.entry.file))
+        let isAlternativeVAE = vaeInstalled || library.importingModels.first?.vae != nil
         library.runModelImports()
         if !canImport { library.cancelModelImports() }
         var loggedTenth = -1
@@ -1121,10 +1123,12 @@ enum Automation {
         let added = library.catalog.filter { !before.contains($0.file) }
         if isVAE {
           let written = (try? FileManager.default.attributesOfItem(atPath: vaeFile.path)[.modificationDate]) as? Date
-          if vaeInstalled {
+          if isAlternativeVAE {
+            let new = ModelLibrary.registry.merged.vaes.filter { !importedVAEsBefore.contains($0.entry.file) }
+            let landed = new.first.map { ModelLibrary.folder(of: $0.entry.file, in: library.directories) != nil } ?? false
             check(
-              added.isEmpty && !canImport && vaeProblem == H3ImageVAEImporter.alreadyInstalledProblem && written == vaeBefore,
-              "VAE import of \(source.lastPathComponent) refused, the VAE being installed: \(vaeProblem ?? "no problem shown")")
+              canImport && added.isEmpty && new.count == 1 && landed && written == vaeBefore,
+              "VAE import of \(source.lastPathComponent) as another VAE: \(new.map { "\($0.entry.file) (\($0.entry.name), \($0.entry.version.rawValue))" }.joined()), \(H3ImageVAEImporter.file) \(written == vaeBefore ? "unchanged" : "changed")")
           } else {
             check(
               added.isEmpty && written != nil && written != vaeBefore,

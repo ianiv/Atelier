@@ -2,8 +2,8 @@
 import Foundation
 import Testing
 
-/// Importing the MiniMax H3 Image VAE on its own: allowed only while no models folder has the
-/// converted VAE, never replacing one, and a VAE beside a model picked up only by MiniMax's name.
+/// Converting the MiniMax H3 Image VAE: never replacing a file, nothing left behind when it
+/// fails, and a VAE beside a model picked up only by MiniMax's name.
 @Suite(.tags(.smoke))
 struct H3ImageVAEImporterTests {
   private static func folder() throws -> URL {
@@ -37,19 +37,6 @@ struct H3ImageVAEImporterTests {
     try file.write(to: url)
   }
 
-  @Test func standaloneImportAllowedOnlyWithoutInstalledVAE() throws {
-    let first = try Self.folder(), second = try Self.folder()
-    defer {
-      try? FileManager.default.removeItem(at: first)
-      try? FileManager.default.removeItem(at: second)
-    }
-    #expect(H3ImageVAEImporter.standaloneImportProblem(in: []) == nil)
-    #expect(H3ImageVAEImporter.standaloneImportProblem(in: [first, second]) == nil)
-    try Data([0]).write(to: second.appendingPathComponent(H3ImageVAEImporter.file))
-    #expect(
-      H3ImageVAEImporter.standaloneImportProblem(in: [first, second]) == H3ImageVAEImporter.alreadyInstalledProblem)
-  }
-
   @Test func convertNeverReplacesAnInstalledVAE() throws {
     let folder = try Self.folder()
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -64,6 +51,20 @@ struct H3ImageVAEImporterTests {
     }
     #expect(try Data(contentsOf: installed) == original)
     #expect(!FileManager.default.fileExists(atPath: installed.path + ".part"))
+  }
+
+  @Test func aFailedConversionLeavesNothing() throws {
+    let folder = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let source = folder.appendingPathComponent("ostris_h3_image_vae_fp16.safetensors")
+    try Self.writeVAEHeader(to: source)
+    let target = folder.appendingPathComponent("ostris_h3_image_vae_f16.ckpt")
+    struct Refused: Error {}
+    #expect(throws: (any Error).self) {
+      try H3ImageVAEImporter.convert(source, to: target.path, verify: { _ in throw Refused() }) { _ in }
+    }
+    #expect(!FileManager.default.fileExists(atPath: target.path))
+    #expect(!FileManager.default.fileExists(atPath: target.path + ".part"))
   }
 
   @Test func siblingIsOnlyMiniMaxNamedVAE() throws {

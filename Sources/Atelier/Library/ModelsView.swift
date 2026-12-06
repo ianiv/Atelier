@@ -33,6 +33,7 @@ struct ModelsView: View {
   }
   @State private var dropTargeted = false
   @State private var showingH3ImageInstall = false
+  @State private var showingVAEs = false
   @State private var linkRequest: LinkSheetRequest?
 
   private var filtered: [MediaGenerationResolvedModel] {
@@ -184,10 +185,12 @@ struct ModelsView: View {
           Menu {
             Button("Choose Files…", systemImage: "folder") { chooseFiles() }
             Button("From Hugging Face Link…", systemImage: "link") { linkRequest = LinkSheetRequest(kind: .model) }
+            Divider()
+            Button("VAEs…", systemImage: "square.stack.3d.down.right") { showingVAEs = true }
           } label: {
             Label("Import…", systemImage: "plus")
           }
-          .help("Import .safetensors model checkpoints from files (or drop them here) or a Hugging Face link")
+          .help("Import model checkpoints and VAEs from files (or drop them here) or a Hugging Face link, or see the VAEs")
         }
         #if os(iOS)
           ToolbarItem {
@@ -241,6 +244,10 @@ struct ModelsView: View {
       .sheet(isPresented: $showingH3ImageInstall) {
         H3ImageInstallSheet()
       }
+      .sheet(isPresented: $showingVAEs) {
+        VAEsSheet()
+      }
+      .debugPresents("vaes", $showingVAEs)
       .debugPresents("h3ImageInstall", $showingH3ImageInstall)
       #if DEBUG
         // Download checks: -AtelierDownload FILE starts that model's download once the catalog
@@ -884,6 +891,9 @@ struct ModelImportSheet: View {
       if item.isH3Video, item.problem == nil {
         h3VariantPicker(item)
       }
+      if item.problem == nil, item.isH3ImageVAE || item.vae != nil {
+        vaeRow(item)
+      }
       if item.problem == nil {
         TextField(
           "Name",
@@ -899,6 +909,44 @@ struct ModelImportSheet: View {
 }
 
 extension ModelImportSheet {
+  /// What becomes of a VAE file: MiniMax H3 Image's own VAE while no folder has one, else another
+  /// VAE for the family it fits, with a picker when it fits more than one (SD 1 and SDXL share a
+  /// network). Starts empty then, and the file can't be imported until one is picked.
+  private func vaeRow(_ item: ModelLibrary.ModelImport) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      if let vae = item.vae, vae.candidates.count > 1 {
+        Picker(
+          "Family",
+          selection: Binding(
+            get: { vae.chosen },
+            set: { if let candidate = $0 { library.updateModelImport(item.id, vaeFamily: candidate) } })
+        ) {
+          if vae.chosen == nil {
+            Text("Choose…").tag(VAEImporter.Candidate?.none)
+          }
+          ForEach(vae.candidates) { candidate in
+            Text(candidate.family).tag(VAEImporter.Candidate?.some(candidate))
+          }
+        }
+        .disabled(library.isImportingModels)
+      }
+      Text(vaeNote(item))
+        .font(.caption).foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+  }
+
+  private func vaeNote(_ item: ModelLibrary.ModelImport) -> String {
+    if item.isH3ImageVAE {
+      return "No models folder has MiniMax H3 Image's VAE yet, so this becomes that VAE."
+    }
+    guard let vae = item.vae else { return "" }
+    if vae.candidates.count > 1, vae.chosen == nil {
+      return "Its tensors fit more than one family's VAE. Choose the family it was made for."
+    }
+    return "Imported as another VAE for these models, to pick in the VAE setting. Their own VAE stays as it is. The name is what the VAE setting shows."
+  }
+
   /// FL2VA or Ref2VA for a MiniMax H3 video checkpoint, which the engine would otherwise take from
   /// the file name. Preset to what `H3VideoVariant.detect` found; with nothing found it starts
   /// empty and the file can't be imported until one is picked.

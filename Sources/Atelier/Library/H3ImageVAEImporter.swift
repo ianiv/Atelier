@@ -21,12 +21,6 @@ nonisolated enum H3ImageVAEImporter {
   /// also when a browser numbers a second download of it.
   static let sourceNamePrefix = "minimax_h3_image_vae"
 
-  /// Why a VAE imported on its own isn't converted: every H3 Image VAE converts to `file`, and
-  /// other VAEs share MiniMax's tensor names and shapes, so one that isn't MiniMax's would take
-  /// the place of the VAE every H3 Image model uses.
-  static let alreadyInstalledProblem =
-    "Atelier already has an H3 Image VAE (\(file)), which every H3 Image model uses. To replace it, delete that file first."
-
   enum Error: LocalizedError {
     case notVAE
     case missingTensor(String)
@@ -36,18 +30,9 @@ nonisolated enum H3ImageVAEImporter {
       switch self {
       case .notVAE: "Not the MiniMax H3 Image VAE."
       case .missingTensor(let key): "The VAE is missing the tensor \(key)."
-      case .alreadyInstalled: H3ImageVAEImporter.alreadyInstalledProblem
+      case .alreadyInstalled: "A file with the VAE's name is already there, and an import never replaces one."
       }
     }
-  }
-
-  /// Why a VAE file imported on its own can't be, given the models folders: nil when none of them
-  /// has `file` yet, which is how the VAE gets installed.
-  static func standaloneImportProblem(in directories: [URL]) -> String? {
-    let installed = directories.contains {
-      FileManager.default.fileExists(atPath: $0.appendingPathComponent(file).path)
-    }
-    return installed ? alreadyInstalledProblem : nil
   }
 
   /// Whether `url` is the MiniMax H3 Image VAE, from its safetensors header. The decoder's width
@@ -101,9 +86,12 @@ nonisolated enum H3ImageVAEImporter {
   }
 
   /// Writes the converted VAE to `path` (an s4nnc store, FP16). It's written under a temporary
-  /// name and moved into place when done, so a failed conversion leaves no half-written file.
-  /// Never replaces a file already at `path`: it may be the VAE installed models depend on.
-  static func convert(_ url: URL, to path: String, progress: (Float) -> Void) throws {
+  /// name, which `verify` gets, and moved into place when that passes, so a failed conversion
+  /// leaves no half-written file. Never replaces a file already at `path`: it may be the VAE
+  /// installed models depend on.
+  static func convert(
+    _ url: URL, to path: String, verify: (String) throws -> Void = { _ in }, progress: (Float) -> Void
+  ) throws {
     let fileManager = FileManager.default
     guard !fileManager.fileExists(atPath: path) else { throw Error.alreadyInstalled }
     guard let archive = SafeTensors(url: url) else { throw Error.notVAE }
@@ -111,6 +99,7 @@ nonisolated enum H3ImageVAEImporter {
     try? fileManager.removeItem(atPath: partial)
     do {
       try write(archive, to: partial, progress: progress)
+      try verify(partial)
       // moveItem fails rather than replace a file that appeared meanwhile.
       try fileManager.moveItem(atPath: partial, toPath: path)
     } catch {

@@ -55,6 +55,7 @@
 		A1B2C3D4E5F60718293A4B04 /* LoRAVersionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F60718293A4B03 /* LoRAVersionsTests.swift */; };
 		C3A9D1E27B4F5A6C8D0E1F23 /* H3VideoVariantTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3A9D1E27B4F5A6C8D0E1F24 /* H3VideoVariantTests.swift */; };
 		E4B7C2A91D3F5E6A7B8C9D01 /* H3ImageVAEImporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E4B7C2A91D3F5E6A7B8C9D02 /* H3ImageVAEImporterTests.swift */; };
+		D5165BDE23AD361ABE835DD0 /* VAEImporterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 530FD203BFFAE30E69C12826 /* VAEImporterTests.swift */; };
 		B7A1F0C2B3D4A59687786203 /* FileCleanupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A1F0C2B3D4A59687786303 /* FileCleanupTests.swift */; };
 		5A4E1C0D2B3F4A6E8D9C7B04 /* ShareTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A4E1C0D2B3F4A6E8D9C7B03 /* ShareTests.swift */; };
 		C1C8FF826A372CCCEC268435 /* RemoteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF232DA4CD210F5B739657F4 /* RemoteTests.swift */; };
@@ -112,6 +113,9 @@
 		3EFDDD6F3AB8E6E136E696E8 /* HuggingFaceImportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EF19BDF54CC0D0FD69CC7A9 /* HuggingFaceImportSheet.swift */; };
 		D1E2F3A4B5C66289D185957B /* SafeTensorsReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6D782A32EF001 /* SafeTensorsReader.swift */; };
 		C1A2B3D4E5F60718293A4B5C /* H3ImageVAEImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2B3C4E5F6071829304B5C6D /* H3ImageVAEImporter.swift */; };
+		D374E98DE1264641ACBE970C /* VAEsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EAAE692B81B5E7F5F64AFF6 /* VAEsSheet.swift */; };
+		4DF19700149F2826143D2A54 /* ModelLibrary+VAEs.swift in Sources */ = {isa = PBXBuildFile; fileRef = B35C491F196F2DBDC8292523 /* ModelLibrary+VAEs.swift */; };
+		2921F1A5B46AA7F6FFDBE4A2 /* VAEImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3435C9B9927008DB631F4FB9 /* VAEImporter.swift */; };
 		F1B0E2C3D4A5968778695A4B /* Fibo2TextEncoderImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B0E2C3D4A5968778695A4C /* Fibo2TextEncoderImporter.swift */; };
 		A7E1C0DE00000000000000A1 /* HelpLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E1C0DE00000000000000A2 /* HelpLinks.swift */; };
 		02980CB68834C5E6EA77013B /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75FDC53060CFC4942FDDBF2D /* ContentView.swift */; };
@@ -484,6 +488,7 @@
 		A1B2C3D4E5F60718293A4B03 /* LoRAVersionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoRAVersionsTests.swift; sourceTree = "<group>"; };
 		C3A9D1E27B4F5A6C8D0E1F24 /* H3VideoVariantTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = H3VideoVariantTests.swift; sourceTree = "<group>"; };
 		E4B7C2A91D3F5E6A7B8C9D02 /* H3ImageVAEImporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = H3ImageVAEImporterTests.swift; sourceTree = "<group>"; };
+		530FD203BFFAE30E69C12826 /* VAEImporterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VAEImporterTests.swift; sourceTree = "<group>"; };
 		B7A1F0C2B3D4A59687786303 /* FileCleanupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileCleanupTests.swift; sourceTree = "<group>"; };
 		5A4E1C0D2B3F4A6E8D9C7B03 /* ShareTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareTests.swift; sourceTree = "<group>"; };
 		AF232DA4CD210F5B739657F4 /* RemoteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteTests.swift; sourceTree = "<group>"; };
@@ -571,6 +576,9 @@
 		3EF19BDF54CC0D0FD69CC7A9 /* HuggingFaceImportSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HuggingFaceImportSheet.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6D782A32EF001 /* SafeTensorsReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafeTensorsReader.swift; sourceTree = "<group>"; };
 		D2B3C4E5F6071829304B5C6D /* H3ImageVAEImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = H3ImageVAEImporter.swift; sourceTree = "<group>"; };
+		7EAAE692B81B5E7F5F64AFF6 /* VAEsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VAEsSheet.swift; sourceTree = "<group>"; };
+		B35C491F196F2DBDC8292523 /* ModelLibrary+VAEs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ModelLibrary+VAEs.swift"; sourceTree = "<group>"; };
+		3435C9B9927008DB631F4FB9 /* VAEImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VAEImporter.swift; sourceTree = "<group>"; };
 		F2B0E2C3D4A5968778695A4C /* Fibo2TextEncoderImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo2TextEncoderImporter.swift; sourceTree = "<group>"; };
 		2986E6F53F78B9F10639ADE3 /* tensor_moodboard_data_data_model_generated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = tensor_moodboard_data_data_model_generated.swift; sourceTree = "<group>"; };
 		2C75075F80A089CC22F04163 /* thumbnail_history_half_data_model_generated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = thumbnail_history_half_data_model_generated.swift; sourceTree = "<group>"; };
@@ -1159,6 +1167,9 @@
 				3EF19BDF54CC0D0FD69CC7A9 /* HuggingFaceImportSheet.swift */,
 				D1E2F3A4B5C6D782A32EF001 /* SafeTensorsReader.swift */,
 				D2B3C4E5F6071829304B5C6D /* H3ImageVAEImporter.swift */,
+				7EAAE692B81B5E7F5F64AFF6 /* VAEsSheet.swift */,
+				B35C491F196F2DBDC8292523 /* ModelLibrary+VAEs.swift */,
+				3435C9B9927008DB631F4FB9 /* VAEImporter.swift */,
 				F2B0E2C3D4A5968778695A4C /* Fibo2TextEncoderImporter.swift */,
 				C4CBE9BE880BD55127FC9066 /* ModelsView.swift */,
 			);
@@ -1323,6 +1334,7 @@
 				A1B2C3D4E5F60718293A4B03 /* LoRAVersionsTests.swift */,
 				C3A9D1E27B4F5A6C8D0E1F24 /* H3VideoVariantTests.swift */,
 				E4B7C2A91D3F5E6A7B8C9D02 /* H3ImageVAEImporterTests.swift */,
+				530FD203BFFAE30E69C12826 /* VAEImporterTests.swift */,
 				B7A1F0C2B3D4A59687786304 /* QueueTests.swift */,
 				AF232DA4CD210F5B739657F4 /* RemoteTests.swift */,
 				CE226E20EA994092E7F84E7E /* AgentAccessTests.swift */,
@@ -1850,6 +1862,9 @@
 				3EFDDD6F3AB8E6E136E696E8 /* HuggingFaceImportSheet.swift in Sources */,
 				D1E2F3A4B5C66289D185957B /* SafeTensorsReader.swift in Sources */,
 				C1A2B3D4E5F60718293A4B5C /* H3ImageVAEImporter.swift in Sources */,
+				D374E98DE1264641ACBE970C /* VAEsSheet.swift in Sources */,
+				4DF19700149F2826143D2A54 /* ModelLibrary+VAEs.swift in Sources */,
+				2921F1A5B46AA7F6FFDBE4A2 /* VAEImporter.swift in Sources */,
 				F1B0E2C3D4A5968778695A4B /* Fibo2TextEncoderImporter.swift in Sources */,
 				D42B1F3B6CDD906D20BB8275 /* Project.swift in Sources */,
 				FE932A5C887AE92B9E804707 /* ProjectMapping.swift in Sources */,
@@ -1987,6 +2002,7 @@
 				A1B2C3D4E5F60718293A4B04 /* LoRAVersionsTests.swift in Sources */,
 				C3A9D1E27B4F5A6C8D0E1F23 /* H3VideoVariantTests.swift in Sources */,
 				E4B7C2A91D3F5E6A7B8C9D01 /* H3ImageVAEImporterTests.swift in Sources */,
+				D5165BDE23AD361ABE835DD0 /* VAEImporterTests.swift in Sources */,
 				B7A1F0C2B3D4A59687786204 /* QueueTests.swift in Sources */,
 				C1C8FF826A372CCCEC268435 /* RemoteTests.swift in Sources */,
 				849CCDE48F9A76E9FEAE8E8B /* AgentAccessTests.swift in Sources */,

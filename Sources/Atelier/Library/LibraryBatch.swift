@@ -398,7 +398,7 @@ extension ModelLibrary {
     }
   }
 
-  private nonisolated static func moveToTrash(_ url: URL) throws -> URL {
+  nonisolated static func moveToTrash(_ url: URL) throws -> URL {
     var trashed: NSURL?
     try FileManager.default.trashItem(at: url, resultingItemURL: &trashed)
     return (trashed as URL?) ?? url

@@ -143,8 +143,13 @@ final class ModelLibrary {
     /// `ModelVersion` raw value the importer detected, once the file has been inspected.
     var version: String?
     var isInspecting = true
-    /// The file is the MiniMax H3 Image VAE, converted on its own (`H3ImageVAEImporter`).
+    /// The file is a MiniMax H3 Image VAE and no models folder has H3 Image's own VAE: it's
+    /// converted to that (`H3ImageVAEImporter`). With one there, it's imported as an alternative
+    /// VAE (`vae`) instead.
     var isH3ImageVAE = false
+    /// For a VAE file imported as an alternative VAE: how, and the families it fits. Nil for a
+    /// checkpoint.
+    var vae: VAEImport?
     /// Why the file can't be imported, if it can't.
     var problem: String?
     var progress: Double?
@@ -159,8 +164,14 @@ final class ModelLibrary {
     var h3Detected: H3VideoVariant.Detection?
 
     var isH3Video: Bool { version == ModelVersion.minimaxH3.rawValue }
-    var canImport: Bool { !isInspecting && problem == nil && (!isH3Video || h3Variant != nil) }
-    var family: String? { isH3ImageVAE ? "MiniMax H3 Image VAE" : version.map(ModelLibrary.familyName) }
+    var canImport: Bool {
+      !isInspecting && problem == nil && (!isH3Video || h3Variant != nil) && (vae == nil || vae?.chosen != nil)
+    }
+    var family: String? {
+      if isH3ImageVAE { return "MiniMax H3 Image VAE" }
+      if let vae { return vae.chosen.map { "VAE for \($0.family)" } ?? "VAE" }
+      return version.map(ModelLibrary.familyName)
+    }
 
     init(source: URL) {
       self.source = source
@@ -181,6 +192,11 @@ final class ModelLibrary {
   /// The models folder each downloaded model's file is in (the first that has it).
   private(set) var folders: [String: URL] = [:]
   private(set) var loras: [LoRA] = []
+  /// The VAE files in the models folders and imported VAEs, for the VAEs sheet. Only
+  /// `reloadVAEs` sets it.
+  var vaes: [VAE] = []
+  /// `reloadVAEs()` calls: an older one doesn't overwrite a newer one's list.
+  let vaeRuns = NewestRun()
   #if os(macOS)
     /// Lists a LoRA that has no file or list entry, until the next reread: scripted
     /// checks use one to test what a LoRA's details drive (trigger words) without a download.
@@ -593,11 +609,25 @@ final class ModelLibrary {
   }
 
   private func inspect(_ id: UUID, source: URL) async {
-    if await Self.isH3ImageVAE(source) {
+    if await Self.isH3ImageVAE(source), Self.folder(of: H3ImageVAEImporter.file, in: directories) == nil {
       guard let index = importingModels.firstIndex(where: { $0.id == id }) else { return }
       importingModels[index].isInspecting = false
       importingModels[index].isH3ImageVAE = true
-      importingModels[index].problem = H3ImageVAEImporter.standaloneImportProblem(in: directories)
+      return
+    }
+    let families = VAEFamilies.current()
+    switch await Self.inspectVAE(source, references: VAEImporter.references(families: families), families: families) {
+    case .notVAE:
+      break
+    case .vae(let format, let candidates):
+      guard let index = importingModels.firstIndex(where: { $0.id == id }) else { return }
+      importingModels[index].isInspecting = false
+      importingModels[index].vae = VAEImport(format: format, candidates: candidates, chosen: candidates.count == 1 ? candidates[0] : nil)
+      return
+    case .problem(let problem):
+      guard let index = importingModels.firstIndex(where: { $0.id == id }) else { return }
+      importingModels[index].isInspecting = false
+      importingModels[index].problem = problem
       return
     }
     let result = await Self.inspectedVersion(of: source)
@@ -628,6 +658,12 @@ final class ModelLibrary {
   func updateModelImport(_ id: UUID, name: String) {
     guard let index = importingModels.firstIndex(where: { $0.id == id }) else { return }
     importingModels[index].name = name
+  }
+
+  /// The family the person picked for a VAE file that fits more than one.
+  func updateModelImport(_ id: UUID, vaeFamily: VAEImporter.Candidate) {
+    guard let index = importingModels.firstIndex(where: { $0.id == id }), importingModels[index].vae != nil else { return }
+    importingModels[index].vae?.chosen = vaeFamily
   }
 
   /// The FL2VA or Ref2VA the person picked for a MiniMax H3 video checkpoint in the sheet.
@@ -668,7 +704,9 @@ final class ModelLibrary {
         if item.canImport {
           do {
             if item.isH3ImageVAE {
-              try await importH3ImageVAE(from: item.source, itemID: item.id)
+              try await importH3ImageVAE(item)
+            } else if item.vae != nil {
+              try await importVAE(item)
             } else {
               // Before the model, so a model whose text encoder can't be made isn't imported.
               try await importFibo2TextEncoderIfNeeded(for: item)
@@ -811,7 +849,7 @@ final class ModelLibrary {
   }
 
   /// The progress callback for the import with `id`.
-  private func importProgress(_ id: UUID) -> @Sendable (Float) -> Void {
+  func importProgress(_ id: UUID) -> @Sendable (Float) -> Void {
     { [weak self] value in
       Task { @MainActor [weak self] in
         guard let self, let index = importingModels.firstIndex(where: { $0.id == id }) else {
@@ -830,16 +868,25 @@ final class ModelLibrary {
       source, to: folder.appendingPathComponent(H3ImageVAEImporter.file).path, progress: progress)
   }
 
-  /// Imports the VAE file on its own, for a MiniMax H3 Image model that is waiting on it. Checked
-  /// again here: another file in the same import may have installed the VAE since inspection.
-  private func importH3ImageVAE(from source: URL, itemID: UUID) async throws {
-    guard H3ImageVAEImporter.standaloneImportProblem(in: directories) == nil else {
-      throw H3ImageVAEImporter.Error.alreadyInstalled
+  /// Imports the VAE file on its own as MiniMax H3 Image's VAE, which no models folder had when
+  /// it was inspected. Checked again here: another file in the same import may have installed it
+  /// since, and then this one is imported as an alternative VAE, never over it.
+  private func importH3ImageVAE(_ item: ModelImport) async throws {
+    if Self.folder(of: H3ImageVAEImporter.file, in: directories) != nil {
+      let families = VAEFamilies.current()
+      guard case .vae(let format, let candidates) = await Self.inspectVAE(
+              item.source, references: VAEImporter.references(families: families), families: families),
+        let candidate = candidates.first
+      else { throw H3ImageVAEImporter.Error.alreadyInstalled }
+      var alternative = item
+      alternative.vae = VAEImport(format: format, candidates: candidates, chosen: candidate)
+      try await importVAE(alternative)
+      return
     }
-    if let index = importingModels.firstIndex(where: { $0.id == itemID }) {
+    if let index = importingModels.firstIndex(where: { $0.id == item.id }) {
       importingModels[index].progress = 0
     }
-    try await Self.convertH3ImageVAE(source, into: addFolder, progress: importProgress(itemID))
+    try await Self.convertH3ImageVAE(item.source, into: addFolder, progress: importProgress(item.id))
   }
 
   /// After importing `file`: when it's MiniMax H3 Image and no models folder has its VAE, converts
@@ -1539,9 +1586,12 @@ final class ModelLibrary {
   /// Things list has, else `fallback`.
   static func origin(of file: String, _ kind: ModelRegistry.Kind, else fallback: String) -> String {
     let fromDrawThings =
-      kind == .model
-        ? registry.merged.models.contains { $0.specification.file == file && !$0.source.isAtelier }
-        : registry.merged.loras.contains { $0.entry.specification.file == file && !$0.source.isAtelier }
+      switch kind {
+      case .model: registry.merged.models.contains { $0.specification.file == file && !$0.source.isAtelier }
+      case .lora: registry.merged.loras.contains { $0.entry.specification.file == file && !$0.source.isAtelier }
+      // Draw Things has no list of VAEs.
+      case .vae: false
+      }
     return fromDrawThings ? "drawthings" : fallback
   }
 

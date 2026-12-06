@@ -170,12 +170,6 @@ extension ModelLibrary {
   /// It goes in the system's temporary folder, and only on a volume with sparse files (APFS), where
   /// it takes no space; exFAT and HFS+ would write out its full length.
   func inspectBeforeDownload(_ entry: HuggingFaceListing.Entry, lookup: HuggingFaceLookup) async -> LinkInspection {
-    // Also where the header can't be read before downloading, so the file is never fetched for nothing.
-    if entry.weights.contains(where: HuggingFaceListing.isH3ImageVAE),
-       let problem = H3ImageVAEImporter.standaloneImportProblem(in: directories)
-    {
-      return .problem(problem)
-    }
     guard entry.isSafetensors else { return .afterDownload }
     let temporary = FileManager.default.temporaryDirectory
     guard (try? temporary.resourceValues(forKeys: [.volumeSupportsSparseFilesKey]))?.volumeSupportsSparseFiles == true else {
@@ -185,11 +179,6 @@ extension ModelLibrary {
     let result = await Self.inspectRemote(
       entry, repo: lookup.link.repo, sha: lookup.info.sha, token: huggingFace.token, user: huggingFace.userName,
       scratch: scratch)
-    if case .detected(Self.h3ImageVAEFamily, nil, _, _) = result,
-       let problem = H3ImageVAEImporter.standaloneImportProblem(in: directories)
-    {
-      return .problem(problem)
-    }
     guard case .detected(let family, let version?, _, _) = result,
           let version = ModelVersion(rawValue: version)
     else { return result }
@@ -239,6 +228,10 @@ extension ModelLibrary {
       let standIn = scratch.appendingPathComponent(entry.modelOutput)
       try SafetensorsMerge.writeSparse(header: header, dataLength: parts.reduce(0) { $0 + $1.dataLength }, to: standIn)
       if await ModelLibrary.isH3ImageVAE(standIn) { return .detected(family: ModelLibrary.h3ImageVAEFamily, version: nil, companions: [], companionBytes: 0) }
+      // A VAE alone in a layout nothing converts yet: said before gigabytes are downloaded.
+      if let problem = (try? SafetensorsHeader.read(standIn)).flatMap(\.self).flatMap(VAEImporter.unsupportedProblem(header:)) {
+        return .problem(problem)
+      }
       switch await ModelLibrary.inspectedVersion(of: standIn) {
       case .success(let version):
         if version != .mossImage, unconvertibleVersions.contains(version) {

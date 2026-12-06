@@ -245,6 +245,37 @@ struct ModelRegistryTests {
     #expect(merged.undecodable == 1)
   }
 
+  @Test func vaesAreAListOfTheirOwn() throws {
+    let folder = URL(fileURLWithPath: "/A")
+    var file = RegistryFile()
+    // A file without VAEs is written without the key, as an older Atelier wrote it.
+    let plain = try JSONDecoder().decode(JSONValue.self, from: ModelRegistry.encode(file))
+    #expect(plain["vaes"] == nil)
+    let entry = try ModelRegistry.entry(vae: RegistryVAE(file: "ostris_h3_image_vae_f16.ckpt", name: "Ostris", version: .minimaxH3Image))
+    file.upsert(entry, .vae, origin: "imported")
+    file.upsert(try value(#"{"file": "future_vae_f16.ckpt", "name": "Future", "version": "a_version_from_the_future"}"#), .vae)
+    // A model with the same file name is another list.
+    file.upsert(try value(model("ostris_h3_image_vae_f16.ckpt")), .model)
+    #expect(file.vaes.count == 2 && file.models.count == 1 && file.loras.isEmpty)
+    #expect(file.vaes[0][ModelRegistry.originKey] == .string("imported"))
+    #expect(file.vaes[0]["version"] == .string("minimax_h3_image"))
+    #expect(file.vaes[0]["modifier"] == nil)
+    let again = try ModelRegistry.parse(ModelRegistry.encode(file))
+    #expect(again == file)
+    #expect(throws: ModelRegistry.RegistryError.self) { try ModelRegistry.parse(Data(#"{"vaes": {}}"#.utf8)) }
+
+    let merged = ModelRegistry.merge(atelier: [(folder, file), (URL(fileURLWithPath: "/B"), file)], drawThingsModels: [], drawThingsLoRAs: [], isPresent: { _ in false })
+    #expect(merged.vaes.map(\.entry.file) == ["ostris_h3_image_vae_f16.ckpt"])
+    #expect(merged.vaes.first?.entry.name == "Ostris")
+    #expect(merged.vaes.first?.source == .atelier(folder))
+    // The future version is kept in the file but not listed.
+    #expect(merged.undecodable == 2)
+    #expect(ModelRegistry.namedFiles(file).contains("future_vae_f16.ckpt"))
+    let removed = file.remove(files: ["ostris_h3_image_vae_f16.ckpt"], .vae)
+    #expect(removed)
+    #expect(file.vaes.compactMap(\.file) == ["future_vae_f16.ckpt"] && file.models.count == 1)
+  }
+
   // MARK: - Reading
 
   @Test func readingFindsEveryListAndSkipsAnUnreadableFile() throws {

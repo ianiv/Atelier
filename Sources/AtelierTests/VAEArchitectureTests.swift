@@ -66,6 +66,29 @@ import Testing
     #expect(!families.isAmbiguous(try #require(families.architecture(of: .minimaxH3Image))))
   }
 
+  @Test func importedVAEsJoinTheirFamily() throws {
+    let families = VAEFamilies(
+      models: [
+        .init(file: "sd.ckpt", version: .v1, modifier: .none, autoencoder: nil),
+        .init(file: "sdxl.ckpt", version: .sdxlBase, modifier: .none, autoencoder: "sdxl_vae_f16.ckpt"),
+      ],
+      imported: [
+        .init(file: "fixed_vae_f16.ckpt", name: "Fixed", version: .sdxlBase, modifier: .none),
+        // A file a specification names stays that specification's.
+        .init(file: "sdxl_vae_f16.ckpt", name: "Not this", version: .v1, modifier: .none),
+      ])
+    let sdxl = try #require(families.architecture(of: .sdxlBase))
+    #expect(families.isAmbiguous(sdxl))
+    #expect(families.listedArchitecture(of: "fixed_vae_f16.ckpt") == sdxl)
+    #expect(families.listedArchitecture(of: "sdxl_vae_f16.ckpt") == sdxl)
+    #expect(families.name(of: "fixed_vae_f16.ckpt") == "Fixed")
+    #expect(families.name(of: "sdxl_vae_f16.ckpt") == "sdxl_vae_f16")
+    // Offered on an ambiguous network once it's imported for that family, never for the other.
+    #expect(VAEChoices.isCandidate("fixed_vae_f16.ckpt", of: sdxl, families: families))
+    #expect(!VAEChoices.isCandidate("fixed_vae_f16.ckpt", of: try #require(families.architecture(of: .v1)), families: families))
+    #expect(!VAEChoices.isCandidate("loose_vae_f16.ckpt", of: sdxl, families: families))
+  }
+
   // MARK: - Signatures
 
   private static func folder() throws -> URL {
