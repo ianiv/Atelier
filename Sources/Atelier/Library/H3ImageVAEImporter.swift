@@ -24,7 +24,7 @@ nonisolated enum H3ImageVAEImporter {
   /// also when a browser numbers a second download of it.
   static let sourceNamePrefix = "minimax_h3_image_vae"
 
-  enum Error: LocalizedError {
+  enum Error: LocalizedError, Equatable {
     case notVAE
     case missingTensor(String)
     case alreadyInstalled
@@ -77,8 +77,7 @@ nonisolated enum H3ImageVAEImporter {
   /// The VAE's tensors under ComfyUI's names, whichever naming the file has. Diffusers splits the
   /// decoder's `to_qkv` into `to_q`, `to_k` and `to_v` (ComfyUI's rows are grouped by head: each
   /// head's 64 query, key and value rows in turn), and orders the feed-forward's first projection
-  /// [up; gate] where ComfyUI has [gate; up]; everything else is a rename. Checked tensor for
-  /// tensor against ostris's fine-tune, which comes in both.
+  /// [up; gate] where ComfyUI has [gate; up]; everything else is a rename.
   struct Source {
     let archive: SafeTensors
     let layout: Layout
@@ -213,12 +212,6 @@ nonisolated enum H3ImageVAEImporter {
   }
 
   private static func write(_ source: Source, to path: String, progress: (Float) -> Void) throws {
-    func read(_ key: String) throws -> (values: [Float], shape: [Int]) {
-      try source.read(key)
-    }
-    func values(_ tensor: (values: [Float], shape: [Int])) -> [Float] {
-      tensor.values
-    }
     func tensor(_ values: [Float], format: TensorFormat, shape: [Int]) -> Tensor<Float16> {
       precondition(values.count == shape.reduce(1, *))
       return Tensor<Float16>(
@@ -248,14 +241,14 @@ nonisolated enum H3ImageVAEImporter {
         // Encoder: causal 3D convolutions and group norms, named by order of appearance.
         func encoder(_ name: String, _ index: Int, _ key: String, norm: Bool = false) throws {
           for (parameter, suffix) in ["weight", "bias"].enumerated() {
-            let source = try read("\(key).\(suffix)")
-            var shape = Array(source.shape)
+            let loaded = try source.read("\(key).\(suffix)")
+            var shape = loaded.shape
             if norm {
               shape = [1, shape[0], 1, 1]
             }
             store.write(
               "__video_encoder__[t-\(name)-\(index)-\(parameter)]",
-              tensor: tensor(values(source), format: .NCHW, shape: shape))
+              tensor: tensor(loaded.values, format: .NCHW, shape: shape))
           }
         }
         try encoder("conv_in", 0, "encoder.conv_in")
@@ -288,27 +281,27 @@ nonisolated enum H3ImageVAEImporter {
             tensor: tensor(values, format: .NHWC, shape: shape))
         }
         func dense(_ name: String, _ index: Int, _ key: String) throws {
-          let weight = try read("\(key).weight")
-          let bias = try read("\(key).bias")
-          decoder(name, index, 0, values(weight), shape: [weight.shape[0], weight.shape[1]])
-          decoder(name, index, 1, values(bias), shape: [bias.shape[0]])
+          let weight = try source.read("\(key).weight")
+          let bias = try source.read("\(key).bias")
+          decoder(name, index, 0, weight.values, shape: [weight.shape[0], weight.shape[1]])
+          decoder(name, index, 1, bias.values, shape: [bias.shape[0]])
         }
         try dense("post_quant_conv", 0, "post_quant_conv")
         try dense("decoder_proj_in", 0, "decoder.x_embedder")
         try dense("decoder_proj_out", 0, "decoder.proj_out")
         decoder(
-          "decoder_norm_out", 0, 0, values(try read("decoder.norm_out.weight")),
+          "decoder_norm_out", 0, 0, try source.read("decoder.norm_out.weight").values,
           shape: [1, 1, hiddenSize])
         decoder(
-          "decoder_norm_out", 0, 1, values(try read("decoder.norm_out.bias")),
+          "decoder_norm_out", 0, 1, try source.read("decoder.norm_out.bias").values,
           shape: [1, 1, hiddenSize])
         decoder(
-          "register_tokens", 0, 0, values(try read("decoder.register_tokens")),
+          "register_tokens", 0, 0, try source.read("decoder.register_tokens").values,
           shape: [1, 4, hiddenSize])
         for layer in 0..<layers {
           let prefix = "decoder.transformer_blocks.\(layer)"
-          let qkvWeight = values(try read("\(prefix).attn.to_qkv.weight"))
-          let qkvBias = values(try read("\(prefix).attn.to_qkv.bias"))
+          let qkvWeight = try source.read("\(prefix).attn.to_qkv.weight").values
+          let qkvBias = try source.read("\(prefix).attn.to_qkv.bias").values
           for (index, projection) in ["to_q", "to_k", "to_v"].enumerated() {
             // The reference views the output as [heads, 3 * 64] and chunks it, so each head's
             // query, key and value rows sit together.
@@ -330,8 +323,8 @@ nonisolated enum H3ImageVAEImporter {
           try dense("to_out", layer, "\(prefix).attn.to_out")
           // The feed-forward's first projection is [gate; up].
           let inner = 4 * hiddenSize
-          let w1Weight = values(try read("\(prefix).ff.w1.weight"))
-          let w1Bias = values(try read("\(prefix).ff.w1.bias"))
+          let w1Weight = try source.read("\(prefix).ff.w1.weight").values
+          let w1Bias = try source.read("\(prefix).ff.w1.bias").values
           decoder(
             "ff_gate", layer, 0, Array(w1Weight[0..<(inner * hiddenSize)]),
             shape: [inner, hiddenSize])
@@ -343,7 +336,7 @@ nonisolated enum H3ImageVAEImporter {
           for name in ["norm1", "norm2", "scale1", "scale2"] {
             decoder(
               name, layer, 0,
-              values(try read("\(prefix).\(name)\(name.hasPrefix("norm") ? ".weight" : "")")),
+              try source.read("\(prefix).\(name)\(name.hasPrefix("norm") ? ".weight" : "")").values,
               shape: [1, 1, hiddenSize])
           }
           progress(0.1 + 0.9 * Float(layer + 1) / Float(layers))

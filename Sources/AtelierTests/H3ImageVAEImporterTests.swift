@@ -109,7 +109,9 @@ struct H3ImageVAEImporterTests {
       #expect(H3ImageVAEImporter.Source.diffusersName(comfyUI) == diffusers)
     }
     // A missing tensor is named as the file would have it.
-    #expect(throws: H3ImageVAEImporter.Error.self) { try source.read("decoder.transformer_blocks.1.attn.to_qkv.bias") }
+    #expect(throws: H3ImageVAEImporter.Error.missingTensor("decoder.transformer_blocks.1.attn.to_q.bias")) {
+      try source.read("decoder.transformer_blocks.1.attn.to_qkv.bias")
+    }
   }
 
   @Test func theComfyUINamingIsReadAsItIs() throws {

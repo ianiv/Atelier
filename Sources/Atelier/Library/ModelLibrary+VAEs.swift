@@ -95,7 +95,7 @@ extension ModelLibrary {
     }
     importProgress(item.id)(0)
     try await Self.writeVAE(
-      item.source, format: vae.format, candidate: candidate, latentStatistics: VAEImporter.latentStatistics(of: candidate.version),
+      item.source, format: vae.format, candidate: candidate, latentStatistics: VAEImporter.flux2LatentStatistics(),
       to: folder.appendingPathComponent(file).path, progress: importProgress(item.id))
     let trimmed = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
     let name = trimmed.isEmpty ? item.source.deletingPathExtension().lastPathComponent : trimmed

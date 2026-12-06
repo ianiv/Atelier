@@ -23,8 +23,9 @@ nonisolated protocol VAEConverter: Sendable {
   func inspect(_ url: URL) -> VAEConversionMatch?
   /// Writes the converted VAE for `candidate`'s family at `path`, under a temporary name that
   /// `verify` gets before the file takes its own; never replaces a file already at `path`.
-  /// `latentStatistics` are the latents' mean and standard deviation the engine decodes the
-  /// family with, when it has its own.
+  /// `latentStatistics` are the mean and standard deviation the engine decodes FLUX.2's latents
+  /// with (`VAEImporter.flux2LatentStatistics`), which a FLUX.2 VAE's batch norm must hold. The
+  /// caller reads the source within its security scope.
   func convert(
     _ url: URL, for candidate: VAEImporter.Candidate, latentStatistics: VAEImporter.LatentStatistics?, to path: String,
     verify: (String) throws -> Void, progress: @escaping (Float) -> Void
@@ -65,7 +66,7 @@ nonisolated struct EngineVAEConverter: VAEConverter {
     }
     guard let detection else {
       return .problem(
-        "This VAE's layout isn't one Atelier can convert. A VAE already in Draw Things' format (an s4nnc .ckpt) can be imported.")
+        "This VAE's layout isn't one Atelier can convert. A VAE already in Draw Things' format (a .ckpt) can be imported.")
     }
     let family = VAEImporter.familyName(of: detection.architecture, isTransparent: detection.isTransparent)
     guard detection.isConvertible else {
@@ -85,8 +86,6 @@ nonisolated struct EngineVAEConverter: VAEConverter {
     // takes its own.
     let partial = path + ".part"
     try? fileManager.removeItem(atPath: partial)
-    let access = ScopedAccess(url)
-    defer { withExtendedLifetime(access) {} }
     let importer = AutoencoderImporter(
       filePath: url.path, version: candidate.version, modifier: candidate.modifier == .qwenimageLayered ? .qwenimageLayered : .none)
     do {
@@ -270,9 +269,10 @@ nonisolated enum VAEImporter {
   }
 
   /// `candidates` and, for each whose network also decodes other latents (SD 1 and SDXL, SD3 and
-  /// FLUX.1, FLUX.2 and Ideogram 4), those families too, checked against the same reference: the
-  /// tensors fit them all, so only the person can say which the file was made for, whichever of
-  /// them has its own VAE in a models folder.
+  /// FLUX.1), those families too, checked against the same reference: the tensors fit them all, so
+  /// only the person can say which the file was made for, whichever of them has its own VAE in a
+  /// models folder. Families whose models name the same VAE file (FLUX.2 and Ideogram 4) are one
+  /// architecture in `VAEFamilies`, so they're one candidate, not siblings.
   static func withSiblings(_ candidates: [Candidate], families: VAEFamilies) -> [Candidate] {
     var result = candidates
     for candidate in candidates {
@@ -326,7 +326,7 @@ nonisolated enum VAEImporter {
       return header.keys.filter { $0 != "__metadata__" }
     }
     guard let zip = Archive(url: url, accessMode: .read), let root = try? Interpreter.unpickle(zip: zip) else { return nil }
-    // As AutoencoderImporter.load reads a pickle: the state dict, or the root object itself.
+    // As AutoencoderImporter.load reads a pickle: its `state_dict` or `module` key, or the root object itself.
     let dictionary = root["state_dict"] as? Interpreter.Dictionary ?? root["module"] as? Interpreter.Dictionary ?? root
     var names: [String] = []
     dictionary.forEach { key, value in
@@ -372,12 +372,15 @@ nonisolated enum VAEImporter {
   }
 
   /// Why a VAE in `layout` can't be converted.
-  static func layoutProblem(_ layout: AutoencoderImporter.Layout, family: String) -> String {
-    switch layout {
+  static func layoutProblem(_ layout: AutoencoderImporter.Layout, family: String?) -> String {
+    let copy = family.map { "This copy of the \($0) VAE" } ?? "This VAE"
+    return switch layout {
     case .twoDimensional:
-      "This copy of the \(family) VAE has its 3D convolutions cut down to 2D, which Atelier can't convert. Use the original or ComfyUI file."
+      "\(copy) has its 3D convolutions cut down to 2D, which Atelier can't convert. Use the original or ComfyUI file."
+    case .diffusers:
+      "\(copy) uses the diffusers layout, which Atelier can't convert for it. Use the original or ComfyUI file."
     default:
-      "This copy of the \(family) VAE uses the diffusers layout, which Atelier can't convert for it. Use the original or ComfyUI file."
+      "\(copy) is laid out in a way Atelier can't convert. Use the original or ComfyUI file."
     }
   }
 
@@ -392,6 +395,7 @@ nonisolated enum VAEImporter {
     }
     func shape(_ dimensions: [Int]) -> String { dimensions.map(String.init).joined(separator: "×") }
     let against = reference ?? "the model's own VAE"
+    if error is UnpickleError { return "This file isn't a PyTorch file Atelier can read." }
     guard let error = error as? AutoencoderImporter.Error else {
       return "The VAE couldn't be read: \(error.localizedDescription)"
     }
@@ -408,7 +412,7 @@ nonisolated enum VAEImporter {
       }
       return "This is a \(familyName(of: detected)) VAE, not one for \(family ?? "this family")."
     case .layoutNotSupported(let layout):
-      return layoutProblem(layout, family: family ?? "this")
+      return layoutProblem(layout, family: family)
     case .duplicateTensor(let name):
       return "The file has the tensor \(name) twice, under two names."
     case .unmappedTensors(let names):
@@ -420,7 +424,10 @@ nonisolated enum VAEImporter {
     case .shapeMismatch(let name, let expected, let actual):
       return "The tensor \(name) is \(shape(actual)), where \(against) has \(shape(expected)): it's a different network."
     case .unexpectedTensor(let name):
-      return "The converted tensor \(name) isn't in \(against): it's a different network."
+      // The engine names the converted tensor by its store key (`__decoder__[t-x]`), which says
+      // nothing to a person; its part does.
+      let part = name.hasPrefix("__encoder__") ? "encoder" : "decoder"
+      return "The VAE's \(part) has a tensor that \(against) doesn't: it's a different network."
     case .missingDecoderWeights(let names):
       return "The VAE is missing decoder tensors: \(listed(names))."
     case .incompleteEncoder(let names):
@@ -449,10 +456,14 @@ nonisolated enum VAEImporter {
       : "This VAE was trained with its own latent statistics (bn.running_mean and bn.running_var), and the engine decodes with the model's own, so its images would come out wrong."
   }
 
-  /// The latent statistics the engine decodes `version`'s latents with, nil when it has none of
-  /// its own (`ModelZoo.latentsScalingForModel` reads them from a model's specification).
-  @MainActor static func latentStatistics(of version: ModelVersion) -> LatentStatistics? {
-    guard let file = ModelZoo.availableSpecifications.first(where: { $0.version == version })?.file else { return nil }
+  /// The latent statistics the engine decodes FLUX.2's latent space with, which a FLUX.2 VAE's
+  /// batch norm must hold (`batchNormProblem`), nil when no specification of it is known
+  /// (`ModelZoo.latentsScalingForModel` reads them from a model's specification). Ideogram 4 shares
+  /// FLUX.2's VAE file but decodes with statistics of its own, so they come from a model in FLUX.2's
+  /// latent space whichever family the VAE is imported for.
+  @MainActor static func flux2LatentStatistics() -> LatentStatistics? {
+    guard let file = ModelZoo.availableSpecifications.first(where: { VAEArchitecture.of($0.version)?.latentSpace == "flux2" })?.file
+    else { return nil }
     let scaling = ModelZoo.latentsScalingForModel(file)
     guard let mean = scaling.mean, let std = scaling.std else { return nil }
     return LatentStatistics(mean: mean, std: std)
@@ -553,7 +564,7 @@ nonisolated enum VAEImporter {
     }
   }
 
-  /// The files being written now, so two imports never write one at a time.
+  /// The files being written now, so two imports never write the same file at once.
   private static let writing = Mutex<Set<String>>([])
 
   /// Throws unless the file at `path` can stand in for `reference`, and, when given, has exactly
