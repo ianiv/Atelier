@@ -3511,19 +3511,6 @@ final class CreateModel {
   /// Upscale… on the video playing on the canvas is choosing how.
   var upscalingCanvasClip: HistoryItem?
 
-  /// Whether Upscale… on the canvas has something to take: a finished image, or a generated video
-  /// (an imported one is upscaled with Export Video…).
-  var canUpscaleCanvas: Bool { canUpscaleCanvasImage || canvasClip.map { !$0.isImported } == true }
-
-  /// Upscale… on the canvas: the video's sheet when one is playing, else the image's.
-  func upscaleCanvas() {
-    if let clip = canvasClip {
-      upscalingCanvasClip = clip
-    } else {
-      upscalingCanvasImage = true
-    }
-  }
-
   /// Whether the canvas holds an image Upscale… can take: a finished one, not a playing video.
   var canUpscaleCanvasImage: Bool { image != nil && !imageIsPreview && canvasClip == nil }
 

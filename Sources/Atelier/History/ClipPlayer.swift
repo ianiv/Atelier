@@ -604,7 +604,8 @@ struct ClipFrameMenu: View {
 }
 
 /// The canvas menu while the canvas plays a clip: the image menu's groups in its order, with the
-/// frame actions a video adds. Copy and Add to Moodboard take the frame on screen.
+/// frame actions a video adds. Copy and Add to Moodboard take the frame on screen; Upscale… makes
+/// a new clip in History, as from there.
 struct CanvasClipMenu: View {
   let item: HistoryItem
   let playback: ClipPlayback
@@ -624,6 +625,10 @@ struct CanvasClipMenu: View {
     Button("Save Video…") { ClipActions.save(item, history: history, dialogs: fileDialogs) }
     Button("Save to Photos") { ClipActions.saveToPhotos(item, history: history, model: model) }
     ShareItem(exports: [history.dragExport(item)], anchor: ShareAnchor.canvas)
+    Divider()
+    Button("Upscale…") { model.upscalingCanvasClip = item }
+      .disabled(item.isImported)
+      .help(item.isImported ? HistoryItem.notUpscaled : "")
     Divider()
     Button("Use This Frame as Input") {
       let index = playback.pauseOnFrame(count: count)
