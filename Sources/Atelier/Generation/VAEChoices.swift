@@ -24,6 +24,9 @@ nonisolated enum VAEChoices {
     var options: [Option]
     /// Why nothing can be picked: the model's own VAE is missing, or a server is too old to use another.
     var unavailableReason: String?
+    /// The names imported VAEs were given, by file, for a chosen file the options don't list (one on
+    /// a drive that isn't connected).
+    var names: [String: String] = [:]
 
     static let none = Offer(modelDefault: nil, options: [])
   }
@@ -124,9 +127,12 @@ nonisolated enum VAEChoices {
     path: (String) -> String?
   ) -> Offer {
     guard let ownPath = path(own) else {
-      return Offer(modelDefault: own, options: [], unavailableReason: ownMissing(modelName: modelName, own: own))
+      return Offer(
+        modelDefault: own, options: [], unavailableReason: ownMissing(modelName: modelName, own: own), names: families.importedNames)
     }
-    guard let reference = VAESignature.cached(path: ownPath) else { return Offer(modelDefault: own, options: []) }
+    guard let reference = VAESignature.cached(path: ownPath) else {
+      return Offer(modelDefault: own, options: [], names: families.importedNames)
+    }
     let options = files.sorted().compactMap { file -> Option? in
       guard file != own, isCandidate(file, of: architecture, families: families), let filePath = path(file),
             let signature = VAESignature.cached(path: filePath),
@@ -134,7 +140,7 @@ nonisolated enum VAEChoices {
       else { return nil }
       return Option(file: file, name: families.name(of: file), decoderOnly: fit == .decoderOnly || architecture.encodesWithModel)
     }
-    return Offer(modelDefault: own, options: options)
+    return Offer(modelDefault: own, options: options, names: families.importedNames)
   }
 
   /// Why a run of `model` can't start: it has a VAE and its own file (`modelDefault`, the one its

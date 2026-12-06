@@ -521,7 +521,7 @@ enum SettingsRegistry {
       return offer.options.isEmpty ? "No other VAEs fit \(context.modelName ?? "this model")." : nil
     }
     vae.unlistedTitle = { context, file in
-      let name = VAEChoices.name(of: file)
+      let name = context.vae?.names[file] ?? VAEChoices.name(of: file)
       if file == context.vae?.modelDefault { return name }
       return context.files.contains(file) ? "\(name) (doesn't fit)" : "\(name) (missing)"
     }
