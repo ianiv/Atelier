@@ -187,7 +187,7 @@
         let frames = value("--frames").flatMap(Int.init)
         model.seed = 1_234
         model.seedLocked = true
-        model.prompt = "a red bicycle leaning on a yellow wall, deep focus, sharp detail"
+        model.prompt = "an old stone lighthouse on a rocky shore at dusk, waves breaking on the rocks, deep focus, sharp detail"
         @MainActor func run(_ label: String, vae: String?, canvas: CGImage? = nil, strength: Float = 1) async -> (image: CGImage?, item: HistoryItem?, error: String?) {
           guard var settings = model.settings else { return (nil, nil, "no settings") }
           settings.autoencoder = vae
