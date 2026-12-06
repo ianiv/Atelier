@@ -300,8 +300,11 @@
                 expect(
                   listed?.kind == .imported && listed?.family == families.familyName(of: architecture),
                   "the VAEs sheet lists it as imported, for \(listed?.family ?? "nothing")")
+                // Measured against a Model Default run made just before it, not the first one: after
+                // Use Settings above, a run at the same seed and settings can make another picture.
+                let reference = await run("Model Default, before the imported VAE", vae: nil)
                 let decoded = await run("imported \(source.lastPathComponent)", vae: imported)
-                if let a = base.image, let b = decoded.image, let psnr = peakSignalToNoise(a, b) {
+                if let a = reference.image, let b = decoded.image, let psnr = peakSignalToNoise(a, b) {
                   expect((20...45).contains(psnr), String(format: "it decodes close to Model Default, not the same (PSNR %.1f dB, 20–45 expected)", psnr))
                 } else {
                   expect(false, "the imported VAE's run made an image (\(decoded.error ?? "no message"))")
