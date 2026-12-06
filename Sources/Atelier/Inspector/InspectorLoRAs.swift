@@ -220,7 +220,7 @@ struct TriggerWordChips: View {
   var body: some View {
     let json = TriggerWords.isJSON(prompt, format: model.layoutFormat)
     VStack(alignment: .leading, spacing: 2) {
-      ChipFlow(spacing: 4) {
+      FlowLayout(spacing: 4, holdsWidestSubview: false) {
         ForEach(source.words, id: \.self) { word in
           let on = model.isTriggerWordOn(word, of: source)
           Toggle(
@@ -255,54 +255,6 @@ struct TriggerWordChips: View {
     if !on { return "Off: “\(word)” isn't added to the prompt. Click to add it." }
     if TriggerWords.contains(prompt, word: word) { return "On, but the prompt already has “\(word)”, so it isn't added again." }
     return "On: “\(word)” goes in front of the prompt. Click to leave it out."
-  }
-}
-
-/// Lays chips out in rows, wrapping to the width it's given.
-struct ChipFlow: Layout {
-  var spacing: CGFloat
-
-  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
-    let rows = rows(width: proposal.width ?? .infinity, subviews: subviews)
-    let width = rows.map(\.width).max() ?? 0
-    let height = rows.map(\.height).reduce(0, +) + spacing * CGFloat(max(rows.count - 1, 0))
-    return CGSize(width: proposal.width.map { min($0, width) } ?? width, height: height)
-  }
-
-  func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
-    var y = bounds.minY
-    for row in rows(width: bounds.width, subviews: subviews) {
-      var x = bounds.minX
-      for index in row.indices {
-        let size = subviews[index].sizeThatFits(.unspecified)
-        subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
-        x += size.width + spacing
-      }
-      y += row.height + spacing
-    }
-  }
-
-  private struct Row {
-    var indices: [Int] = []
-    var width: CGFloat = 0
-    var height: CGFloat = 0
-  }
-
-  private func rows(width: CGFloat, subviews: Subviews) -> [Row] {
-    var rows: [Row] = []
-    var row = Row()
-    for index in subviews.indices {
-      let size = subviews[index].sizeThatFits(.unspecified)
-      if !row.indices.isEmpty, row.width + spacing + size.width > width {
-        rows.append(row)
-        row = Row()
-      }
-      row.width += (row.indices.isEmpty ? 0 : spacing) + size.width
-      row.height = max(row.height, size.height)
-      row.indices.append(index)
-    }
-    if !row.indices.isEmpty { rows.append(row) }
-    return rows
   }
 }
 

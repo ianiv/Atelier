@@ -619,6 +619,26 @@ enum AutomationWindows {
     return (before, inspector.frame.width)
   }
 
+  /// The visible window's content bounds, the panes of every side-by-side split in it in those
+  /// bounds' coordinates, and of those the sidebar (the outermost split's leading pane) and the
+  /// inspector (the innermost split's trailing pane). The screen between them runs under both,
+  /// so its pane spans the window: what it shows lies between them. A pane outside the bounds is
+  /// content wider than the window, cut off at its edges. Nil with no visible window or split.
+  static func splitPanes() -> (content: CGRect, panes: [CGRect], sidebar: CGRect?, inspector: CGRect?)? {
+    guard let root = visibleWindow?.contentView else { return nil }
+    root.layoutSubtreeIfNeeded()
+    func splits(in view: NSView) -> [NSSplitView] {
+      var found = (view as? NSSplitView).map { [$0] } ?? []
+      for subview in view.subviews { found += splits(in: subview) }
+      return found
+    }
+    let vertical = splits(in: root).filter { $0.isVertical && $0.arrangedSubviews.count > 1 }
+    guard !vertical.isEmpty else { return nil }
+    func frame(_ view: NSView?) -> CGRect? { view.flatMap { $0.isHidden ? nil : $0.convert($0.bounds, to: root) } }
+    let panes = vertical.flatMap { $0.arrangedSubviews.compactMap(frame) }
+    return (root.bounds, panes, frame(vertical.first?.arrangedSubviews.first), vertical.count > 1 ? frame(vertical.last?.arrangedSubviews.last) : nil)
+  }
+
   private static func png(of view: NSView) -> Data? {
     guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
     view.cacheDisplay(in: view.bounds, to: rep)

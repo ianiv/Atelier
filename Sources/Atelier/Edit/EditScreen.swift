@@ -19,6 +19,7 @@ struct EditScreen: View {
       Divider()
       bottomBar
     }
+    .editBarScreen()
     .toolbar {
       ToolbarItemGroup {
         Button("Open Image…", systemImage: "folder") { EditFiles.openImage(edit, fileDialogs) }
@@ -48,17 +49,25 @@ struct EditScreen: View {
       actions: { Button("OK") { error = nil } }, message: { Text(error ?? "") })
   }
 
+  /// Tools lead and what to do with the result trails, as one group right-aligned on the last
+  /// row: a window too narrow for one row wraps the bar onto more rather than asking for more
+  /// width than the column has.
   private var bottomBar: some View {
     @Bindable var edit = edit
-    return HStack(spacing: 12) {
+    // At least 32 between the tools and the actions on the row they share.
+    return FlowLayout(spacing: 12, lineSpacing: 6, trailingGap: 32) {
+      HStack(spacing: 12) {
+        EditToolPicker()
+        HealBrushSizeMenu()
+      }
+      .editBarUnit("tools")
       // The Hold segment is itself what's held: a stock segmented Picker can't say when one
       // segment is pressed and let go, so this is drawn as one.
-      EditToolPicker()
-      HealBrushSizeMenu()
       EditCompareControl(mode: $edit.compareMode, holding: $holding, canHold: edit.hasSource)
+        .editBarUnit("compare")
       EditZoomControls(canvas: edit.canvas)
         .disabled(!edit.hasSource || edit.compareMode == .slider)
-      Spacer(minLength: 8)
+        .editBarUnit("zoom")
       Group {
         if edit.isExporting {
           HStack(spacing: 6) {
@@ -75,9 +84,15 @@ struct EditScreen: View {
       }
       .font(.callout)
       .foregroundStyle(.secondary)
+      .frame(maxWidth: 240)
+      .editBarUnit("status")
+      // Rows break as if it were 120 wide, whatever name it shows, so they don't jump as it changes.
+      .flowFlexible(minWidth: 120)
       Button("Reset") { edit.reset() }
         .disabled(!edit.hasSource)
         .help("Back to the default look, with no profile, reference or LUT")
+        .editBarUnit("reset")
+        .flowTrailing()
       Button("Add to History") {
         Task {
           do {
@@ -91,19 +106,73 @@ struct EditScreen: View {
       }
       .disabled(!edit.isFromFile || !history.isLoaded || edit.isAdding)
       .help("Put the opened image in the current project and save the edit after it")
+      .editBarUnit("add")
+      .flowTrailing()
       Button("Save to History") {
         do { try edit.save() } catch { self.error = error.localizedDescription }
       }
       .disabled(edit.saveProblem != nil)
       .help("Render the edit at full size and save it as a new step after the image")
+      .editBarUnit("save")
+      .flowTrailing()
       Button("Export…") { EditFiles.exportPNG(edit, fileDialogs) { self.error = $0 } }
         .disabled(!edit.hasSource || edit.isExporting)
         .help("Save the edit at full size as a PNG")
+        .editBarUnit("export")
+        .flowTrailing()
     }
     .padding(.horizontal, 12)
-    .frame(height: 40)
+    // A single row is 40 high, iPad's 36-point comparison control included; wrapped rows add theirs.
+    .padding(.vertical, Self.barVerticalPadding)
+    .frame(minHeight: 40)
+  }
+
+  #if os(macOS)
+  private static let barVerticalPadding: CGFloat = 4
+  #else
+  private static let barVerticalPadding: CGFloat = 2
+  #endif
+}
+
+#if os(macOS)
+/// Where the Edit screen is in its window and its bottom bar's units are in the screen (`space`),
+/// for `--edit-screen-check`, which checks that a narrow window keeps every unit in the column.
+/// Measured only in a scripted run (`isOn`, fixed for the launch, so the views' identity is too).
+@MainActor
+enum EditBarFrames {
+  static let isOn = Automation.isRequested
+  static let space = "editScreen"
+  static var screen: CGRect = .zero
+  static var units: [String: CGRect] = [:]
+}
+
+private struct EditBarProbe: ViewModifier {
+  /// The unit's name; nil for the screen itself.
+  let unit: String?
+
+  func body(content: Content) -> some View {
+    if !EditBarFrames.isOn {
+      content
+    } else if let unit {
+      content.onGeometryChange(for: CGRect.self) { $0.frame(in: .named(EditBarFrames.space)) } action: { EditBarFrames.units[unit] = $0 }
+    } else {
+      content
+        .coordinateSpace(.named(EditBarFrames.space))
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { EditBarFrames.screen = $0 }
+    }
   }
 }
+
+fileprivate extension View {
+  func editBarUnit(_ name: String) -> some View { modifier(EditBarProbe(unit: name)) }
+  func editBarScreen() -> some View { modifier(EditBarProbe(unit: nil)) }
+}
+#else
+fileprivate extension View {
+  func editBarUnit(_: String) -> some View { self }
+  func editBarScreen() -> some View { self }
+}
+#endif
 
 /// The comparison choice, drawn as a segmented control so that its Hold for Original segment
 /// can be pressed and held: pressing it chooses Hold and shows the original until it's let go,

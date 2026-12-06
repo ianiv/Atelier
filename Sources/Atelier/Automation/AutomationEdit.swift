@@ -38,7 +38,11 @@ extension Automation {
   ///   match_reference saves a step after the source with the fitted look and a match report;
   ///   editing that step again goes back to the source and keeps its look under the new keys;
   ///   the same background call made twice joins one job, which get_job collects; and bad
-  ///   options are refused with an error naming the key.
+  ///   options are refused with an error naming the key;
+  /// - with the image open and the inspector shown, at window widths 960 (the narrowest) and 1100,
+  ///   at 960 with the inspector at its widest, and filling the screen, the window's content stays
+  ///   inside the window and every unit of the bottom bar inside the Edit column, none overlapping,
+  ///   with the actions after the tools at the right of their rows, and one row when one fits.
   ///
   /// With `--snapshot-dir DIR` it also saves the window: the empty screen (`edit-empty.png`),
   /// the look in each comparison mode (`edit-<mode>.png`) and zoomed to 200% (`edit-zoom200.png`),
@@ -141,6 +145,7 @@ extension Automation {
       look = look.snapped
       edit.options = look
       check(edit.options == look, "the screen takes the fixed look (seed 7)")
+      await narrowWindowChecks(snapshotDir: snapshotDir, check: check)
 
       if let snapshotDir {
         for mode in Compare.Mode.allCases {
@@ -298,6 +303,95 @@ extension Automation {
       await agentLookChecks(model, edit: edit, presets: presets, source: source, scratch: scratch, check: check)
       finish()
     }
+  }
+
+  /// The window at 960 points (its narrowest) and 1100, at 960 with the inspector at its widest
+  /// (440), and filling its screen: no pane of the window's splits reaches past its content, the
+  /// Edit screen lies between the sidebar and the inspector, and the bottom bar's units
+  /// (`EditBarFrames`) lie inside the screen without overlapping, the actions in order after the
+  /// tools, each row of them at its right, and the bar one row when one fits. With a snapshot
+  /// folder, saves `edit-narrow-<width>[-wide-inspector].png` and prints a `capture NAME WINDOW`
+  /// line for each. Puts the window and the inspector back.
+  private static func narrowWindowChecks(snapshotDir: URL?, check: (Bool, String) -> Void) async {
+    guard let frameBefore = AutomationWindows.windowFrame else { return check(false, "there's no window to narrow") }
+    let actions = ["reset", "add", "save", "export"]
+    let names = ["tools", "compare", "zoom", "status"] + actions
+    let inspectorBefore = AutomationWindows.splitPanes()?.inspector?.width
+    // Nil width: the window filling its screen, where the bar should be one row.
+    for (width, wideInspector) in [(960.0, false), (1100.0, false), (960.0, true), (nil, false)] as [(CGFloat?, Bool)] {
+      let sized: (before: CGFloat, after: CGFloat)?
+      if let width {
+        sized = AutomationWindows.setWindowWidth(width)
+      } else {
+        let filled = AutomationWindows.setWindowFrame(nil)?.content.width ?? 0
+        sized = (frameBefore.width, filled)
+      }
+      let width = width ?? sized?.after ?? 0
+      if wideInspector { AutomationWindows.setInspectorWidth(440) }
+      try? await Task.sleep(for: .seconds(1))
+      let label = "at \(Int(width)) points wide" + (wideInspector ? " with the inspector at its widest" : "")
+      guard let split = AutomationWindows.splitPanes() else {
+        check(false, "\(label), the window's splits weren't found")
+        continue
+      }
+      let content = split.content
+      let outside = split.panes.filter { $0.minX < content.minX - 0.5 || $0.maxX > content.maxX + 0.5 }
+      let took = sized?.after ?? 0
+      check(
+        abs(took - width) < 1 && outside.isEmpty,
+        "\(label), the window takes that width (\(Int(took))) and its content stays inside it"
+          + " (panes \(split.panes.map { "\(Int($0.minX))–\(Int($0.maxX))" }.joined(separator: ", ")) in 0–\(Int(content.width)))")
+      // The screen between the sidebar and the inspector, in the window.
+      let screen = EditBarFrames.screen
+      let column = CGRect(
+        x: split.sidebar?.maxX ?? content.minX, y: content.minY,
+        width: (split.inspector?.minX ?? content.maxX) - (split.sidebar?.maxX ?? content.minX), height: content.height)
+      let inColumn = screen.minX >= column.minX - 0.5 && screen.maxX <= column.maxX + 0.5
+      let units = names.compactMap { name in EditBarFrames.units[name].map { (name, $0) } }
+      let bounds = CGRect(origin: .zero, size: screen.size).insetBy(dx: -0.5, dy: -0.5)
+      let strays = units.filter { !bounds.contains($0.1) }.map(\.0)
+      var overlaps: [String] = []
+      for (i, a) in units.enumerated() {
+        for b in units.dropFirst(i + 1) where a.1.insetBy(dx: 0.5, dy: 0.5).intersects(b.1) { overlaps.append("\(a.0)/\(b.0)") }
+      }
+      // The actions in order, after every tool, each row of them ending at the bar's right edge (12 in).
+      let actionFrames = actions.compactMap { EditBarFrames.units[$0] }
+      let lastTools = units.filter { !actions.contains($0.0) }.map(\.1.midY).max() ?? 0
+      var together = actionFrames.count == actions.count && (actionFrames.first?.midY ?? 0) >= lastTools - 1
+      for (i, frame) in actionFrames.enumerated() {
+        let next = actionFrames.dropFirst(i + 1).first
+        let sameRow = next.map { abs($0.midY - frame.midY) < 1 } ?? false
+        if let next, sameRow ? next.minX < frame.maxX : next.minY < frame.maxY { together = false }
+        if !sameRow, abs(frame.maxX - (screen.width - 12)) > 1.5 { together = false }
+      }
+      let rows = Set(units.map { Int($0.1.midY.rounded()) }).count
+      // One row's width: the units, 12 between them, 32 between the tools and the actions, 12 in at each end.
+      let oneRow = units.map(\.1.width).reduce(0, +) + 12 * CGFloat(names.count - 2) + 32 + 24
+      let fits = screen.width < oneRow || rows == 1
+      check(
+        units.count == names.count && inColumn && strays.isEmpty && overlaps.isEmpty && together && fits,
+        "\(label), the bottom bar's units lie inside the Edit column (the screen at \(Int(screen.minX))–\(Int(screen.maxX)) "
+          + "between \(Int(column.minX)) and \(Int(column.maxX)), \(units.count) of \(names.count) units, \(rows) row\(rows == 1 ? "" : "s"))"
+          + (strays.isEmpty ? "" : ", outside: \(strays.joined(separator: ", "))")
+          + (overlaps.isEmpty ? "" : ", overlapping: \(overlaps.joined(separator: ", "))")
+          + (together ? "" : ", the actions aren't in order after the tools at the right of their rows")
+          + (fits ? "" : ", wrapped though one row of \(Int(oneRow)) points fits")
+          + (strays.isEmpty && overlaps.isEmpty && together ? "" : ": " + units.map { "\($0.0) \(Int($0.1.minX))–\(Int($0.1.maxX))×\(Int($0.1.minY))–\(Int($0.1.maxY))" }.joined(separator: ", ")))
+      if let snapshotDir {
+        try? FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
+        let name = "edit-narrow-\(Int(width))\(wideInspector ? "-wide-inspector" : "")"
+        snapshot(to: snapshotDir.appendingPathComponent(name + ".png"))
+        // For `screencapture -l WINDOW` by whoever runs the check: the real pixels, materials included.
+        print("capture \(name) \(AutomationWindows.mainWindowNumber)")
+        fflush(stdout)
+        try? await Task.sleep(for: .seconds(2))
+      }
+      // Let the inspector go, so the next window size isn't held to it.
+      if wideInspector { AutomationWindows.setInspectorWidth(nil) }
+    }
+    AutomationWindows.setWindowFrame(frameBefore)
+    if let inspectorBefore { AutomationWindows.setInspectorWidth(inspectorBefore) }
+    AutomationWindows.setInspectorWidth(nil)
   }
 
   /// Add to History pressed twice makes one entry; an open that finishes after a newer one
