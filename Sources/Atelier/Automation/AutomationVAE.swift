@@ -53,12 +53,16 @@
           if !ok { failures += 1 }
           log("\(ok ? "PASS" : "FAIL") \(message)")
         }
-        @MainActor func finish(_ folder: URL?) {
+        @MainActor func finish(_ folder: URL?, skipped: String? = nil) {
           if let folder {
             model.additionalModelsDirectories.removeAll { $0 == folder.path }
             try? FileManager.default.removeItem(at: folder)
           }
-          log(failures == 0 ? "vae check: all passed" : "vae check: \(failures) failed")
+          if failures > 0 {
+            log("vae check: \(failures) failed")
+          } else {
+            log(skipped.map { "vae check: skipped (\($0))" } ?? "vae check: all passed")
+          }
           if args.contains("--quit") { AppLifecycle.quit() }
         }
         while model.models.isEmpty || model.settings == nil || model.isBusy {
@@ -71,7 +75,7 @@
         await select(file, in: model)
         let families = VAEFamilies.current()
         guard let architecture = VAEChoices.architecture(of: file, families: families) else {
-          for _ in 0..<40 where model.settingContext.vae == nil { try? await Task.sleep(for: .milliseconds(250)) }
+          for _ in 0..<40 where model.vaeOffer?.model != file { try? await Task.sleep(for: .milliseconds(250)) }
           let reason = SettingsRegistry.byID["autoencoder"]?.unavailable?(model.settingContext)
           expect(reason == "This model has no VAE.", "\(file) has no VAE: the row is disabled (\(reason ?? "enabled"))")
           return finish(nil)
@@ -80,13 +84,12 @@
         // Without its own VAE the model can't run, and nothing can be measured against it: the row
         // says so, and there's nothing more to check.
         guard ModelZoo.isModelDownloaded(ownFile) else {
-          for _ in 0..<40 where model.settingContext.vae == nil { try? await Task.sleep(for: .milliseconds(250)) }
+          for _ in 0..<40 where model.vaeOffer?.model != file { try? await Task.sleep(for: .milliseconds(250)) }
           let reason = SettingsRegistry.byID["autoencoder"]?.unavailable?(model.settingContext)
           expect(
             reason?.contains("own VAE, \(VAEChoices.name(of: ownFile)), isn't in any models folder") == true,
             "\(file)'s VAE \(ownFile) is in no models folder: the row says so (\(reason ?? "enabled"))")
-          log("SKIP the runs: \(file) can't run without \(ownFile)")
-          return finish(nil)
+          return finish(nil, skipped: "\(file) can't run without \(ownFile)")
         }
         let ownPath = ModelZoo.filePathForModelDownloaded(ownFile)
         let modelPath = ModelZoo.filePathForModelDownloaded(file)
