@@ -467,7 +467,7 @@ struct RemoteReferenceVideoTests {
     #expect(VAEChoices.offer(for: "o1.ckpt", serverOffers: [offer, RemoteVAEOffer(models: ["o1.ckpt"], modelDefault: nil, options: [])], serverName: "Studio") == .none)
     // A model the catalog doesn't cover yet isn't one without a VAE.
     #expect(VAEChoices.offer(for: "new.ckpt", serverOffers: [offer], serverName: "Studio").unavailableReason?.hasPrefix("Studio hasn't listed") == true)
-    #expect(VAEChoices.offer(for: "gone.ckpt", serverOffers: [offer, missing], serverName: "Studio").unavailableReason == missing.unavailableReason)
+    #expect(try VAEChoices.offer(for: "gone.ckpt", serverOffers: [offer, missing], serverName: "Studio").unavailableReason == "On Studio: " + #require(missing.unavailableReason))
     // Catalogs from servers that predate the reason still decode.
     let older = try JSONDecoder().decode(RemoteVAEOffer.self, from: Data(#"{"models":["krea.ckpt"],"modelDefault":"qwen_image_vae_f16.ckpt","options":[]}"#.utf8))
     #expect(older.unavailableReason == nil)

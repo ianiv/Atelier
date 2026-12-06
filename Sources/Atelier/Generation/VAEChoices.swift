@@ -45,7 +45,7 @@ nonisolated enum VAEChoices {
     return Offer(
       modelDefault: offer.modelDefault,
       options: offer.options.map { Option(file: $0.file, name: $0.name, decoderOnly: $0.decoderOnly) },
-      unavailableReason: offer.unavailableReason)
+      unavailableReason: offer.unavailableReason.map { "On \(serverName): \($0)" })
   }
 
   /// How a run uses a chosen file: the engine's `autoencoderForDecoding` / `autoencoderForEncoding`.
