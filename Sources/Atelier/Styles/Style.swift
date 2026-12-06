@@ -86,8 +86,8 @@ nonisolated struct Style: Codable, Identifiable, Hashable {
   ///
   /// Only values that `apply` turns back into exactly `prompt` and `negativePrompt` count, so a
   /// rerun sends the text the step ran with. A tag used in several places holds the same text in
-  /// each. Tags with only spaces between them (or a tag left empty beside its neighbour) can split
-  /// a prompt more than one way; of the splits that write it, the one leaving the most boxes empty
+  /// each. A prompt can split more than one way only across spaces, or across text the boxes' own
+  /// text also contains; of the splits that write it, the one leaving the most boxes empty
   /// (at their default, or blank) wins, then one with a subject, then the one whose boxes end
   /// earliest, in template order. Any of them writes the same prompt. Nil too when the prompt would
   /// take too long to split (`StyleMatcher.workLimit`).
@@ -136,12 +136,11 @@ nonisolated struct StyleMatcher {
   private let pieces: [Piece]
   /// The template has text besides its tags.
   let hasText: Bool
-  /// How much work one match may do: each place a tag could end, and each whole split, counts.
+  /// How much work one match may do, in characters compared or copied: each place a tag could end,
+  /// the template text checked there, each repeated tag's text compared and each whole split counts.
   /// Past it the prompt isn't matched, so a long prompt against a template of tags side by side
   /// can't hold up the caller.
-  static let workLimit = 400_000
-  /// What checking one whole split counts for against `workLimit`.
-  static let splitWork = 64
+  static let workLimit = 2_000_000
 
   private static func isSpace(_ unit: UInt16) -> Bool {
     Unicode.Scalar(unit).map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false
@@ -190,6 +189,7 @@ nonisolated struct StyleMatcher {
       while upper > lower, isSpace(units[upper - 1]) { upper -= 1 }
       return lower..<upper
     }
+    var work = 0
     // Where the template's text from `index` up to its next tag ends when it starts at
     // `position`, and that tag's index; nil when the prompt doesn't have that text there.
     func textEnd(from index: Int, at position: Int) -> (end: Int, next: Int)? {
@@ -199,6 +199,7 @@ nonisolated struct StyleMatcher {
         case .blanks:
           while position < units.count, isSpace(units[position]) { position += 1 }
         case .text(let run):
+          work += run.count
           guard position + run.count <= units.count, units[position..<(position + run.count)].elementsEqual(run) else { return nil }
           position += run.count
         case .tag:
@@ -212,7 +213,6 @@ nonisolated struct StyleMatcher {
     // it fits there, a space follows when that text starts with one (or the prompt ends), and the
     // tag's text doesn't end in a space (it's trimmed, so that would repeat an earlier split).
     var ends: [Int: [Int]] = [:]
-    var work = 0
     func candidateEnds(after index: Int) -> [Int] {
       if let known = ends[index] { return known }
       var found: [Int] = []
@@ -233,7 +233,7 @@ nonisolated struct StyleMatcher {
       guard !exhausted, let (start, index) = textEnd(from: index, at: position) else { return }
       guard index < pieces.count, case .tag(let tag) = pieces[index] else {
         if start >= trailing {
-          work += Self.splitWork
+          work += units.count
           if work > Self.workLimit { return exhausted = true }
           visit(taken.mapValues { String(decoding: units[$0], as: UTF16.self) })
         }
@@ -242,7 +242,10 @@ nonisolated struct StyleMatcher {
       let previous = taken[tag]
       func tryEnd(_ end: Int) {
         let range = trimmed(start..<end)
-        if let previous, !units[previous].elementsEqual(units[range]) { return }
+        if let previous {
+          work += range.count
+          guard units[previous].elementsEqual(units[range]) else { return }
+        }
         taken[tag] = range
         search(index + 1, end)
         taken[tag] = previous
@@ -250,6 +253,7 @@ nonisolated struct StyleMatcher {
       // Empty, then each place it can end after where it starts.
       if let after = textEnd(from: index + 1, at: start), after.next < pieces.count || after.end >= trailing { tryEnd(start) }
       let candidates = candidateEnds(after: index)
+      if work > Self.workLimit { return exhausted = true }
       var low = 0, high = candidates.count
       while low < high {
         let middle = (low + high) / 2
@@ -417,9 +421,7 @@ final class StyleStore {
   var thumbnails: [UUID: CGImage?] = [:]
   nonisolated static let defaultThumbnailValues = [Style.subject: "A woman with a red umbrella walking down a rainy city street"]
   /// What each tag takes when making thumbnails, by tag (`SUBJECT` included).
-  var thumbnailValues = UserDefaults.standard.dictionary(forKey: "styleThumbnailValues") as? [String: String]
-    ?? StyleStore.defaultThumbnailValues
-  {
+  var thumbnailValues = StyleStore.defaultThumbnailValues {
     didSet { remember(thumbnailValues, "styleThumbnailValues") }
   }
 
@@ -430,21 +432,21 @@ final class StyleStore {
   }
   // The Styles screen's filter, category, selection, layout and scroll position, kept while you visit
   // other screens and across launches.
-  var screenSearch = UserDefaults.standard.string(forKey: "stylesSearch") ?? "" {
+  var screenSearch = "" {
     didSet { remember(screenSearch, "stylesSearch") }
   }
-  var screenCategory = UserDefaults.standard.string(forKey: "stylesCategory") {
+  var screenCategory: String? {
     didSet { remember(screenCategory, "stylesCategory") }
   }
-  var screenSelection = Set((UserDefaults.standard.stringArray(forKey: "stylesSelection") ?? []).compactMap(UUID.init(uuidString:))) {
+  var screenSelection: Set<UUID> = [] {
     didSet { remember(screenSelection.map(\.uuidString), "stylesSelection") }
   }
   /// Thumbnails in a grid rather than rows with the start of each template.
-  var screenGrid = UserDefaults.standard.bool(forKey: "stylesGrid") {
+  var screenGrid = false {
     didSet { remember(screenGrid, "stylesGrid") }
   }
   /// The style at the top of the list.
-  var screenScrolledTo = UserDefaults.standard.string(forKey: "stylesScrolledTo").flatMap(UUID.init(uuidString:)) {
+  var screenScrolledTo: UUID? {
     didSet { remember(screenScrolledTo?.uuidString, "stylesScrolledTo") }
   }
 
@@ -506,14 +508,15 @@ final class StyleStore {
     let remembered = isUserData ? UserDefaults.standard.string(forKey: "stylesLibrary").flatMap(UUID.init(uuidString:)) : nil
     currentLibraryID = loaded.first { $0.id == remembered }?.id ?? loaded[0].id
     if persists, listed == nil { writeLibraryList() }
-    if !isUserData {
-      // Scripted runs and tests start from the defaults, not the user's thumbnail text and screen.
-      thumbnailValues = Self.defaultThumbnailValues
-      screenSearch = ""
-      screenCategory = nil
-      screenSelection = []
-      screenGrid = false
-      screenScrolledTo = nil
+    // Scripted runs and tests keep the defaults, not the user's thumbnail text and screen.
+    if isUserData {
+      let defaults = UserDefaults.standard
+      if let values = defaults.dictionary(forKey: "styleThumbnailValues") as? [String: String] { thumbnailValues = values }
+      screenSearch = defaults.string(forKey: "stylesSearch") ?? ""
+      screenCategory = defaults.string(forKey: "stylesCategory")
+      screenSelection = Set((defaults.stringArray(forKey: "stylesSelection") ?? []).compactMap(UUID.init(uuidString:)))
+      screenGrid = defaults.bool(forKey: "stylesGrid")
+      screenScrolledTo = defaults.string(forKey: "stylesScrolledTo").flatMap(UUID.init(uuidString:))
     }
   }
 
