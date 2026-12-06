@@ -2,6 +2,7 @@
 import Foundation
 @preconcurrency import ModelOp
 @preconcurrency import ModelZoo
+@preconcurrency import NNC
 
 /// Converts one family's VAE from a safetensors layout into the engine's format, for
 /// `VAEImporter`. Each family's layout needs its own tensor mapping, so a family is importable
@@ -76,6 +77,7 @@ nonisolated enum VAEImporter {
     case referenceUnreadable(String)
     case incomplete
     case exists(String)
+    case missingTensorData(String)
 
     var errorDescription: String? {
       switch self {
@@ -83,6 +85,8 @@ nonisolated enum VAEImporter {
       case .referenceUnreadable(let file): "\(file), the VAE it was checked against, couldn't be read."
       case .incomplete: "The written VAE doesn't have every tensor it needs, so it was removed."
       case .exists(let file): "\(file) is already in the models folder, and an import never replaces a file."
+      case .missingTensorData(let file):
+        "\(file) keeps its weights in \(file)-tensordata beside it, which couldn't be read. Keep the two files together; on iPad, pick both of them."
       }
     }
   }
@@ -122,7 +126,7 @@ nonisolated enum VAEImporter {
       if let index = converters.firstIndex(where: { $0.accepts(url) }) {
         let version = converters[index].version
         let architecture = families.architecture(of: version)
-        let candidates = unique(references.filter { $0.architecture == architecture })
+        let candidates = withSiblings(unique(references.filter { $0.architecture == architecture }), families: families)
         guard !candidates.isEmpty else {
           let family = ModelZoo.humanReadableNameForVersion(version)
           return .problem("This is a \(family) VAE. It can be imported once a \(family) model's own VAE is in a models folder.")
@@ -133,7 +137,7 @@ nonisolated enum VAEImporter {
       return unsupportedProblem(header: header).map(Inspection.problem) ?? .notVAE
     }
     guard isEngineStore(url), let signature = VAESignature.read(path: url.path) else { return .notVAE }
-    let candidates = matches(signature, references: references)
+    let candidates = matches(signature, references: references, families: families)
     if candidates.isEmpty {
       return looksLikeVAE(signature)
         ? .problem("This VAE doesn't fit any model whose own VAE is in a models folder: its tensors match none of theirs.")
@@ -142,11 +146,30 @@ nonisolated enum VAEImporter {
     return .vae(.engine, candidates: candidates)
   }
 
-  /// The references `signature` can stand in for, one per architecture.
-  static func matches(_ signature: VAESignature, references: [Candidate]) -> [Candidate] {
-    unique(references.filter { reference in
-      VAESignature.cached(path: reference.referencePath).map { signature.fit(replacing: $0) != nil } ?? false
-    })
+  /// The references `signature` can stand in for, one per architecture, with the architectures
+  /// sharing their network (`withSiblings`).
+  static func matches(_ signature: VAESignature, references: [Candidate], families: VAEFamilies) -> [Candidate] {
+    withSiblings(
+      unique(references.filter { reference in
+        VAESignature.cached(path: reference.referencePath).map { signature.fit(replacing: $0) != nil } ?? false
+      }), families: families)
+  }
+
+  /// `candidates` and, for each whose network also decodes other latents (SD 1 and SDXL, SD3 and
+  /// FLUX.1, FLUX.2 and Ideogram 4), those families too, checked against the same reference: the
+  /// tensors fit them all, so only the person can say which the file was made for, whichever of
+  /// them has its own VAE in a models folder.
+  static func withSiblings(_ candidates: [Candidate], families: VAEFamilies) -> [Candidate] {
+    var result = candidates
+    for candidate in candidates {
+      for sibling in families.siblings(of: candidate.architecture) where !result.contains(where: { $0.architecture == sibling }) {
+        guard let version = families.versions(of: sibling).first(where: { families.architecture(of: $0) == sibling }) else { continue }
+        result.append(Candidate(
+          architecture: sibling, version: version, modifier: .none, family: families.familyName(of: sibling),
+          reference: candidate.reference, referencePath: candidate.referencePath))
+      }
+    }
+    return result
   }
 
   private static func unique(_ candidates: [Candidate]) -> [Candidate] {
@@ -214,10 +237,12 @@ nonisolated enum VAEImporter {
 
   // MARK: - Writing
 
-  /// `<stem>_vae_f16.ckpt` for `source`, numbered while `taken` says a name is (in a models folder,
-  /// or named by a specification or a list entry, whether its file is there or not). The stem is
-  /// the source's name cleaned up as Draw Things names files, without the precision and "vae"
-  /// endings that the new name adds back.
+  /// `<stem>-vae_f16.ckpt` for `source`, numbered (`<stem>-2-vae_f16.ckpt`) while `taken` says a
+  /// name is (in a models folder, or named by a specification or a list entry, whether its file is
+  /// there or not). The stem is the source's name cleaned up as Draw Things names files, without the
+  /// precision and "vae" endings that the new name adds back. The hyphen is what ModelImporter's
+  /// names can't have (`Importer.cleanup` turns it into `_`), so a checkpoint imported later never
+  /// writes its own `<name>_vae_f16.ckpt` over an imported VAE.
   static func fileName(for source: URL, taken: (String) -> Bool) -> String {
     var stem = Importer.cleanup(filename: source.deletingPathExtension().lastPathComponent)
     let endings = ["_fp16", "_bf16", "_fp32", "_fp8", "_f16", "_f32", ".fp16", ".bf16", "_vae", ".vae", "-vae"]
@@ -225,10 +250,10 @@ nonisolated enum VAEImporter {
       stem.removeLast(ending.count)
     }
     if stem.isEmpty { stem = "vae" }
-    var candidate = stem + "_vae_f16.ckpt"
+    var candidate = stem + "-vae_f16.ckpt"
     var counter = 2
     while taken(candidate) {
-      candidate = "\(stem)_\(counter)_vae_f16.ckpt"
+      candidate = "\(stem)-\(counter)-vae_f16.ckpt"
       counter += 1
     }
     return candidate
@@ -257,6 +282,7 @@ nonisolated enum VAEImporter {
       let partial = path + ".part"
       let sidecar = source.path + "-tensordata"
       let hasSidecar = fileManager.fileExists(atPath: sidecar)
+      if hasSidecar, !fileManager.isReadableFile(atPath: sidecar) { throw ImportError.missingTensorData(source.lastPathComponent) }
       func removePartial() {
         try? fileManager.removeItem(atPath: partial)
         try? fileManager.removeItem(atPath: partial + "-tensordata")
@@ -266,9 +292,21 @@ nonisolated enum VAEImporter {
       do {
         progress(0)
         try fileManager.copyItem(atPath: source.path, toPath: partial)
-        if hasSidecar { try fileManager.copyItem(atPath: sidecar, toPath: partial + "-tensordata") }
+        if hasSidecar {
+          do {
+            try fileManager.copyItem(atPath: sidecar, toPath: partial + "-tensordata")
+          } catch {
+            throw ImportError.missingTensorData(source.lastPathComponent)
+          }
+        }
         progress(0.9)
-        try verify(partial, fits: reference, as: expected)
+        do {
+          try verify(partial, fits: reference, as: expected)
+        } catch ImportError.incomplete where !hasSidecar && readsTable(partial, matching: expected) {
+          // Every tensor is listed but the weights don't read: they're in a -tensordata file
+          // that wasn't there to copy.
+          throw ImportError.missingTensorData(source.lastPathComponent)
+        }
         if hasSidecar {
           try fileManager.moveItem(atPath: partial + "-tensordata", toPath: path + "-tensordata")
           movedSidecar = true
@@ -288,7 +326,25 @@ nonisolated enum VAEImporter {
   /// the tensors of `expected` (the file it was copied from).
   static func verify(_ path: String, fits reference: VAESignature, as expected: VAESignature?) throws {
     guard let written = VAESignature.read(path: path), written.fit(replacing: reference) != nil,
-          expected.map({ $0 == written }) ?? true
+          expected.map({ $0 == written }) ?? true, readsWeights(path, signature: written)
     else { throw ImportError.incomplete }
+  }
+
+  /// Whether the file at `path` lists exactly `expected`'s tensors.
+  private static func readsTable(_ path: String, matching expected: VAESignature) -> Bool {
+    VAESignature.read(path: path) == expected
+  }
+
+  /// Whether the largest decoder tensor reads with its data, from the file or its `-tensordata`
+  /// (`TensorData.externalStore`), as the engine reads it: the tensor table alone doesn't say the
+  /// weights are there. The largest is the one most likely kept in the `-tensordata` file.
+  static func readsWeights(_ path: String, signature: VAESignature) -> Bool {
+    guard let name = signature.decoder.max(by: { $0.value.reduce(1, *) < $1.value.reduce(1, *) })?.key else { return false }
+    let graph = DynamicGraph()
+    var read = false
+    graph.openStore(path, flags: .readOnly, externalStore: TensorData.externalStore(filePath: path)) { store in
+      read = store.read(name, codec: [.externalData, .q6p, .q8p, .ezm7, .fpzip, .zip]) != nil
+    }
+    return read
   }
 }

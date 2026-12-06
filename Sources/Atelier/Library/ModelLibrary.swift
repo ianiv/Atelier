@@ -139,6 +139,8 @@ final class ModelLibrary {
     var source: URL
     /// Holds a picked file open until it's imported or removed (iPad).
     private let access: ScopedAccess
+    /// Holds a picked file's `-tensordata`, picked with it, open as long (iPad).
+    private let companionAccess: [ScopedAccess]
     var name = ""
     /// `ModelVersion` raw value the importer detected, once the file has been inspected.
     var version: String?
@@ -173,9 +175,10 @@ final class ModelLibrary {
       return version.map(ModelLibrary.familyName)
     }
 
-    init(source: URL) {
+    init(source: URL, companions: [URL] = []) {
       self.source = source
       access = ScopedAccess(source)
+      companionAccess = companions.map(ScopedAccess.init)
     }
   }
 
@@ -582,11 +585,16 @@ final class ModelLibrary {
     let accepted = urls.filter {
       Self.checkpointExtensions.contains($0.pathExtension.lowercased())
     }
-    if accepted.count < urls.count {
-      errorMessage = "Only .safetensors, .ckpt and .pt model checkpoints can be imported."
+    // A store's -tensordata picked with it: on iPad only a picked file can be read.
+    func companions(of url: URL) -> [URL] {
+      urls.filter { $0.lastPathComponent == url.lastPathComponent + "-tensordata" }
+    }
+    let companionCount = accepted.reduce(0) { $0 + companions(of: $1).count }
+    if accepted.count + companionCount < urls.count {
+      errorMessage = "Only .safetensors, .ckpt and .pt model checkpoints can be imported, with a .ckpt's -tensordata file."
     }
     for url in accepted {
-      var item = ModelImport(source: url)
+      var item = ModelImport(source: url, companions: companions(of: url))
       item.ownedFolder = ownedFolder
       importingModels.append(item)
       Task { await inspect(item.id, source: url) }
@@ -874,10 +882,11 @@ final class ModelLibrary {
   private func importH3ImageVAE(_ item: ModelImport) async throws {
     if Self.folder(of: H3ImageVAEImporter.file, in: directories) != nil {
       let families = VAEFamilies.current()
-      guard case .vae(let format, let candidates) = await Self.inspectVAE(
-              item.source, references: VAEImporter.references(families: families), families: families),
-        let candidate = candidates.first
-      else { throw H3ImageVAEImporter.Error.alreadyInstalled }
+      let inspection = await Self.inspectVAE(item.source, references: VAEImporter.references(families: families), families: families)
+      guard case .vae(let format, let candidates) = inspection, let candidate = candidates.first else {
+        if case .problem(let problem) = inspection { throw ImportError.problem(problem) }
+        throw H3ImageVAEImporter.Error.notVAE
+      }
       var alternative = item
       alternative.vae = VAEImport(format: format, candidates: candidates, chosen: candidate)
       try await importVAE(alternative)
@@ -1234,7 +1243,7 @@ final class ModelLibrary {
     files: [URL], format: MOSSImporter.EightBit = .rowwise8BitHadamard, trashFullPrecision: Bool
   ) async -> Bool {
     // Holds picked files open (iPad) until the install ends.
-    let held = files.map(ModelImport.init(source:))
+    let held = files.map { ModelImport(source: $0) }
     defer { withExtendedLifetime(held) {} }
     return await runH3ImageInstallSession(format: format) {
       // The person downloaded the files themselves.
@@ -1462,8 +1471,11 @@ final class ModelLibrary {
     case unconvertible(String)
     /// Text encoders or VAE the model needs that no folder has and nothing can download.
     case missingCompanions([String])
+    /// A file that can't be imported, and why.
+    case problem(String)
     var errorDescription: String? {
       switch self {
+      case .problem(let message): message
       case .unconvertible(let family): "\(family) checkpoints can't be converted yet."
       case .missingCompanions(let files) where files == [Fibo2TextEncoderImporter.file]:
         ModelLibrary.fibo2NeedsTextEncoder
@@ -1499,14 +1511,30 @@ final class ModelLibrary {
   /// `_f16.ckpt` (and `_vae_f16.ckpt` and the like for companion files).
   private static func availableModelName(for stem: String, in directories: [URL]) -> String {
     let base = Importer.cleanup(filename: stem)
+    let importedVAEs = Set(registry.merged.vaes.map(\.entry.file))
+    // The importer replaces its companions' files too (`<name>_vae_f16.ckpt` and the like), so a
+    // name is taken when any of them is there or listed.
+    func taken(_ name: String) -> Bool {
+      (["f16.ckpt"] + importerCompanionSuffixes).contains { suffix in
+        let file = name + "_" + suffix
+        return importedVAEs.contains(file) || !files(of: file, in: directories).isEmpty
+      }
+    }
     var candidate = base
     var counter = 2
-    while !files(of: candidate + "_f16.ckpt", in: directories).isEmpty {
+    while taken(candidate) {
       candidate = "\(base)_\(counter)"
       counter += 1
     }
     return candidate
   }
+
+  /// What ModelImporter adds to a model's name (after `_`) for the encoders and VAE it writes beside
+  /// `<name>_f16.ckpt`.
+  nonisolated static let importerCompanionSuffixes = [
+    "vae_f16.ckpt", "clip_vit_l14_f16.ckpt", "open_clip_vit_h14_f16.ckpt",
+    "open_clip_vit_bigg14_f16.ckpt", "ministral_3_3b_q8p.ckpt",
+  ]
 
   /// Files an import of `file` wrote next to it (`<name>_vae_f16.ckpt` and the like, the
   /// suffixes ModelImporter uses), when its specification names them. Shared encoders and VAEs
@@ -1524,10 +1552,7 @@ final class ModelLibrary {
   ) -> [String] {
     guard file.hasSuffix("_f16.ckpt"), let specification else { return [] }
     let stem = String(file.dropLast("f16.ckpt".count))
-    let suffixes = [
-      "vae_f16.ckpt", "clip_vit_l14_f16.ckpt", "open_clip_vit_h14_f16.ckpt",
-      "open_clip_vit_bigg14_f16.ckpt", "ministral_3_3b_q8p.ckpt",
-    ]
+    let suffixes = importerCompanionSuffixes
     let named = Set(
       [specification.autoencoder, specification.textEncoder, specification.clipEncoder]
         .compactMap(\.self) + (specification.additionalClipEncoders ?? []))

@@ -51,13 +51,14 @@ struct VAEImporterTests {
 
   @Test func fileNamesAreTheirOwnAndNumbered() {
     let source = URL(fileURLWithPath: "/x/ostris_h3_image_vae_fp16.safetensors")
-    #expect(VAEImporter.fileName(for: source) { _ in false } == "ostris_h3_image_vae_f16.ckpt")
-    // A name a model gives its own VAE is taken even when no folder has the file.
+    #expect(VAEImporter.fileName(for: source) { _ in false } == "ostris_h3_image-vae_f16.ckpt")
     let stock = URL(fileURLWithPath: "/x/minimax_h3_image_vae_fp16.safetensors")
-    let reserved: Set = ["minimax_h3_image_vae_f16.ckpt", "minimax_h3_image_2_vae_f16.ckpt"]
-    #expect(VAEImporter.fileName(for: stock) { reserved.contains($0) } == "minimax_h3_image_3_vae_f16.ckpt")
-    #expect(VAEImporter.fileName(for: URL(fileURLWithPath: "/x/My VAE.ckpt")) { _ in false } == "my_vae_f16.ckpt")
-    #expect(VAEImporter.fileName(for: URL(fileURLWithPath: "/x/vae.safetensors")) { _ in false } == "vae_vae_f16.ckpt")
+    let taken: Set = ["minimax_h3_image-vae_f16.ckpt", "minimax_h3_image-2-vae_f16.ckpt"]
+    #expect(VAEImporter.fileName(for: stock) { taken.contains($0) } == "minimax_h3_image-3-vae_f16.ckpt")
+    #expect(VAEImporter.fileName(for: URL(fileURLWithPath: "/x/My VAE.ckpt")) { _ in false } == "my-vae_f16.ckpt")
+    #expect(VAEImporter.fileName(for: URL(fileURLWithPath: "/x/vae.safetensors")) { _ in false } == "vae-vae_f16.ckpt")
+    // ModelImporter's names have no hyphen, so a checkpoint's own `<name>_vae_f16.ckpt` is never one.
+    #expect(!VAEImporter.fileName(for: source) { _ in false }.contains("_vae_f16"))
   }
 
   @Test func engineStoresAreMatchedAgainstEveryReference() throws {
@@ -93,6 +94,33 @@ struct VAEImporterTests {
         Issue.record("a model store was taken for a VAE")
         return
       }
+    }
+  }
+
+  @Test func aNetworkSharedByFamiliesAsksWhichEvenWithOneReference() throws {
+    try withTestFolder { folder in
+      let sdxlVAE = folder.appending(path: "sdxl_vae_f16.ckpt").path
+      Self.store(sdxlVAE, Self.decoder)
+      let families = VAEFamilies(models: [
+        .init(file: "sd.ckpt", version: .v1, modifier: .none, autoencoder: nil),
+        .init(file: "sdxl.ckpt", version: .sdxlBase, modifier: .none, autoencoder: "sdxl_vae_f16.ckpt"),
+        .init(file: "krea.ckpt", version: .krea2, modifier: .none, autoencoder: "qwen_image_vae_f16.ckpt"),
+      ])
+      let sdxl = try #require(families.architecture(of: .sdxlBase))
+      let reference = VAEImporter.Candidate(
+        architecture: sdxl, version: .sdxlBase, modifier: .none, family: "SDXL", reference: "sdxl_vae_f16.ckpt", referencePath: sdxlVAE)
+      let dropped = folder.appending(path: "sd15.ckpt")
+      Self.store(dropped.path, Self.decoder)
+      guard case .vae(.engine, let candidates) = VAEImporter.inspect(dropped, references: [reference], families: families) else {
+        Issue.record("not inspected as an engine VAE")
+        return
+      }
+      #expect(candidates.map(\.version) == [.sdxlBase, .v1])
+      #expect(candidates.allSatisfy { $0.referencePath == sdxlVAE })
+      // Krea 2's network decodes one latent space: no question.
+      let krea = try #require(families.architecture(of: .krea2))
+      #expect(VAEImporter.withSiblings([VAEImporter.Candidate(
+        architecture: krea, version: .krea2, modifier: .none, family: "Krea 2", reference: "q", referencePath: "/q")], families: families).count == 1)
     }
   }
 
@@ -142,9 +170,10 @@ struct VAEImporterTests {
       Self.store(reference, Self.decoder.merging(Self.encoder) { a, _ in a })
       let source = folder.appending(path: "source.ckpt")
       Self.store(source.path, Self.decoder)
-      let target = folder.appending(path: "source_vae_f16.ckpt").path
+      let target = folder.appending(path: "source-vae_f16.ckpt").path
       try VAEImporter.write(source, format: .engine, referencePath: reference, to: target) { _ in }
       #expect(VAESignature.read(path: target)?.decoder == Self.decoder)
+      #expect(VAEImporter.readsWeights(target, signature: try #require(VAESignature.read(path: target))))
       #expect(!FileManager.default.fileExists(atPath: target + ".part"))
 
       // Never over a file that's there.

@@ -441,8 +441,13 @@ struct ModelsView: View {
   }
 
   private func chooseFiles() {
+    var types = ModelLibrary.checkpointExtensions.compactMap { UTType(filenameExtension: $0) }
+    #if os(iOS)
+      // A .ckpt's -tensordata has no extension, and on iPad it can only be read when picked too.
+      types.append(.data)
+    #endif
     fileDialogs.open = FileDialogs.Open(
-      types: ModelLibrary.checkpointExtensions.compactMap { UTType(filenameExtension: $0) },
+      types: types,
       multiple: true,
       directory: FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first,
       message: "Choose model checkpoints to import"
@@ -1109,7 +1114,7 @@ struct H3ImageInstallSheet: View {
       allowsMultipleSelection: true
     ) { result in
       guard case .success(let urls) = result, !urls.isEmpty else { return }
-      picked = urls.map(ModelLibrary.ModelImport.init(source:))
+      picked = urls.map { ModelLibrary.ModelImport(source: $0) }
     }
     .fileDialogDefaultDirectory(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first)
   }

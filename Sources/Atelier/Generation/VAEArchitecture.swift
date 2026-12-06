@@ -117,8 +117,8 @@ nonisolated struct VAEFamilies: Sendable {
   /// Imported VAE files no specification names, with the architecture of the family each was
   /// imported for: what a signature alone can't tell where networks are shared (SD 1 and SDXL).
   private(set) var architectureOfImportedFile: [String: VAEArchitecture] = [:]
-  /// The names imported VAEs were given.
-  private var importedNames: [String: String] = [:]
+  /// The names imported VAEs were given, by file.
+  private(set) var importedNames: [String: String] = [:]
   private var architectures: Set<VAEArchitecture> = []
   /// The model versions of each joined architecture, in the order the models listed them.
   private var versionsOfArchitecture: [VAEArchitecture: [ModelVersion]] = [:]
@@ -218,8 +218,18 @@ nonisolated struct VAEFamilies: Sendable {
   /// Whether another architecture builds the same network for other latents (SD 1 and SDXL, SD3
   /// and FLUX.1): a file no specification names could be either's, so it isn't offered for them.
   func isAmbiguous(_ architecture: VAEArchitecture) -> Bool {
-    Set(canonical.values).contains {
+    !siblings(of: architecture).isEmpty
+  }
+
+  /// The other architectures that build the same network for other latents, in a fixed order.
+  func siblings(of architecture: VAEArchitecture) -> [VAEArchitecture] {
+    Set(canonical.values).filter {
       $0 != architecture && $0.builder == architecture.builder && $0.isTransparent == architecture.isTransparent
-    }
+    }.sorted { $0.description < $1.description }
+  }
+
+  /// The model versions whose models decode with `architecture`, in the order the models listed them.
+  func versions(of architecture: VAEArchitecture) -> [ModelVersion] {
+    versionsOfArchitecture[architecture] ?? []
   }
 }

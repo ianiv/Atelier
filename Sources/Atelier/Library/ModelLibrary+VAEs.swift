@@ -43,6 +43,9 @@ extension ModelLibrary {
     var file: String
     var name: String
     var autoencoder: String
+    /// Listed in an Atelier file: its model is the person's even while its file is on a drive that
+    /// isn't connected.
+    var isRegistered: Bool
   }
 
   @concurrent nonisolated static func inspectVAE(
@@ -59,9 +62,12 @@ extension ModelLibrary {
   }
 
   /// The names an imported VAE can't take: every file a model specification or list entry names,
-  /// whether a models folder has it or not, so a model never finds an import in place of its own.
+  /// whether a models folder has it or not (a Draw Things entry whose model isn't here included),
+  /// so a model never finds an import in place of its own.
   func reservedFileNames() -> Set<String> {
     var names = Set(ModelZoo.availableSpecifications.flatMap(Self.files(of:)))
+    let entries = Self.registry.inputs.atelier.flatMap(\.file.models) + Self.registry.inputs.drawThingsModels.flatMap(\.entries)
+    names.formUnion(ModelRegistry.decodeModels(entries).compactMap(\.self).flatMap(Self.files(of:)))
     names.formUnion(Self.registry.merged.vaes.map(\.entry.file))
     names.formUnion(Self.registry.merged.loras.map(\.entry.specification.file))
     return names
@@ -77,7 +83,11 @@ extension ModelLibrary {
     let folder = folder ?? addFolder
     let reserved = reservedFileNames()
     let searched = directories + [folder]
-    let file = VAEImporter.fileName(for: item.source) { reserved.contains($0) || Self.folder(of: $0, in: searched) != nil }
+    let file = VAEImporter.fileName(for: item.source) { name in
+      reserved.contains(name) || [name, name + "-tensordata", name + ".part", name + ".part-tensordata"].contains {
+        Self.folder(of: $0, in: searched) != nil
+      }
+    }
     importProgress(item.id)(0)
     try await Self.writeVAE(
       item.source, format: vae.format, referencePath: candidate.referencePath,
@@ -104,10 +114,12 @@ extension ModelLibrary {
     let run = vaeRuns.begin()
     let families = VAEFamilies.current()
     let references = VAEImporter.references(families: families)
+    let registered = Self.registry.merged.atelierModelFiles
     let owners = ModelZoo.availableSpecifications.compactMap { specification -> VAEOwner? in
       guard VAEArchitecture.of(specification.version, modifier: specification.modifier ?? .none) != nil else { return nil }
       return VAEOwner(
-        file: specification.file, name: specification.name, autoencoder: VAEChoices.modelDefault(named: specification.autoencoder))
+        file: specification.file, name: specification.name, autoencoder: VAEChoices.modelDefault(named: specification.autoencoder),
+        isRegistered: registered.contains(specification.file))
     }
     let imported = Self.registry.merged.vaes.map { ($0.entry, $0.source.atelierFolder) }
     let listed = await Self.listVAEs(
@@ -129,7 +141,7 @@ extension ModelLibrary {
       }
     }
     var usedBy: [String: [String]] = [:]
-    for owner in owners where folderOf[owner.file] != nil {
+    for owner in owners where folderOf[owner.file] != nil || owner.isRegistered {
       usedBy[owner.autoencoder, default: []].append(owner.name)
     }
     func family(of architecture: VAEArchitecture?) -> String {
@@ -158,7 +170,7 @@ extension ModelLibrary {
                 let signature = VAESignature.cached(path: folder.appendingPathComponent(file).path),
                 VAEImporter.looksLikeVAE(signature)
       {
-        let fits = VAEImporter.matches(signature, references: references).map(\.family)
+        let fits = VAEImporter.matches(signature, references: references, families: families).map(\.family)
         found.append(VAE(
           file: file, name: families.name(of: file), family: fits.isEmpty ? "Unknown" : fits.formatted(.list(type: .or)),
           kind: .found, folder: folder))
@@ -168,27 +180,37 @@ extension ModelLibrary {
     return vaes.sorted(by: byName) + own.sorted(by: byName) + found.sorted(by: byName)
   }
 
-  /// Why `vae` can't go to the Trash now, nil when it can: a downloaded model names it as its own
-  /// VAE, or files are being written or moved.
+  /// Why `vae` can't go to the Trash now, nil when it can: a downloaded or listed model names it
+  /// as its own VAE (or, for a VAE models name, a models folder isn't connected, where one might),
+  /// or files are being written or moved.
   func trashProblem(_ vae: VAE) -> String? {
     if let model = vae.usedBy.first {
       return vae.usedBy.count == 1
         ? "\(model) uses it as its own VAE. Delete the model to remove it."
         : "\(model) and \(vae.usedBy.count - 1) other models use it as their own VAE."
     }
+    let reachable = Set(directories.map(\.standardizedFileURL.path))
+    if vae.kind == .modelsOwn, Self.configuredDirectories.contains(where: { !reachable.contains($0.standardizedFileURL.path) }) {
+      return "A models folder isn't connected, and a model there may use it as its own VAE. Connect it first."
+    }
     if vae.folder == nil, vae.registryFolder == nil { return "Its file isn't in any models folder." }
     if isWritingModelFiles { return "Wait until the import, download or move running now finishes." }
     return nil
   }
 
-  /// Moves `vae`'s file (and `-tensordata`) to the Trash and removes its entry from every Atelier
-  /// file that has one. An imported VAE whose file is already gone just loses its entry.
+  /// Moves `vae`'s file (and `-tensordata`) to the Trash from every models folder that has a copy,
+  /// and removes its entry from every Atelier file that has one, so no entry is left pointing at
+  /// another copy. An imported VAE whose file is already gone just loses its entry.
   func trashVAE(_ vae: VAE) async {
     guard trashProblem(vae) == nil else { return }
     errorMessage = nil
+    let fileManager = FileManager.default
     do {
-      for url in Self.files(of: vae.file, in: directories) {
-        _ = try Self.moveToTrash(url)
+      for directory in directories {
+        for name in [vae.file, vae.file + "-tensordata"] {
+          let url = directory.appendingPathComponent(name)
+          if fileManager.fileExists(atPath: url.path) { _ = try Self.moveToTrash(url) }
+        }
       }
     } catch {
       errorMessage = "Couldn't move \(vae.name) to the Trash: \(error.localizedDescription)"
@@ -209,7 +231,9 @@ extension ModelLibrary {
     errorMessage = nil
     do {
       try Self.editRegistry(in: folder) { file in
-        file.update(vae.file, .vae) { $0["name"] = .string(trimmed) }
+        guard file.update(vae.file, .vae, { $0["name"] = .string(trimmed) }) else {
+          throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "\(ModelRegistry.url(in: folder).path) no longer lists it."])
+        }
       }
     } catch {
       errorMessage = "Couldn't rename \(vae.name): \(error.localizedDescription)"
