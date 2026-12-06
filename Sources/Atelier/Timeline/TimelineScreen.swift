@@ -451,7 +451,7 @@ struct TimelineScreen: View {
   private func queueUpscaledExport(_ upscale: TimelineUpscale) {
     guard let composition, let timeline = store.selected else { return }
     playback.pause()
-    let name = "\(history.project.name) \(timeline.name) \(upscale.scale)x"
+    let name = "\(history.project.name) \(timeline.name) \(ClipUpscale.fileLabel(upscale.factor))"
     fileDialogs.save = FileDialogs.Save(
       // An empty file holds the place until the export replaces it.
       file: ExportedFile(type: .mpeg4Movie) { Data() }, name: name + ".mp4"

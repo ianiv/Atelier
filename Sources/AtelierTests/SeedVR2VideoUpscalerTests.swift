@@ -62,6 +62,31 @@ struct SeedVR2VideoUpscalerTests {
     #expect(ClipUpscale.problem(width: 480, height: 272, scale: 2, method: .seedVR2, seedVR2Model: "flux_1_dev_q8p.ckpt") != nil)
   }
 
+  /// Max fills the limit in the clip's shape, and is offered only when it's larger than the clip
+  /// each way and than the whole scales; Kandinsky VSR and Fast have none.
+  @Test func maxFillsTheLimit() {
+    let model = "seedvr2_7b_i8x.ckpt"
+    #expect(ClipUpscale.outputSize(width: 1280, height: 720, scale: ClipUpscale.maxFactor, method: .seedVR2) == (1920, 1088))
+    // FlashVSR+'s 128-pixel grid: 1920×1024 would stretch it 5%.
+    #expect(ClipUpscale.outputSize(width: 1280, height: 720, scale: ClipUpscale.maxFactor, method: .flashVSR) == (1792, 1024))
+    #expect(ClipUpscale.offeredScales(width: 1280, height: 720, method: .flashVSR) == [ClipUpscale.maxFactor])
+    #expect(ClipUpscale.offeredScales(width: 1280, height: 720, method: .recaVSR) == [ClipUpscale.maxFactor])
+    #expect(ClipUpscale.offeredScales(width: 1280, height: 720, method: .seedVR2) == [ClipUpscale.maxFactor])
+    #expect(ClipUpscale.problem(width: 1280, height: 720, scale: ClipUpscale.maxFactor, method: .seedVR2, seedVR2Model: model) == nil)
+    #expect(ClipUpscale.offeredScales(width: 640, height: 360, method: .seedVR2) == [2, ClipUpscale.maxFactor])
+    // Max would make 960×544's 2× again, and nothing larger than 1920×1080.
+    #expect(ClipUpscale.problem(width: 960, height: 544, scale: ClipUpscale.maxFactor, method: .seedVR2, seedVR2Model: model) != nil)
+    #expect(ClipUpscale.offeredScales(width: 1920, height: 1080, method: .seedVR2).isEmpty)
+    #expect(ClipUpscale.problem(width: 1920, height: 1080, scale: ClipUpscale.maxFactor, method: .seedVR2, seedVR2Model: model) != nil)
+    for method in [ClipUpscale.Method.kandinskyVSR, .system] {
+      #expect(!ClipUpscale.offeredScales(width: 640, height: 360, method: method).contains(ClipUpscale.maxFactor))
+      #expect(ClipUpscale.problem(width: 640, height: 360, scale: ClipUpscale.maxFactor, method: method) != nil)
+    }
+    #expect(UpscaleControls.segments(offered: [ClipUpscale.maxFactor]) == [2, ClipUpscale.twoAndAQuarter, 4, ClipUpscale.maxFactor])
+    #expect(ClipUpscale.split(ClipUpscale.maxFactor) == (0, nil))
+    #expect(ClipUpscale.label(ClipUpscale.maxFactor) == "Max")
+  }
+
   /// The wavelet split adds back up to the image (`ccv_wavelet_decompose`'s levels telescope).
   @Test func waveletSplitAddsUp() {
     let width = 37, height = 23

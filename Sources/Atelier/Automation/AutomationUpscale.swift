@@ -8,7 +8,7 @@ extension Automation {
   /// or `--clip STEP_TENSOR_ID`) and prints how long it took and what came out. With
   /// `--export DIR`, writes the result as an MP4 there.
   ///
-  ///   Atelier --upscale-check --project NAME [--method flashVSR|recaVSR|kandinskyVSR|seedVR2|system] [--scale 2|2.25|4]
+  ///   Atelier --upscale-check --project NAME [--method flashVSR|recaVSR|kandinskyVSR|seedVR2|system] [--scale 2|2.25|4|max]
   ///           [--variant turbo|base] [--weights full|eightBit] [--clip ID] [--frames N] [--export DIR]
   ///           [--kandinsky-vsr-folder DIR] [--input-clip FILE [--start N] [--source-size WxH]] [--recheck-sizes]
   ///           [--export-clip ID|latest] [--image] [--upscaler FILE] [--seedvr FILE] [--limit-pixels N]
@@ -193,12 +193,14 @@ extension Automation {
         let defaults = UserDefaults.standard
         let keys = ["upscaleMethod", "exportUpscale", "upscaleReCaVSRWeights", "upscaleScale", "exportUpscaleScale"]
         let saved = keys.map { defaults.object(forKey: $0) }
-        // Each method at 2× (both weights for those that have them), then Kandinsky VSR at 2.25×.
+        // Each method at 2× (both weights for those that have them), then Kandinsky VSR at 2.25×
+        // and the others' Max.
         let shots: [(ClipUpscale.Method, ReCaVSRFiles.Weights?, Double)] =
           ClipUpscale.Method.allCases.flatMap { method -> [(ClipUpscale.Method, ReCaVSRFiles.Weights?, Double)] in
             method == .recaVSR || method == .kandinskyVSR
               ? ReCaVSRFiles.Weights.allCases.map { (method, $0, 2) } : [(method, nil, 2)]
           } + [(.kandinskyVSR, .full, ClipUpscale.twoAndAQuarter)]
+          + ClipUpscale.Method.allCases.filter(ClipUpscale.maxMethods.contains).map { ($0, nil, ClipUpscale.maxFactor) }
         for (method, weight, scale) in shots {
           defaults.set(method.rawValue, forKey: "upscaleMethod")
           defaults.set(method.rawValue, forKey: "exportUpscale")
@@ -207,7 +209,7 @@ extension Automation {
           do {
             defaults.set((weight ?? .full).rawValue, forKey: "upscaleReCaVSRWeights")
             try? await Task.sleep(for: .milliseconds(300))
-            let suffix = (weight.map { "-\($0.rawValue)" } ?? "") + (scale == 2 ? "" : "-\(scale)x")
+            let suffix = (weight.map { "-\($0.rawValue)" } ?? "") + (scale == 2 ? "" : "-\(ClipUpscale.fileLabel(scale))")
             let upscaleURL = URL(fileURLWithPath: directory).appending(path: "upscale-\(method.rawValue)\(suffix).png")
             let shot = AutomationWindows.snapshot(
               UpscaleSheet(item: item).environment(model), size: CGSize(width: 500, height: 470), to: upscaleURL)
@@ -310,7 +312,7 @@ extension Automation {
         return await finishRemovingScratch()
       }
       let method = value("--method").flatMap(ClipUpscale.Method.init(rawValue:)) ?? .flashVSR
-      let scale = value("--scale").flatMap(Double.init) ?? 2
+      let scale = value("--scale").map { $0 == "max" ? ClipUpscale.maxFactor : Double($0) ?? 2 } ?? 2
       let variant = value("--variant").flatMap(FlashVSRFiles.Variant.init(rawValue:)) ?? .turbo
       let weights = value("--weights").flatMap(ReCaVSRFiles.Weights.init(rawValue:)) ?? .full
       let seedVR2Model = value("--seedvr") ?? ImageUpscale.seedVR2Models(in: model.modelFiles).first?.file ?? ""
@@ -465,7 +467,7 @@ extension Automation {
   /// `--method none` exports as it is, as Export Video… does without upscaling. `--input FILE`
   /// upscales a video file as dropping it on the canvas does, with no timeline needed.
   ///
-  ///   Atelier --timeline-export-check --project NAME [--method none|system|flashVSR|recaVSR|kandinskyVSR|seedVR2] [--scale 4]
+  ///   Atelier --timeline-export-check --project NAME [--method none|system|flashVSR|recaVSR|kandinskyVSR|seedVR2] [--scale 4|max]
   ///           [--variant turbo|base] [--weights full|eightBit] [--seedvr FILE] [--clip ID] [--input FILE] [--crossfade N] [--trim N]
   ///           [--kandinsky-vsr-folder DIR] [--cancel-at PERCENT] --export DIR [--quit]
   ///
@@ -499,7 +501,7 @@ extension Automation {
         log("FAIL --method kandinskyVSR needs --kandinsky-vsr-folder DIR (the files are never read from the models folder here)")
         return finish()
       }
-      let factor = value("--scale").flatMap(Double.init)
+      let factor = value("--scale").flatMap { $0 == "max" ? ClipUpscale.maxFactor : Double($0) }
       if let input = value("--input"), let directory = value("--export") {
         // A file as the canvas takes it when dropped: its name and frames, then the Queue.
         do {

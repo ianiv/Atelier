@@ -479,10 +479,12 @@ struct UpscaleControls: View {
     return method.map { ClipUpscale.offeredScales(width: width, height: height, method: $0) } ?? []
   }
 
-  /// The Scale picker's segments: the method's scales, and ×2.25 always, which only Kandinsky VSR
-  /// can choose.
-  static func segments(offered: [Double]) -> [Double] {
-    Array(Set((offered.isEmpty ? ClipUpscale.scales.map(Double.init) : offered) + [ClipUpscale.twoAndAQuarter])).sorted()
+  /// The Scale picker's segments: the method's scales, and always ×2.25, which only Kandinsky VSR
+  /// can choose, and Max, which Kandinsky VSR and Fast can't.
+  nonisolated static func segments(offered: [Double]) -> [Double] {
+    let factors = offered.filter { $0 != ClipUpscale.maxFactor }
+    let shown = factors.isEmpty ? ClipUpscale.scales.map(Double.init) : factors
+    return Array(Set(shown + [ClipUpscale.twoAndAQuarter])).sorted() + [ClipUpscale.maxFactor]
   }
 
   /// The SeedVR2 models where it would run: this device's, or the server's.
@@ -500,6 +502,9 @@ struct UpscaleControls: View {
     if let server {
       if method != .kandinskyVSR, scale == ClipUpscale.twoAndAQuarter {
         return "Only Kandinsky VSR scales by 2.25×; choose 2× or 4×."
+      }
+      if !ClipUpscale.maxMethods.contains(method), scale == ClipUpscale.maxFactor {
+        return "Kandinsky VSR and Fast have no Max; choose a scale."
       }
       switch method {
       case .flashVSR:
@@ -693,8 +698,9 @@ struct UpscaleControls: View {
       Picker("Scale", selection: $scale) {
         ForEach(Self.segments(offered: offered), id: \.self) { factor in
           Text(ClipUpscale.label(factor)).tag(factor)
-            // ×2.25 is Kandinsky VSR's alone.
-            .selectionDisabled(factor == ClipUpscale.twoAndAQuarter && !offered.contains(factor))
+            // ×2.25 is Kandinsky VSR's alone; Max isn't Kandinsky VSR's or Fast's.
+            .selectionDisabled(
+              (factor == ClipUpscale.twoAndAQuarter || factor == ClipUpscale.maxFactor) && !offered.contains(factor))
         }
       }
       .pickerStyle(.segmented)

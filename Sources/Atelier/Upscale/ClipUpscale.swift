@@ -323,18 +323,32 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
   /// Kandinsky VSR's ×2.25, its 480p → 1080p route: a 1.125× pre-upscale, then ×2.
   static let twoAndAQuarter = 2.25
 
+  /// Max, as a factor and as `scale` 0: the largest size of the clip's shape within the method's
+  /// limit (`largestSize`). FlashVSR+, ReCaVSR and SeedVR2 restore the source stretched to the
+  /// output size, so any size on their grid is one they can make; Kandinsky VSR's and Apple's
+  /// models scale by set factors.
+  static let maxFactor = 0.0
+
+  /// The methods that offer Max.
+  static let maxMethods: Set<Method> = [.flashVSR, .recaVSR, .seedVR2]
+
   /// The factors the video Scale pickers show: the whole scales and ×2.25, which only Kandinsky
   /// VSR takes (the others keep their own scales).
   static let pickerFactors: [Double] = [2, twoAndAQuarter, 4]
 
-  /// `factor` as `ClipUpscale`'s `scale` and `fractionalScale` hold it: ×2.25 is 2 and 2.25.
+  /// `factor` as `ClipUpscale`'s `scale` and `fractionalScale` hold it: ×2.25 is 2 and 2.25, Max 0.
   static func split(_ factor: Double) -> (scale: Int, fractionalScale: Double?) {
     factor == twoAndAQuarter ? (2, twoAndAQuarter) : (Int(factor), nil)
   }
 
-  /// "2×", "2.25×".
+  /// "2×", "2.25×", "Max".
   static func label(_ factor: Double) -> String {
-    "\(factor.formatted(.number.precision(.fractionLength(0...2))))×"
+    factor == maxFactor ? "Max" : "\(factor.formatted(.number.precision(.fractionLength(0...2))))×"
+  }
+
+  /// `factor` in a file name: "2x", "2.25x", "Max".
+  static func fileLabel(_ factor: Double) -> String {
+    factor == maxFactor ? "Max" : "\(factor.formatted(.number.precision(.fractionLength(0...2))))x"
   }
 
   /// Kandinsky VSR's scale for `factor`; nil for one it doesn't take.
@@ -364,9 +378,18 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
   /// The result's size for a `width`×`height` clip by `scale` (a factor: ×2.25 only for Kandinsky
   /// VSR). FlashVSR+ works on a 128-pixel grid; ReCaVSR makes the exact multiple (padding inside);
   /// Kandinsky VSR the exact multiple too, but its ×2.25 rounds each side to 16 first
-  /// (`KandinskyVSRSchedule.outputSize`); SeedVR2 rounds the multiple down to 16.
+  /// (`KandinskyVSRSchedule.outputSize`); SeedVR2 rounds the multiple down to 16. Max fills the
+  /// limit (`largestSize`).
   static func outputSize(width: Int, height: Int, scale: Double, method: Method) -> (width: Int, height: Int) {
     let whole = Int(scale)
+    if scale == maxFactor {
+      switch method {
+      case .flashVSR: return largestSize(width: width, height: height, pixels: flashVSRPixelLimit, grid: 128)
+      case .recaVSR: return largestSize(width: width, height: height, pixels: recaVSRPixelLimit, grid: 16)
+      case .seedVR2: return largestSize(width: width, height: height, pixels: SeedVR2VideoUpscaler.pixelLimit, grid: 16)
+      case .system, .kandinskyVSR: return (width, height)
+      }
+    }
     switch method {
     case .system: return (width * whole, height * whole)
     case .flashVSR: return FlashVSRUpscaler.outputSize(width: width, height: height, scale: whole)
@@ -379,9 +402,30 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
     }
   }
 
+  /// The largest size within `pixels`, both sides multiples of `grid`, whose shape stays within 2%
+  /// of `width`×`height`'s (the source is stretched to it, and FlashVSR+'s 128-pixel grid has few
+  /// sizes close to most shapes); the closest shape when none is that close. Each side either way
+  /// is the other's nearest on the grid.
+  static func largestSize(width: Int, height: Int, pixels: Int, grid: Int) -> (width: Int, height: Int) {
+    let aspect = Double(width) / Double(max(height, 1))
+    func nearest(_ value: Double) -> Int { max(Int((value / Double(grid)).rounded()), 1) * grid }
+    var sizes: [(width: Int, height: Int)] = []
+    for side in stride(from: grid, through: pixels / grid, by: grid) {
+      sizes.append((nearest(Double(side) * aspect), side))
+      sizes.append((side, nearest(Double(side) / aspect)))
+    }
+    let fitting = sizes.filter { $0.width * $0.height <= pixels }
+    func error(_ size: (width: Int, height: Int)) -> Double {
+      abs(Double(size.width) / Double(size.height) / aspect - 1)
+    }
+    let close = fitting.filter { error($0) <= 0.02 }
+    if let largest = close.max(by: { $0.width * $0.height < $1.width * $1.height }) { return largest }
+    return fitting.min { error($0) < error($1) } ?? (grid, grid)
+  }
+
   /// The scales `method` can upscale a `width`×`height` clip by: what Apple's model supports on
   /// this device, or those of FlashVSR+, ReCaVSR, SeedVR2 and Kandinsky VSR (with its ×2.25) that
-  /// fit their output limit. `kandinskyLimit` is the Mac's that runs it: this one's, or a server's
+  /// fit their output limit, then Max (`maxMethods`) when it's larger than the clip each way and than those. `kandinskyLimit` is the Mac's that runs it: this one's, or a server's
   /// (`RemoteUpscalers.kandinskyVSRPixelLimit`).
   static func offeredScales(
     width: Int, height: Int, method: Method, kandinskyLimit: Int = kandinskyVSRPixelLimit
@@ -400,10 +444,16 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
     case .kandinskyVSR:
       (candidates, limit) = (pickerFactors, kandinskyLimit)
     }
-    return candidates.filter { scale in
+    let fitting = candidates.filter { scale in
       let size = outputSize(width: width, height: height, scale: scale, method: method)
       return size.width * size.height <= limit
     }
+    guard maxMethods.contains(method) else { return fitting }
+    let pixels = { (size: (width: Int, height: Int)) in size.width * size.height }
+    let largest = fitting.last.map { pixels(outputSize(width: width, height: height, scale: $0, method: method)) }
+    let max = outputSize(width: width, height: height, scale: maxFactor, method: method)
+    let larger = max.width > width && max.height > height && pixels(max) > largest ?? 0
+    return fitting + (larger ? [maxFactor] : [])
   }
 
   /// Why `method` can't upscale a `width`×`height` clip by `scale` on this device; nil when it can.
@@ -420,6 +470,14 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
   ) -> String? {
     if method != .kandinskyVSR, scale == twoAndAQuarter {
       return "Only Kandinsky VSR scales by 2.25×; choose 2× or 4×."
+    }
+    if scale == maxFactor {
+      guard maxMethods.contains(method) else { return "Kandinsky VSR and Fast have no Max; choose a scale." }
+      let offered = offeredScales(width: width, height: height, method: method)
+      if !offered.contains(maxFactor) {
+        return offered.last.map { "Max is no larger than \(label($0)) here; choose that." }
+          ?? "This video is already as large as this upscaler makes them."
+      }
     }
     switch method {
     case .system:

@@ -400,7 +400,7 @@ struct ExportQueueRow: View {
           .lineLimit(1)
         Text(
           [
-            method, "\(upscale.scale)×", "\(size.width)×\(size.height)",
+            method, ClipUpscale.label(upscale.factor), "\(size.width)×\(size.height)",
             "\(export.composition.frameCount) frames", timing,
           ].compactMap(\.self).joined(separator: " · ")
         )

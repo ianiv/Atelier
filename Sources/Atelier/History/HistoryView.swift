@@ -875,7 +875,7 @@ struct HistoryView: View {
   /// Asks where to save `item` upscaled, then queues the export.
   private func queueUpscaledExport(_ item: HistoryItem, _ upscale: TimelineUpscale) {
     let history = history, create = create
-    let name = "\(history.fileName(for: item)) \(upscale.scale)x"
+    let name = "\(history.fileName(for: item)) \(ClipUpscale.fileLabel(upscale.factor))"
     fileDialogs.save = FileDialogs.Save(
       // An empty file holds the place until the export replaces it.
       file: ExportedFile(type: .mpeg4Movie) { Data() }, name: name + ".mp4"

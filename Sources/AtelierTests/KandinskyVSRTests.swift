@@ -614,11 +614,12 @@ extension KandinskyVSRTests {
     #expect(C.offeredScales(width: 320, height: 240, method: .kandinskyVSR) == [2, 2.25, 4])
   }
 
-  @MainActor @Test func scaleSegmentsAlwaysShowTwoAndAQuarter() {
-    #expect(UpscaleControls.segments(offered: [2, 4]) == [2, 2.25, 4])
-    #expect(UpscaleControls.segments(offered: [2]) == [2, 2.25])
-    #expect(UpscaleControls.segments(offered: []) == [2, 2.25, 4])
-    #expect(UpscaleControls.segments(offered: [2, 2.25, 4]) == [2, 2.25, 4])
+  @MainActor @Test func scaleSegmentsAlwaysShowTwoAndAQuarterAndMax() {
+    let max = ClipUpscale.maxFactor
+    #expect(UpscaleControls.segments(offered: [2, 4]) == [2, 2.25, 4, max])
+    #expect(UpscaleControls.segments(offered: [2]) == [2, 2.25, max])
+    #expect(UpscaleControls.segments(offered: []) == [2, 2.25, 4, max])
+    #expect(UpscaleControls.segments(offered: [2, 2.25, 4]) == [2, 2.25, 4, max])
   }
 
   @Test func exportEstimateIsTheUpscalers() {
