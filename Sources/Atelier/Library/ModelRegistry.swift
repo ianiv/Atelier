@@ -352,10 +352,33 @@ nonisolated enum ModelRegistry {
   }
 
   /// Each entry as the engine's model specification, nil for one it can't decode (an unknown
-  /// version, say), in the same order. An entry whose `file` isn't a plain file name is nil too:
-  /// a list is only data, and deletes and moves join its files to a models folder's path.
+  /// version, say), in the same order. An entry naming any file that isn't a plain file name is
+  /// nil too (`namesAPath`): a list is only data, and deletes and moves join its files to a models
+  /// folder's path.
   static func decodeModels(_ entries: [JSONValue]) -> [ModelZoo.Specification?] {
-    decode(ModelZoo.Specification.self, entries).map { $0.flatMap { isPlainFileName($0.file) ? $0 : nil } }
+    decode(ModelZoo.Specification.self, entries).map { $0.flatMap { files(of: $0).allSatisfy(isPlainFileName) ? $0 : nil } }
+  }
+
+  /// Every file a model specification names itself: the model and its encoders, VAE and stage
+  /// models (`ModelLibrary.files(of:)` adds the engine's defaults for those it leaves out).
+  static func files(of specification: ModelZoo.Specification) -> [String] {
+    [specification.file]
+      + [specification.textEncoder, specification.autoencoder, specification.imageEncoder, specification.clipEncoder,
+         specification.t5Encoder, specification.diffusionMapping].compactMap(\.self)
+      + (specification.additionalClipEncoders ?? []) + (specification.stageModels ?? [])
+      + (specification.latentsUpscalers ?? []).map(\.file)
+  }
+
+  /// Whether `raw`, a `kind` entry, decodes but names a file that isn't a plain file name, which
+  /// is why the decode functions leave it out.
+  static func namesAPath(_ raw: JSONValue, _ kind: Kind) -> Bool {
+    let files: [String]? =
+      switch kind {
+      case .model: decode(ModelZoo.Specification.self, [raw]).first?.map(files(of:))
+      case .lora: decode(LoRAZoo.Specification.self, [raw]).first?.map { [$0.file] }
+      case .vae: decode(RegistryVAE.self, [raw]).first?.map { [$0.file] }
+      }
+    return files.map { !$0.allSatisfy(isPlainFileName) } ?? false
   }
 
   /// Whether `file` names a file inside a folder: no path, no `..`.
@@ -438,6 +461,13 @@ nonisolated enum ModelRegistry {
     var vaes: [VAE] = []
     /// Entries this engine can't decode, kept in their files but not listed.
     var undecodable = 0
+    /// Entries naming a file with a path (`namesAPath`), kept in their files but not listed.
+    var namingAPath = 0
+
+    mutating func countUnlisted(_ raw: JSONValue, _ kind: Kind) {
+      guard raw.object != nil else { return }
+      if ModelRegistry.namesAPath(raw, kind) { namingAPath += 1 } else { undecodable += 1 }
+    }
 
     /// Every listed model's file: models that came from a list, which can't be downloaded again.
     var customFiles: Set<String> { Set(models.map(\.specification.file)) }
@@ -461,7 +491,7 @@ nonisolated enum ModelRegistry {
     for (folder, file) in atelier {
       for (raw, specification) in zip(file.models, decodeModels(file.models)) {
         guard let specification else {
-          if raw.object != nil { merged.undecodable += 1 }
+          merged.countUnlisted(raw, .model)
           continue
         }
         guard seenModels.insert(specification.file).inserted else { continue }
@@ -469,7 +499,7 @@ nonisolated enum ModelRegistry {
       }
       for (raw, entry) in zip(file.loras, decodeLoRAs(file.loras)) {
         guard let entry else {
-          if raw.object != nil { merged.undecodable += 1 }
+          merged.countUnlisted(raw, .lora)
           continue
         }
         guard seenLoRAs.insert(entry.specification.file).inserted else { continue }
@@ -478,7 +508,7 @@ nonisolated enum ModelRegistry {
       }
       for (raw, entry) in zip(file.vaes, decodeVAEs(file.vaes)) {
         guard let entry else {
-          if raw.object != nil { merged.undecodable += 1 }
+          merged.countUnlisted(raw, .vae)
           continue
         }
         guard seenVAEs.insert(entry.file).inserted else { continue }
@@ -488,7 +518,7 @@ nonisolated enum ModelRegistry {
     for list in drawThingsModels {
       for (raw, specification) in zip(list.entries, decodeModels(list.entries)) {
         guard let specification else {
-          if raw.object != nil { merged.undecodable += 1 }
+          merged.countUnlisted(raw, .model)
           continue
         }
         guard isPresent(specification.file), seenModels.insert(specification.file).inserted else { continue }
@@ -498,7 +528,7 @@ nonisolated enum ModelRegistry {
     for list in drawThingsLoRAs {
       for (raw, entry) in zip(list.entries, decodeLoRAs(list.entries)) {
         guard let entry else {
-          if raw.object != nil { merged.undecodable += 1 }
+          merged.countUnlisted(raw, .lora)
           continue
         }
         guard seenLoRAs.insert(entry.specification.file).inserted else { continue }

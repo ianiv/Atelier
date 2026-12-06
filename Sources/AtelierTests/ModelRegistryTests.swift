@@ -278,7 +278,8 @@ struct ModelRegistryTests {
 
   @Test func entriesNamingAPathAreNotListed() throws {
     let file = try ModelRegistry.parse(Data("""
-    {"models": [\(model("../../Documents/m.ckpt")), \(model("ok.ckpt"))],
+    {"models": [\(model("../../Documents/m.ckpt")), \(model("ok.ckpt")), \(model("c.ckpt", extra: #", "autoencoder": "../v.ckpt""#)),
+                \(model("s.ckpt", extra: #", "stage_models": ["fine.ckpt", "/etc/x.ckpt"]"#))],
      "loras": [\(lora("sub/l.ckpt")), \(lora("ok_lora.ckpt"))],
      "vaes": [{"file": "../x.ckpt", "name": "X", "version": "flux1"}, {"file": "..", "name": "Y", "version": "flux1"},
               {"file": "fine-vae_f16.ckpt", "name": "Fine", "version": "flux1"}]}
@@ -287,7 +288,7 @@ struct ModelRegistryTests {
     #expect(merged.models.map(\.specification.file) == ["ok.ckpt"])
     #expect(merged.loras.map(\.entry.specification.file) == ["ok_lora.ckpt"])
     #expect(merged.vaes.map(\.entry.file) == ["fine-vae_f16.ckpt"])
-    #expect(merged.undecodable == 4)
+    #expect(merged.namingAPath == 6 && merged.undecodable == 0)
   }
 
   // MARK: - Reading

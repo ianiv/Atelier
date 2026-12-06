@@ -2099,16 +2099,9 @@ final class ModelLibrary {
 
   /// A model's file and the files it needs, as `ModelZoo.availableFiles(excluding:)` lists them.
   nonisolated static func files(of specification: ModelZoo.Specification) -> Set<String> {
-    var files: Set<String> = [
-      specification.file, specification.textEncoder ?? "clip_vit_l14_f16.ckpt",
-      specification.autoencoder ?? "vae_ft_mse_840000_f16.ckpt",
-    ]
-    for file in [specification.imageEncoder, specification.clipEncoder, specification.t5Encoder, specification.diffusionMapping] {
-      if let file { files.insert(file) }
-    }
-    files.formUnion(specification.additionalClipEncoders ?? [])
-    files.formUnion(specification.stageModels ?? [])
-    files.formUnion((specification.latentsUpscalers ?? []).map(\.file))
+    var files = Set(ModelRegistry.files(of: specification))
+    if specification.textEncoder == nil { files.insert("clip_vit_l14_f16.ckpt") }
+    if specification.autoencoder == nil { files.insert("vae_ft_mse_840000_f16.ckpt") }
     // Not one of the specification's fields: see `downloadAudioEncoder(for:progress:)`.
     if let audioEncoder = ModelZoo.audioEncoderForModel(specification.file) { files.insert(audioEncoder) }
     return files
@@ -2227,7 +2220,10 @@ final class ModelLibrary {
     registry = RegistryState(inputs: inputs, merged: merged)
     DrawThingsSync.shared.update(inputs)
     if merged.undecodable > 0 {
-      Log.library.info("\(merged.undecodable) model list entries need a newer engine; they're kept but not listed")
+      Log.library.info("\(merged.undecodable) model list entries can't be read by this engine (a newer version, say); they're kept but not listed")
+    }
+    if merged.namingAPath > 0 {
+      Log.library.error("\(merged.namingAPath) model list entries name a file with a folder path; they're kept but not listed")
     }
     let custom = merged.models.map(\.specification)
     let files = Set(custom.map(\.file))
