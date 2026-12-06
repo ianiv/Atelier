@@ -238,7 +238,8 @@ struct VAEImporterTests {
         return VAEImporter.inspect(url, references: references, families: families)
       }
       func versions(_ inspection: VAEImporter.Inspection) -> [ModelVersion]? {
-        guard case .vae(.converted(1), let candidates) = inspection else { return nil }
+        guard case .vae(.converted(let index), let candidates) = inspection, VAEImporter.converters[index] is EngineVAEConverter
+        else { return nil }
         return candidates.map(\.version)
       }
       // Shared networks list every family that decodes with them, against the one reference.

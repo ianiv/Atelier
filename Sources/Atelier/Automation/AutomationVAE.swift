@@ -23,7 +23,12 @@
   /// (`VAEImporter`, `ModelLibrary.importVAE`), then checks its entry, that the row offers it by its
   /// name for the model's family, and that it decodes close to Model Default but not the same
   /// (PSNR at least 20 dB, not identical), or with `--vae-source-stock` (a stock copy, such as
-  /// FLUX.1's own `ae.safetensors`) at least 20 dB, identical allowed. A model whose own VAE is
+  /// FLUX.1's own `ae.safetensors`) at least 20 dB, identical allowed, and every tensor of the
+  /// imported file within an FP16 step of the model's own VAE (two for MiniMax H3's audio decoder,
+  /// whose snake parameters are exponentiated). A MiniMax H3 audio VAE that isn't a stock copy (a
+  /// fine-tune of `minimax_h3_audio_vae_fp32.safetensors`) must make the same pictures as Model
+  /// Default and a different sound. For a model that makes sound, the run's sound beside Model
+  /// Default's is logged. A model whose own VAE is
   /// missing can't run: with `--vae-source` the import alone is checked then, against another VAE of
   /// its architecture in a models folder.
   ///
@@ -292,6 +297,21 @@
           if let library = model.library,
              let imported = await importSource(source, for: file, architecture: architecture, into: folder, library: library, expect: expect, log: log)?.0
           {
+            if args.contains("--vae-source-stock") {
+              let importedPath = folder.appendingPathComponent(imported).path
+              let distances = await Task.detached { tensorDistances(importedPath, ownPath) }.value
+              if distances.isEmpty { expect(false, "the imported file's tensors read beside \(ownFile)'s") }
+              for (part, distance) in distances.sorted(by: { $0.key < $1.key }) {
+                // MiniMax H3's audio decoder stores exp(α) and 1 / (exp(β) + 1e-9), computed here
+                // from ComfyUI's FP32 values and by Draw Things' converter its own way.
+                let limit: Float = part == "__audio_decoder__" ? 2 : 1
+                expect(
+                  distance.missing == 0 && distance.maxSteps <= limit,
+                  String(
+                    format: "%@: %d tensors within %.0f FP16 step%@ of %@ (worst %.2f steps, %.3g absolute, %d missing)", part,
+                    distance.count, limit, limit == 1 ? "" : "s", ownFile, distance.maxSteps, distance.maxAbsolute, distance.missing))
+              }
+            }
             expect(VAEFamilies.current().listedArchitecture(of: imported) == architecture, "it's of \(file)'s VAE architecture")
             await model.refreshModelList()
             var option: VAEChoices.Option?
@@ -310,7 +330,15 @@
             // changed settings the runs don't set since `base`.
             let reference = await run("Model Default, beside the import", vae: nil)
             let decoded = await run("imported \(source.lastPathComponent)", vae: imported)
-            if let a = reference.image, let b = decoded.image, let psnr = peakSignalToNoise(a, b) {
+            let sound = await soundDifference(reference.item, decoded.item, in: model)
+            if let sound {
+              log(String(format: "sound beside Model Default's: %d of %d samples differ, at most by %.4g (RMS %.4g)", sound.differing, sound.count, sound.maxDelta, sound.rms))
+            }
+            if !args.contains("--vae-source-stock"), case .fits(.audio)? = H3VideoVAEImporter.inspect(source) {
+              // An audio VAE brings only the audio decoder: the pictures are the model's own VAE's.
+              same(reference.image, decoded.image, "the audio VAE makes Model Default's pictures")
+              expect(sound.map { $0.count > 0 && $0.differing > 0 } == true, "the audio VAE makes a different sound (\(sound.map { "\($0.differing) of \($0.count) samples differ" } ?? "no sound to compare"))")
+            } else if let a = reference.image, let b = decoded.image, let psnr = peakSignalToNoise(a, b) {
               // A stock copy (`--vae-source-stock`) may decode exactly as Model Default, or all
               // but; any other VAE is close to it but not the same.
               if args.contains("--vae-source-stock") {
@@ -471,6 +499,72 @@
       else {
         throw WriteError(errorDescription: "\((path as NSString).lastPathComponent) didn't read back with every tensor")
       }
+    }
+
+    /// How two steps' soundtracks differ: samples compared, how many differ, the largest and RMS
+    /// difference. Nil unless both have one.
+    @MainActor private static func soundDifference(
+      _ a: HistoryItem?, _ b: HistoryItem?, in model: CreateModel
+    ) async -> (count: Int, differing: Int, maxDelta: Float, rms: Float)? {
+      guard let a, let b, let first = await model.history.audio(of: a)?.samples, let second = await model.history.audio(of: b)?.samples
+      else { return nil }
+      func samples(_ tensor: Tensor<Float>) -> [Float] {
+        let count = tensor.shape.reduce(1, *)
+        return tensor.withUnsafeBytes { Array(UnsafeBufferPointer(start: $0.baseAddress!.assumingMemoryBound(to: Float.self), count: count)) }
+      }
+      let x = samples(first)
+      let y = samples(second)
+      let count = min(x.count, y.count)
+      var differing = x.count == y.count ? 0 : abs(x.count - y.count)
+      var maxDelta: Float = 0
+      var squares: Double = 0
+      for index in 0..<count {
+        let delta = abs(x[index] - y[index])
+        if delta > 0 { differing += 1 }
+        maxDelta = max(maxDelta, delta)
+        squares += Double(delta * delta)
+      }
+      return (count, differing, maxDelta, Float((squares / Double(max(count, 1))).squareRoot()))
+    }
+
+    /// How far each part's tensors (`__video_decoder__`, …) in the VAE file at `path` are from the
+    /// same tensors in `reference`, in FP16 steps of the reference's values: the tensors compared,
+    /// the worst distance in steps and absolute, and how many of `path`'s the reference lacks or
+    /// that don't read.
+    private nonisolated static func tensorDistances(
+      _ path: String, _ reference: String
+    ) -> [String: (count: Int, maxSteps: Float, maxAbsolute: Float, missing: Int)] {
+      let codec: DynamicGraph.Store.Codec = [.externalData, .jit, .q6p, .q8p, .ezm7, .fpzip, .zip]
+      func values(_ tensor: AnyTensor) -> [Float] {
+        let converted = Tensor<Float>(from: tensor).toCPU()
+        let count = converted.shape.reduce(1, *)
+        return converted.withUnsafeBytes { Array(UnsafeBufferPointer(start: $0.baseAddress!.assumingMemoryBound(to: Float.self), count: count)) }
+      }
+      var distances: [String: (count: Int, maxSteps: Float, maxAbsolute: Float, missing: Int)] = [:]
+      let graph = DynamicGraph()
+      graph.openStore(path, flags: .readOnly, externalStore: TensorData.externalStore(filePath: path)) { store in
+        graph.openStore(reference, flags: .readOnly, externalStore: TensorData.externalStore(filePath: reference)) { referenceStore in
+          for key in store.keys {
+            let part = key.split(separator: "[", maxSplits: 1).first.map(String.init) ?? key
+            var distance = distances[part] ?? (0, 0, 0, 0)
+            defer { distances[part] = distance }
+            guard let tensor = store.read(key, codec: codec), let stock = referenceStore.read(key, codec: codec),
+                  tensor.shape.reduce(1, *) == stock.shape.reduce(1, *)
+            else {
+              distance.missing += 1
+              continue
+            }
+            distance.count += 1
+            for (value, expected) in zip(values(tensor), values(stock)) {
+              let absolute = abs(value - expected)
+              let step = max(Float(Float16(expected).ulp), Float(Float16.leastNonzeroMagnitude))
+              distance.maxAbsolute = max(distance.maxAbsolute, absolute)
+              distance.maxSteps = max(distance.maxSteps, absolute / step)
+            }
+          }
+        }
+      }
+      return distances
     }
 
     /// The peak signal-to-noise ratio of two images of one size, in dB, over their RGB channels;

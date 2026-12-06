@@ -118,13 +118,16 @@ nonisolated struct EngineVAEConverter: VAEConverter {
 /// specification gives its VAE, so it can't take the place of a model's own VAE.
 nonisolated enum VAEImporter {
   /// The converters for files not in the engine's format, asked in turn.
-  static let converters: [any VAEConverter] = [H3ImageVAEConverter(), EngineVAEConverter()]
+  static let converters: [any VAEConverter] = [H3ImageVAEConverter(), H3VideoVAEConverter(), EngineVAEConverter()]
 
   /// The latents' per-channel mean and standard deviation the engine decodes a family's latents
   /// with (`ModelZoo.latentsScalingForModel`).
   struct LatentStatistics: Hashable, Sendable {
     var mean: [Float]
     var std: [Float]
+    /// MiniMax H3's audio latents', for its audio VAE.
+    var audioMean: [Float]?
+    var audioStd: [Float]?
   }
 
   /// A family a VAE file can be imported for.
@@ -255,6 +258,9 @@ nonisolated enum VAEImporter {
   /// folder, which the converted file is checked against (and for LTX-2, completed from).
   static func noReferenceProblem(family: String, versions: [ModelVersion]) -> String {
     let problem = "This is a \(family) VAE. It can be imported once a \(family) model's own VAE is in a models folder."
+    if versions.contains(.minimaxH3) {
+      return problem + " The parts the file doesn't have (the audio VAE beside a video VAE, or the video VAE beside an audio VAE) come from that VAE."
+    }
     guard versions.contains(where: { [.ltx2, .ltx2_3].contains($0) }) else { return problem }
     return problem + " Its audio decoder and vocoder come from that VAE."
   }
