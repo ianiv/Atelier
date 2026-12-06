@@ -200,7 +200,8 @@ final class AgentServer {
 
   private static let instructions = """
     Atelier generates images on this Mac with local diffusion models (the Draw Things engine). \
-    Call list_models first to pick a model, then generate. Images are saved to the user's \
+    Call list_models first to pick a model, then generate; list_loras lists the LoRAs that \
+    apply to a model, for generate's settings.loras. Images are saved to the user's \
     current Atelier project and written as PNG files; one image is generated at a time, so a \
     call may wait for a run already in progress. Larger models can take minutes per image. \
     To work on the same Create screen as the user, read it with get_create_screen, change its \

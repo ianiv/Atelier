@@ -133,6 +133,19 @@ final class AgentTools {
       "annotations": ["readOnlyHint": true],
     ],
     [
+      "name": "list_loras",
+      "title": "List LoRAs",
+      "description":
+        "Lists the LoRAs downloaded on this Mac: file (for generate's settings.loras), name, version (the model family it's for, named as list_models names them), versions (every family it applies to: a MiniMax H3 LoRA can be for both H3 Image and H3 video), prefix and trigger_words (words to put in the prompt), default_weight and weight_range ([lower, upper]). With model, only the LoRAs the engine applies to that model; it skips any other.",
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "model": ["type": "string", "description": "Model file or name; only LoRAs that apply to it. See list_models."]
+        ],
+      ],
+      "annotations": ["readOnlyHint": true],
+    ],
+    [
       "name": "list_presets",
       "title": "List presets",
       "description":
@@ -602,7 +615,7 @@ final class AgentTools {
           "model": ["type": "string", "description": "Model file or name (see list_models). Defaults to the model selected in the app."],
           "preset": ["type": "string", "description": "Name of a saved preset to apply (see list_presets)."],
           "use_app_settings": ["type": "boolean", "description": "Start from the settings currently in Atelier's inspector instead of the model's defaults. Only when `model` is the app's selected model. Without `prompt`, also takes the Create screen's prompt, negative prompt and seed."],
-          "settings": ["type": "object", "description": "Any other settings as Draw Things configuration JSON keys, e.g. {\"sampler\": 1, \"scheduler\": \"beta\", \"shift\": 3, \"loras\": [{\"file\": \"x_lora_f16.ckpt\", \"weight\": 0.8}]}. sampler 100-103 are ComfyUI's DPM++ 2M SDE, Res Multistep, Heun and ER-SDE. Self-Refine: {\"selfRefine\": true, \"selfRefineStart\": 2, \"selfRefineEnd\": 4, \"selfRefineSubsteps\": 3} (0-based steps). MiniMax H3 Image text to image: {\"emptyPictureSteps\": 2} (KJNodes' setting; default 0, off). Another VAE: {\"autoencoder\": \"<file from list_models' vaes>\"} (null is the model's own); one that doesn't fit the model is refused. See get_settings."],
+          "settings": ["type": "object", "description": "Any other settings as Draw Things configuration JSON keys, e.g. {\"sampler\": 1, \"scheduler\": \"beta\", \"shift\": 3, \"loras\": [{\"file\": \"x_lora_f16.ckpt\", \"weight\": 0.8}]}. loras[].file from list_loras. sampler 100-103 are ComfyUI's DPM++ 2M SDE, Res Multistep, Heun and ER-SDE. Self-Refine: {\"selfRefine\": true, \"selfRefineStart\": 2, \"selfRefineEnd\": 4, \"selfRefineSubsteps\": 3} (0-based steps). MiniMax H3 Image text to image: {\"emptyPictureSteps\": 2} (KJNodes' setting; default 0, off). Another VAE: {\"autoencoder\": \"<file from list_models' vaes>\"} (null is the model's own); one that doesn't fit the model is refused. See get_settings."],
           "width": ["type": "integer", "description": "Pixels, rounded to a multiple of 64."],
           "height": ["type": "integer", "description": "Pixels, rounded to a multiple of 64."],
           "steps": ["type": "integer"],
@@ -711,6 +724,7 @@ final class AgentTools {
   ) async throws -> [String: Any] {
     switch name {
     case "list_models": return try Self.textResult(json: await listModels())
+    case "list_loras": return try await listLoRAs(arguments)
     case "list_presets": return try Self.textResult(json: listPresets(arguments))
     case "get_settings": return try await getSettings(arguments)
     case "get_create_screen": return try Self.textResult(json: createScreen())
@@ -783,6 +797,45 @@ final class AgentTools {
         }
       }
       return entry
+    }
+  }
+
+  private func listLoRAs(_ arguments: [String: Any]) async throws -> [String: Any] {
+    var compatible: Set<String>?
+    var note: String?
+    if let name = arguments["model"] as? String, !name.isEmpty {
+      if create.models.isEmpty { await create.refreshModelList() }
+      let model = try resolveModel(name)
+      if let family = create.models.first(where: { $0.file == model })?.version {
+        compatible = ModelLibrary.loraFamilies(forModel: family)
+      } else {
+        note = "\(model)'s family isn't known, so every LoRA is listed; the engine skips any that doesn't fit it."
+      }
+    }
+    var loras: [ModelLibrary.LoRA] = []
+    if let library = create.library {
+      await library.reloadLoRAsIfRegistriesChanged()
+      loras = library.loras
+    }
+    var payload: [String: Any] = ["loras": Self.loraEntries(loras, compatible: compatible)]
+    if let note { payload["note"] = note }
+    var result = try Self.textResult(json: payload)
+    result["structuredContent"] = Self.tidy(payload)
+    return result
+  }
+
+  /// list_loras' entries: the downloaded `loras` that fit `compatible` (every downloaded one when
+  /// nil), with family names as list_models gives a model's `version`. No folder: a remote client
+  /// mustn't learn paths on this Mac.
+  nonisolated static func loraEntries(_ loras: [ModelLibrary.LoRA], compatible: Set<String>?) -> [[String: Any]] {
+    loras.filter { lora in lora.isDownloaded && (compatible.map(lora.fits) ?? true) }.map { lora in
+      [
+        "file": lora.file, "name": lora.name,
+        "version": ModelLibrary.familyName(lora.version), "versions": lora.families,
+        "prefix": lora.prefix, "trigger_words": TriggerWords.words(fromPrefix: lora.prefix),
+        "default_weight": lora.defaultWeight,
+        "weight_range": [lora.weightRange.lowerBound, lora.weightRange.upperBound],
+      ]
     }
   }
 
