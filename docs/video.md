@@ -15,7 +15,7 @@ Pick a video model in Create and the same screen makes videos: the prompt, inspe
 
 FastH3 Omni is a fast MiniMax H3 Ref2VA: it starts at 1280×768, 8 steps and guidance 1.
 
-Video models take another [VAE](creating-images.md#vae) as image models do: it decodes every frame, and when the file has an encoder it also encodes the first frame (and last, or references) you give the model. Only files of the model's own kind are offered, so Wan 2.1's VAE goes with Wan 2.1, Qwen Image and the other models built on it, and LTX-2.3's with LTX-2.3.
+Video models take another [VAE](creating-images.md#vae) as image models do: it decodes every frame, and when the file has an encoder it also encodes the first frame (and last, or references) you give the model. Only files of the model's own kind are offered, so Wan 2.1's VAE goes with Wan 2.1, Qwen Image and the other models built on it, and LTX-2.3's with LTX-2.3. To add one, [import](models-and-loras.md#importing-a-vae) a video VAE already in Draw Things' format (`.ckpt`); video VAEs can't be converted from `.safetensors` yet.
 
 ### HyperFlow H3 Flash
 
