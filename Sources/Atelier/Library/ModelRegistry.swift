@@ -360,13 +360,15 @@ nonisolated enum ModelRegistry {
   }
 
   /// Every file a model specification names itself: the model and its encoders, VAE and stage
-  /// models (`ModelLibrary.files(of:)` adds the engine's defaults for those it leaves out).
+  /// models (`ModelLibrary.files(of:)` adds the engine's defaults for those it leaves out). An empty
+  /// companion name names nothing: lists may write one for a companion a model doesn't use.
   static func files(of specification: ModelZoo.Specification) -> [String] {
-    [specification.file]
-      + [specification.textEncoder, specification.autoencoder, specification.imageEncoder, specification.clipEncoder,
-         specification.t5Encoder, specification.diffusionMapping].compactMap(\.self)
+    let companions =
+      [specification.textEncoder, specification.autoencoder, specification.imageEncoder, specification.clipEncoder,
+       specification.t5Encoder, specification.diffusionMapping].compactMap(\.self)
       + (specification.additionalClipEncoders ?? []) + (specification.stageModels ?? [])
       + (specification.latentsUpscalers ?? []).map(\.file)
+    return [specification.file] + companions.filter { !$0.isEmpty }
   }
 
   /// Whether `raw`, a `kind` entry, decodes but names a file that isn't a plain file name, which

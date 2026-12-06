@@ -284,11 +284,20 @@ struct ModelRegistryTests {
      "vaes": [{"file": "../x.ckpt", "name": "X", "version": "flux1"}, {"file": "..", "name": "Y", "version": "flux1"},
               {"file": "fine-vae_f16.ckpt", "name": "Fine", "version": "flux1"}]}
     """.utf8))
-    let merged = ModelRegistry.merge(atelier: [(URL(fileURLWithPath: "/A"), file)], drawThingsModels: [], drawThingsLoRAs: [], isPresent: { _ in true })
-    #expect(merged.models.map(\.specification.file) == ["ok.ckpt"])
+    // An empty companion name names nothing, in Atelier's files and Draw Things' lists alike.
+    let empty = #", "autoencoder": "", "stage_models": [""]"#
+    let withEmpty = try ModelRegistry.parse(Data(#"{"models": [\#(model("e.ckpt", extra: empty))]}"#.utf8))
+    let dtModels = ModelRegistry.DrawThingsList(url: URL(fileURLWithPath: "/DT/custom.json"), entries: try [
+      model("dt_e.ckpt", extra: empty), model("dt_path.ckpt", extra: #", "text_encoder": "../t.ckpt""#),
+    ].map(value))
+    let merged = ModelRegistry.merge(
+      atelier: [(URL(fileURLWithPath: "/A"), file), (URL(fileURLWithPath: "/B"), withEmpty)], drawThingsModels: [dtModels],
+      drawThingsLoRAs: [], isPresent: { _ in true })
+    #expect(merged.models.map(\.specification.file) == ["ok.ckpt", "e.ckpt", "dt_e.ckpt"])
+    #expect(!ModelLibrary.files(of: merged.models[1].specification).contains(""))
     #expect(merged.loras.map(\.entry.specification.file) == ["ok_lora.ckpt"])
     #expect(merged.vaes.map(\.entry.file) == ["fine-vae_f16.ckpt"])
-    #expect(merged.namingAPath == 6 && merged.undecodable == 0)
+    #expect(merged.namingAPath == 7 && merged.undecodable == 0)
   }
 
   // MARK: - Reading
