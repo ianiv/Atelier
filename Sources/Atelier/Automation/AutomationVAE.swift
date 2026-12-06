@@ -6,8 +6,8 @@
   @preconcurrency import ModelZoo
   @preconcurrency import NNC
 
-  /// `--vae-check --model FILE --project NAME [--other-model FILE] [--steps N] [--width W]
-  /// [--height H] [--frames N] [--quit]` checks the VAE setting end to end on a real model, as PASS/FAIL lines.
+  /// `--vae-check --model FILE --project NAME [--other-model FILE] [--vae-source FILE] [--steps N]
+  /// [--width W] [--height H] [--frames N] [--quit]` checks the VAE setting end to end on a real model, as PASS/FAIL lines.
   /// It makes VAE files of its own in a new temporary folder, which it adds to the models folders
   /// for this run only (never the saved settings), from the model's own VAE: an exact copy
   /// (`vaecheck_copy_vae_f16.ckpt`), one whose decoder is all zeros (`vaecheck_flat_vae_f16.ckpt`),
@@ -18,7 +18,11 @@
   /// encoder (same pixels as Model Default image to image); the zero encoder changes the image
   /// (the file's encoder is used); the saved step records the VAE and Use Settings brings it back;
   /// `--other-model` of another architecture resets it to Model Default; with the copy deleted the
-  /// row reads "(missing)" and Generate refuses with a message, saving nothing.
+  /// row reads "(missing)" and Generate refuses with a message, saving nothing. `--vae-source`
+  /// imports a real VAE file (only read) into the temporary folder as the import sheet does
+  /// (`VAEImporter`, `ModelLibrary.importVAE`), then checks its entry, that the row offers it by its
+  /// name for the model's family, and that it decodes close to Model Default but not the same
+  /// (PSNR 20–45 dB).
   ///
   /// The model's own files are only read. Their size, date and first MB's SHA-256 are taken
   /// before and after, and any change FAILs. Folder flags (`-modelsDirectory`,
@@ -259,6 +263,61 @@
           }
         }
 
+        if let sourcePath = value("--vae-source") {
+          let source = URL(fileURLWithPath: sourcePath)
+          let sourceBefore = fingerprint(sourcePath)
+          let families = VAEFamilies.current()
+          switch await ModelLibrary.inspectVAE(source, references: VAEImporter.references(families: families), families: families) {
+          case .vae(let format, let candidates):
+            log("\(source.lastPathComponent) fits: \(candidates.map(\.family).joined(separator: "; "))")
+            let chosen = candidates.first { $0.architecture == architecture }
+            expect(chosen != nil, "\(source.lastPathComponent) fits \(file)'s VAE (\(architecture))")
+            if let chosen, let library = model.library {
+              var item = ModelLibrary.ModelImport(source: source)
+              item.name = "vaecheck source"
+              item.vae = VAEImport(format: format, candidates: candidates, chosen: chosen)
+              do {
+                let started = Date()
+                let imported = try await library.importVAE(item, into: folder)
+                log(String(format: "imported as %@ in %.1fs", imported, Date().timeIntervalSince(started)))
+                let entry = ((try? ModelRegistry.read(folder: folder)) ?? nil)?.vaes.first { $0.file == imported }
+                expect(
+                  entry?["version"] == .string(chosen.version.rawValue) && entry?["name"] == .string(item.name)
+                    && entry?[ModelRegistry.originKey] == .string("imported")
+                    && (chosen.modifier != .none || entry?["modifier"] == nil),
+                  "the folder's Atelier file lists it with its name and family (\(entry.map { "\($0)" } ?? "no entry"))")
+                expect(VAEFamilies.current().listedArchitecture(of: imported) == architecture, "it's of \(file)'s VAE architecture")
+                await model.refreshModelList()
+                var option: VAEChoices.Option?
+                for _ in 0..<120 {
+                  option = model.settingContext.vae?.options.first { $0.file == imported }
+                  if option != nil { break }
+                  try? await Task.sleep(for: .milliseconds(250))
+                }
+                expect(option?.name == item.name, "the VAE row offers it as \(option?.name ?? "nothing")\(option?.decoderOnly == true ? " (decoder only)" : "")")
+                await library.reloadVAEs()
+                let listed = library.vaes.first { $0.file == imported }
+                expect(
+                  listed?.kind == .imported && listed?.family == families.familyName(of: architecture),
+                  "the VAEs sheet lists it as imported, for \(listed?.family ?? "nothing")")
+                let decoded = await run("imported \(source.lastPathComponent)", vae: imported)
+                if let a = base.image, let b = decoded.image, let psnr = peakSignalToNoise(a, b) {
+                  expect((20...45).contains(psnr), String(format: "it decodes close to Model Default, not the same (PSNR %.1f dB, 20–45 expected)", psnr))
+                } else {
+                  expect(false, "the imported VAE's run made an image (\(decoded.error ?? "no message"))")
+                }
+              } catch {
+                expect(false, "imported \(source.lastPathComponent): \(error.localizedDescription)")
+              }
+            }
+          case .problem(let problem):
+            expect(false, "\(source.lastPathComponent) is imported, not refused: \(problem)")
+          case .notVAE:
+            expect(false, "\(source.lastPathComponent) is taken for a VAE")
+          }
+          expect(fingerprint(sourcePath) == sourceBefore, "\(source.lastPathComponent) is unchanged")
+        }
+
         // A VAE that's gone: the row says so and Generate refuses, saving nothing.
         model.settings?.autoencoder = copy
         try? FileManager.default.removeItem(at: folder.appendingPathComponent(copy))
@@ -362,6 +421,29 @@
       else {
         throw WriteError(errorDescription: "\((path as NSString).lastPathComponent) didn't read back with every tensor")
       }
+    }
+
+    /// The peak signal-to-noise ratio of two images of one size, in dB, over their RGB channels;
+    /// nil for images of different sizes, infinity for identical ones.
+    private static func peakSignalToNoise(_ a: CGImage, _ b: CGImage) -> Double? {
+      guard a.width == b.width, a.height == b.height else { return nil }
+      func pixels(_ image: CGImage) -> [UInt8]? {
+        var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
+        guard let context = CGContext(
+          data: &bytes, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return bytes
+      }
+      guard let first = pixels(a), let second = pixels(b) else { return nil }
+      var squares = 0.0
+      for index in first.indices where index % 4 != 3 {
+        let difference = Double(first[index]) - Double(second[index])
+        squares += difference * difference
+      }
+      let mean = squares / Double(a.width * a.height * 3)
+      return mean == 0 ? .infinity : 10 * log10(255 * 255 / mean)
     }
 
     /// The largest of an image's per-channel standard deviations, 0…1: 0 for a flat image of any
