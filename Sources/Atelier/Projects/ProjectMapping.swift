@@ -75,6 +75,14 @@ nonisolated enum ProjectMapping {
     /// An H3 Ref2VA run's references in request order (`Ref2VAReferenceRecord`). Kept in
     /// `profile_data`, first frame only.
     var ref2vaReferences: [Ref2VAReferenceRecord]?
+    /// The agent job that made it (`Profile.agentJobId`), first frame only.
+    var agentJobID: String?
+  }
+
+  /// An agent job id as `AgentTasks.newJobID` makes them, `job-` and a UUID; nil for anything else.
+  static func validAgentJobID(_ id: String?) -> String? {
+    guard let id, id.hasPrefix("job-"), UUID(uuidString: String(id.dropFirst(4))) != nil else { return nil }
+    return id
   }
 
   /// `profile_data`: Draw Things' `GenerationProfile` as snake-case JSON (timings and duration),
@@ -162,6 +170,10 @@ nonisolated enum ProjectMapping {
     /// The VAE file the step was decoded with in place of its model's own (`autoencoder`, the
     /// settings dump's VAE). Draw Things has no such setting and decodes with the model's own.
     var autoencoder: String?
+    /// The agent job that made the step (`agent_job_id`, `validAgentJobID`), which `get_image`
+    /// finds it by: a step number can't say which of the sibling steps sharing it a job made. The
+    /// name is spelled for `convertFromSnakeCase`, which reads `agent_job_id` as `agentJobId`.
+    var agentJobId: String?
 
     /// The band entry keys come from: above the audio tensors' (`Project.append`), so a key is
     /// never a tensor's id.
@@ -198,9 +210,10 @@ nonisolated enum ProjectMapping {
       inputEntry: Bool? = nil, sketch: Bool? = nil, scheduler: String? = nil, media: Media.Record? = nil,
       selfRefine: SelfRefineRecord? = nil, emptyPictureSteps: Int? = nil, useClipSound: Bool? = nil,
       moodboardMedia: [MoodboardMediaRecord]? = nil, ref2vaReferences: [Ref2VAReferenceRecord]? = nil,
-      size: [Int]? = nil, autoencoder: String? = nil
+      size: [Int]? = nil, autoencoder: String? = nil, agentJobId: String? = nil
     ) {
       self.autoencoder = autoencoder
+      self.agentJobId = agentJobId
       self.moodboardMedia = moodboardMedia
       self.ref2vaReferences = ref2vaReferences
       self.size = size
@@ -227,7 +240,7 @@ nonisolated enum ProjectMapping {
     private enum CodingKeys: String, CodingKey {
       case timings, duration, inputTensorId, parentTensorId, inputAudioId, refineRect, refineScale, refineOffset
       case refineMask, colorMatch, edit, depthMap, entryKey, entryMask, inputEntry, sketch, scheduler, media
-      case selfRefine, emptyPictureSteps, useClipSound, moodboardMedia, ref2vaReferences, size, autoencoder
+      case selfRefine, emptyPictureSteps, useClipSound, moodboardMedia, ref2vaReferences, size, autoencoder, agentJobId
     }
 
     /// Lenient past `duration`: a key that doesn't read (written by a later version, say) is left
@@ -265,6 +278,7 @@ nonisolated enum ProjectMapping {
         list.contains { $0.record == nil } ? nil : Ref2VAReferenceRecord.validated(list.compactMap(\.record))
       }
       size = lenient([Int].self, .size).flatMap { $0.count == 2 && $0.allSatisfy { (1...65_536).contains($0) } ? $0 : nil }
+      agentJobId = ProjectMapping.validAgentJobID(lenient(String.self, .agentJobId))
     }
 
     /// A record, or nil for one that doesn't read, so one bad record doesn't lose the rest.
@@ -571,7 +585,8 @@ nonisolated enum ProjectMapping {
         moodboardMedia: step.moodboardMedia.flatMap { $0.isEmpty ? nil : $0 },
         ref2vaReferences: step.ref2vaReferences.flatMap { $0.isEmpty ? nil : $0 },
         size: offGrid(width: d.int("width", 1024), height: d.int("height", 1024)),
-        autoencoder: VAEChoices.validFile(d.string("autoencoder"))
+        autoencoder: VAEChoices.validFile(d.string("autoencoder")),
+        agentJobId: validAgentJobID(step.agentJobID)
       ).bytes,
       teaCacheStart: i32("teaCacheStart", 5), teaCacheEnd: i32("teaCacheEnd", -1),
       teaCacheThreshold: d.float("teaCacheThreshold", 0.06), teaCache: d.bool("teaCache", false),

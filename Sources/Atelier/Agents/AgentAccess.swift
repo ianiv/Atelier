@@ -34,6 +34,8 @@ nonisolated struct ToolContext: Sendable {
   /// A 2026-07-28 tools/call that declared the Tasks extension: a job tool answers it with a
   /// task handle (`AgentTasks`) instead of waiting for the result.
   var createsTasks = false
+  /// The job tool run this is (`AgentTools.startJob`), which the steps it saves record.
+  var jobID: String?
 
   @TaskLocal static var current = ToolContext()
 }

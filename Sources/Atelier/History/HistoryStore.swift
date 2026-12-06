@@ -169,6 +169,8 @@ final class HistoryStore {
     var edit: Edit.Record?
     /// For a step made by Extract Depth Map: the depth model (`DepthMap.Record`).
     var depthMap: DepthMap.Record?
+    /// For a step an agent's job made: the job's id (`ProjectMapping.Profile.agentJobId`).
+    var agentJobID: String? = nil
   }
 
   private(set) var project: Project
@@ -697,7 +699,8 @@ final class HistoryStore {
         model: request.model, prompt: request.prompt, negativePrompt: request.negativePrompt,
         seed: request.seed, settings: dump, createdAt: finishedAt,
         duration: finishedAt.timeIntervalSince(startedAt), timings: timings, moodboard: moodboard,
-        inputTensorId: inputTensorId, after: parentTensorId, references: await Self.runReferences(request))
+        inputTensorId: inputTensorId, after: parentTensorId, references: await Self.runReferences(request),
+        agentJobID: request.agentJobID)
     } else {
       // A layered refine's bottom layer is its input's image, the step just found or saved.
       var refined = refined
@@ -714,7 +717,8 @@ final class HistoryStore {
         settings: dump, createdAt: finishedAt,
         duration: finishedAt.timeIntervalSince(startedAt), timings: timings, moodboard: moodboard,
         inputTensorId: inputTensorId, after: parentTensorId, refined: refined, colorMatch: request.colorMatch?.record,
-        edit: request.edit?.record, editBlobs: request.edit?.blobs ?? Edit.Blobs(), depthMap: request.depthMap?.record)
+        edit: request.edit?.record, editBlobs: request.edit?.blobs ?? Edit.Blobs(), depthMap: request.depthMap?.record,
+        agentJobID: request.agentJobID)
     }
     // An image from outside the project, saved now as a merge's input (the image itself),
     // remembers the mask it was queued with. One already in the project remembered it when the job
