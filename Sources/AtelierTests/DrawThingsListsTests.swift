@@ -233,6 +233,17 @@ struct DrawThingsListsTests {
     #expect(status.text?.hasSuffix(": 3 added, 2 removed.") == true)
   }
 
+  @Test func statusTextSaysWhenMacOSRefusesDrawThingsFolder() {
+    var status = DrawThingsLists.Status(failures: [
+      DrawThingsLists.Failure(path: "/a/custom.json", since: Date(), copyRead: Date()),
+      DrawThingsLists.Failure(path: "/b/custom.json", since: Date(), copyRead: nil, blocked: true),
+    ])
+    #expect(status.text?.hasPrefix("macOS hasn't allowed Atelier to read Draw Things' folder, so it can't show Draw Things' list yet.") == true)
+    #expect(status.text?.hasSuffix("choose Draw Things' Documents folder to allow it.") == true)
+    status.failures.removeLast()
+    #expect(status.text?.hasPrefix("Couldn't read /a/custom.json") == true)
+  }
+
   @Test func passesThatChangeNothingKeepTheLastSync() {
     let store = DrawThingsLists.Store(folder: URL(filePath: "/nonexistent"))
     store.finishPass(DrawThingsLists.Diff(), mode: .poll)

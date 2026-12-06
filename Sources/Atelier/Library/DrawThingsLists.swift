@@ -61,6 +61,24 @@ nonisolated enum DrawThingsLists {
     return url.standardizedFileURL.path.hasPrefix(container)
   }
 
+  /// Whether macOS refuses Atelier access to Draw Things' container. It allows it once the person has
+  /// chosen a folder there in an open panel; until then reading anything in it fails.
+  static var isContainerBlocked: Bool {
+    guard let documents = DrawThingsApp.documents else { return false }
+    do {
+      _ = try FileManager.default.contentsOfDirectory(atPath: documents.path)
+      return false
+    } catch {
+      return !ModelRegistry.isNoSuchFile(error)
+    }
+  }
+
+  /// Whether a source is in Draw Things' container and macOS doesn't let Atelier read it yet, so
+  /// syncing needs the open panel first.
+  static var needsContainerAccess: Bool {
+    sources.contains(where: isInContainer) && isContainerBlocked
+  }
+
   /// What a pass over the lists found changed, by entry file: new, different, gone.
   struct Diff: Equatable, Sendable {
     var added = 0
@@ -103,6 +121,8 @@ nonisolated enum DrawThingsLists {
     var since: Date
     /// When the snapshot shown instead was read; nil when there's none.
     var copyRead: Date?
+    /// The list is in Draw Things' container and macOS refused it (`isContainerBlocked`).
+    var blocked = false
   }
 
   /// What the Settings line says: the last pass that found changes or was asked for, and the
@@ -113,6 +133,10 @@ nonisolated enum DrawThingsLists {
     var failures: [Failure] = []
 
     var text: String? {
+      if let failure = failures.first(where: \.blocked) {
+        let copy = failure.copyRead.map { "it shows the copy of Draw Things' list from \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "it can't show Draw Things' list yet"
+        return "macOS hasn't allowed Atelier to read Draw Things' folder, so \(copy). Press Sync from Draw Things and choose Draw Things' Documents folder to allow it."
+      }
       if let failure = failures.first {
         let since = failure.since.formatted(date: .abbreviated, time: .shortened)
         let copy = failure.copyRead.map { "showing the copy from \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "it has no copy yet"
@@ -163,6 +187,7 @@ nonisolated enum DrawThingsLists {
     private struct Failed {
       var stamp: ModelRegistry.FileStamp
       var since: Date
+      var blocked: Bool
     }
 
     private struct State {
@@ -185,7 +210,7 @@ nonisolated enum DrawThingsLists {
     func status(for paths: Set<String>) -> Status {
       state.withLock { state in
         let failures = state.failed.filter { paths.contains($0.key) }
-          .map { Failure(path: $0.key, since: $0.value.since, copyRead: state.snapshots[$0.key]?.read) }
+          .map { Failure(path: $0.key, since: $0.value.since, copyRead: state.snapshots[$0.key]?.read, blocked: $0.value.blocked) }
           .sorted { $0.path < $1.path }
         return Status(synced: state.synced, diff: state.diff, failures: failures)
       }
@@ -343,9 +368,10 @@ nonisolated enum DrawThingsLists {
     }
 
     private func fail(_ path: String, stamp: ModelRegistry.FileStamp) {
+      let blocked = DrawThingsLists.isInContainer(URL(fileURLWithPath: path)) && DrawThingsLists.isContainerBlocked
       state.withLock { state in
         let since = state.failed[path]?.since ?? Date()
-        state.failed[path] = Failed(stamp: stamp, since: since)
+        state.failed[path] = Failed(stamp: stamp, since: since, blocked: blocked)
       }
       Log.library.error("Couldn't read \(path, privacy: .public); its last copy is used")
     }

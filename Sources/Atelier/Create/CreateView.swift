@@ -1942,6 +1942,7 @@ struct ModelsSettingsView: View {
   @State private var directory = ""
   @State private var choosing = false
   @State private var importingDrawThings = false
+  @State private var allowingDrawThings = false
   @FocusState private var directoryFocused: Bool
 
   var body: some View {
@@ -1978,9 +1979,20 @@ struct ModelsSettingsView: View {
     return Section {
       HStack {
         Button("Import from Draw Things…") { importingDrawThings = true }
-        Button("Sync from Draw Things") { Task { await model.syncFromDrawThings() } }
-          .disabled(sync.sources.isEmpty || sync.isSyncing)
-          .help(sync.sources.isEmpty ? "Import from Draw Things first to choose its folder" : "Reads Draw Things' model lists again now")
+        Button("Sync from Draw Things") {
+          if DrawThingsLists.needsContainerAccess {
+            allowingDrawThings = true
+          } else {
+            Task { await model.syncFromDrawThings() }
+          }
+        }
+        .disabled(sync.sources.isEmpty || sync.isSyncing)
+        .help(sync.sources.isEmpty ? "Import from Draw Things first to choose its folder" : "Reads Draw Things' model lists again now")
+        // Choosing a folder in Draw Things' container is what makes macOS allow reading it.
+        .fileImporter(isPresented: $allowingDrawThings, allowedContentTypes: [.folder]) { result in
+          if case .success = result { Task { await model.syncFromDrawThings() } }
+        }
+        .fileDialogDefaultDirectory(DrawThingsApp.documents)
       }
       if let status = sync.status.text {
         Text(status).font(.caption).foregroundStyle(.secondary)

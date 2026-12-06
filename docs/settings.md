@@ -22,7 +22,7 @@ When the same file name is in more than one folder, Atelier loads the copy on an
 
 **Import from Draw Things…** shares the folders that hold Draw Things' models, keeps a read-only copy of its model lists in sync, and brings over its saved configurations and projects. It shows what it found with a checkbox for each, and nothing changes until you click **Import**. Control nets, textual inversions and scripts stay behind for now. See [Getting started](getting-started.md#import-from-draw-things).
 
-**Sync from Draw Things** reads Draw Things' model lists again now, which may make macOS ask for access to its folder; the line under it says what the last sync changed, or which list it couldn't read. It's available once Atelier knows Draw Things' folder. See [Keeping in sync with Draw Things](getting-started.md#keeping-in-sync-with-draw-things).
+**Sync from Draw Things** reads Draw Things' model lists again now; the line under it says what the last sync changed, or which list it couldn't read. On a Mac, macOS doesn't let Atelier read inside Draw Things' own folder until you choose that folder yourself: if it hasn't yet, the line says so, and the button opens a panel at Draw Things' Documents folder. Choose it, and the sync runs. It's available once Atelier knows Draw Things' folder. See [Keeping in sync with Draw Things](getting-started.md#keeping-in-sync-with-draw-things).
 
 ### Hugging Face
 
