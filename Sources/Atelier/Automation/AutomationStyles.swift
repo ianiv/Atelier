@@ -47,13 +47,23 @@
           Dictionary(uniqueKeysWithValues: style.tags.map { ($0, $0 == Style.subject ? subject : "a misty pine forest (\($0))") })
         }
         var unmatched: [String] = []
+        var resplit: [String] = []
         var leftovers: [String] = []
         for style in parsed {
           let filled = values(style)
           let applied = style.apply(filled, negativePrompt: "blurry")
           if applied.prompt.contains("{{") { leftovers.append(style.name) }
-          let matched = style.match(prompt: applied.prompt, negativePrompt: applied.negativePrompt)
-          if matched?.values != filled || matched?.negativePrompt != "blurry" { unmatched.append(style.name) }
+          // Boxes side by side can come back split another way that writes the same prompt.
+          if let matched = style.match(prompt: applied.prompt, negativePrompt: applied.negativePrompt) {
+            let again = style.apply(matched.values, negativePrompt: matched.negativePrompt)
+            if again != applied || matched.negativePrompt != "blurry" {
+              unmatched.append(style.name)
+            } else if matched.values != filled {
+              resplit.append(style.name)
+            }
+          } else {
+            unmatched.append(style.name)
+          }
           // Empty tags drop out, and the subject still comes back.
           let bare = style.apply([Style.subject: subject], negativePrompt: "")
           if style.match(prompt: bare.prompt, negativePrompt: bare.negativePrompt)?.values[Style.subject] != subject {
@@ -70,7 +80,8 @@
         check(back == [Style.subject: "a fox", "SETTING": "", "MOOD": "warm"], "a default comes back as an empty box: \(back ?? [:])")
         log("tags used: \(Set(parsed.flatMap(\.tags)).sorted())")
         check(leftovers.isEmpty, "no placeholders left in written prompts \(leftovers.prefix(5))")
-        check(unmatched.isEmpty, "every style finds its tag values again \(unmatched.prefix(5))")
+        check(unmatched.isEmpty, "every style finds its tag values again, or ones writing the same prompt \(unmatched.prefix(5))")
+        if !resplit.isEmpty { log("boxes side by side split another way, writing the same prompt: \(resplit)") }
         let wrong = parsed.filter { $0.match(prompt: subject, negativePrompt: "") != nil && $0.tags != [Style.subject] }
         check(wrong.isEmpty, "a plain prompt matches no style \(wrong.prefix(3).map(\.name))")
 

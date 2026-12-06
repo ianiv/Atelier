@@ -88,8 +88,9 @@ nonisolated struct Style: Codable, Identifiable, Hashable {
   /// rerun sends the text the step ran with. A tag used in several places holds the same text in
   /// each. Tags with only spaces between them (or a tag left empty beside its neighbour) can split
   /// a prompt more than one way; of the splits that write it, the one leaving the most boxes empty
-  /// (at their default, or blank) wins, and when two or more tie the prompt isn't taken for this
-  /// style's: its boxes can't be told apart.
+  /// (at their default, or blank) wins, then one with a subject, then the one whose boxes end
+  /// earliest, in template order. Any of them writes the same prompt. Nil too when the prompt would
+  /// take too long to split (`StyleMatcher.workLimit`).
   func match(prompt: String, negativePrompt: String) -> (values: [String: String], negativePrompt: String)? {
     var userNegative = negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
     let styleNegative = negative.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -100,36 +101,31 @@ nonisolated struct Style: Codable, Identifiable, Hashable {
         userNegative = String(userNegative.dropLast(styleNegative.count + 2))
       }
     }
-    guard apply([Self.subject: "x"], negativePrompt: userNegative).negativePrompt == negativePrompt,
-          let splits = StyleMatcher(template: fullTemplate).splits(of: prompt)
-    else { return nil }
+    guard apply([Self.subject: "x"], negativePrompt: userNegative).negativePrompt == negativePrompt else { return nil }
+    let matcher = StyleMatcher(template: fullTemplate)
     let defaults = defaults
     var best: [String: String]?
-    var bestEmpty = -1
-    var tied = false
-    var seen = Set<[String: String]>()
-    for split in splits {
-      guard split[Self.subject]?.isEmpty == false else { continue }
+    var bestRank = -1
+    let finished = matcher.splits(of: prompt) { split in
+      // A template that is only tags fits any prompt, so there the subject can't be empty.
+      if !matcher.hasText, split[Self.subject]?.isEmpty != false { return }
       var values = split
       // A tag holding its default was left empty: its box comes back empty, showing the default.
       for (tag, value) in defaults where values[tag] == value { values[tag] = "" }
-      guard seen.insert(values).inserted, apply(values, negativePrompt: userNegative).prompt == prompt else { continue }
       let empty = values.count { $0.key != Self.subject && $0.value.isEmpty }
-      if empty > bestEmpty {
-        (best, bestEmpty, tied) = (values, empty, false)
-      } else if empty == bestEmpty {
-        tied = true
-      }
+      let rank = empty * 2 + (values[Self.subject]?.isEmpty == false ? 1 : 0)
+      guard rank > bestRank, apply(values, negativePrompt: userNegative).prompt == prompt else { return }
+      (best, bestRank) = (values, rank)
     }
-    guard let best, !tied else { return nil }
+    guard finished, let best else { return nil }
     return (best, userNegative)
   }
 }
 
 /// Every way a prompt fits a style template's text, for `Style.match`: the template's text matched
-/// exactly, except that any run of spaces or tabs in it matches any run (an empty tag closes a gap,
-/// `Style.apply`), and each tag takes the text between, trimmed; a tag in several places takes the
-/// same text in each. Nil when there are too many ways to try them all.
+/// exactly, except that any run of spaces, tabs or line breaks in it matches any such run (an empty
+/// tag closes a gap, `Style.apply`), and each tag takes the text between, trimmed; a tag in several
+/// places takes the same text in each.
 nonisolated struct StyleMatcher {
   private enum Piece {
     case text([UInt16])
@@ -138,18 +134,26 @@ nonisolated struct StyleMatcher {
   }
 
   private let pieces: [Piece]
-  /// How many partial and whole splits a match may try before giving up.
-  static let stepLimit = 20_000
-  static let splitLimit = 2_000
+  /// The template has text besides its tags.
+  let hasText: Bool
+  /// How much work one match may do: each place a tag could end, and each whole split, counts.
+  /// Past it the prompt isn't matched, so a long prompt against a template of tags side by side
+  /// can't hold up the caller.
+  static let workLimit = 400_000
+  /// What checking one whole split counts for against `workLimit`.
+  static let splitWork = 64
+
+  private static func isSpace(_ unit: UInt16) -> Bool {
+    Unicode.Scalar(unit).map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false
+  }
 
   init(template: String) {
-    let placeholder = Style.placeholder
     let text = template as NSString
     var pieces: [Piece] = []
     func literal(_ string: String) {
       var run: [UInt16] = []
       for unit in string.utf16 {
-        if unit == 32 || unit == 9 {
+        if Self.isSpace(unit) {
           if !run.isEmpty { pieces.append(.text(run)) }
           run = []
           if case .blanks? = pieces.last {} else { pieces.append(.blanks) }
@@ -160,35 +164,32 @@ nonisolated struct StyleMatcher {
       if !run.isEmpty { pieces.append(.text(run)) }
     }
     var location = 0
-    for found in placeholder.matches(in: template, range: NSRange(location: 0, length: text.length)) {
+    for found in Style.placeholder.matches(in: template, range: NSRange(location: 0, length: text.length)) {
       literal(text.substring(with: NSRange(location: location, length: found.range.location - location)))
       pieces.append(.tag(text.substring(with: found.range(at: 1))))
       location = found.range.location + found.range.length
     }
     literal(text.substring(from: location))
     self.pieces = pieces
+    hasText = pieces.contains { if case .text = $0 { true } else { false } }
   }
 
-  func splits(of prompt: String) -> [[String: String]]? {
+  /// Calls `visit` with each split of `prompt`, by tag, in order of where each tag's text ends (the
+  /// first tag's earliest first, then the next's). False when the work limit ran out before every
+  /// split was seen.
+  func splits(of prompt: String, visit: ([String: String]) -> Void) -> Bool {
     let units = Array(prompt.utf16)
-    func isSpace(_ unit: UInt16) -> Bool {
-      Unicode.Scalar(unit).map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false
-    }
-    func isBlank(_ unit: UInt16) -> Bool { unit == 32 || unit == 9 }
+    let isSpace = Self.isSpace
     // Only spaces and line breaks from here to the end.
     var trailing = units.count
     while trailing > 0, isSpace(units[trailing - 1]) { trailing -= 1 }
-    // A tag's text, as the range of the prompt it takes with spaces and line breaks around it trimmed.
+    // A tag's text: the range of the prompt it takes, spaces and line breaks around it trimmed.
     func trimmed(_ range: Range<Int>) -> Range<Int> {
       var (lower, upper) = (range.lowerBound, range.upperBound)
       while lower < upper, isSpace(units[lower]) { lower += 1 }
       while upper > lower, isSpace(units[upper - 1]) { upper -= 1 }
       return lower..<upper
     }
-    var splits: [[String: String]] = []
-    var taken: [String: Range<Int>] = [:]
-    var steps = 0
-    var exhausted = false
     // Where the template's text from `index` up to its next tag ends when it starts at
     // `position`, and that tag's index; nil when the prompt doesn't have that text there.
     func textEnd(from index: Int, at position: Int) -> (end: Int, next: Int)? {
@@ -196,7 +197,7 @@ nonisolated struct StyleMatcher {
       while index < pieces.count {
         switch pieces[index] {
         case .blanks:
-          while position < units.count, isBlank(units[position]) { position += 1 }
+          while position < units.count, isSpace(units[position]) { position += 1 }
         case .text(let run):
           guard position + run.count <= units.count, units[position..<(position + run.count)].elementsEqual(run) else { return nil }
           position += run.count
@@ -207,36 +208,64 @@ nonisolated struct StyleMatcher {
       }
       return (position, index)
     }
+    // Where a tag at piece `index` can end with some text in it, in order: the template's text after
+    // it fits there, a space follows when that text starts with one (or the prompt ends), and the
+    // tag's text doesn't end in a space (it's trimmed, so that would repeat an earlier split).
+    var ends: [Int: [Int]] = [:]
+    var work = 0
+    func candidateEnds(after index: Int) -> [Int] {
+      if let known = ends[index] { return known }
+      var found: [Int] = []
+      let spaceFirst = if index + 1 < pieces.count, case .blanks = pieces[index + 1] { true } else { false }
+      for end in 1...max(units.count, 1) where end <= units.count {
+        work += 1
+        if isSpace(units[end - 1]) { continue }
+        if spaceFirst, end < units.count, !isSpace(units[end]) { continue }
+        guard let after = textEnd(from: index + 1, at: end), after.next < pieces.count || after.end >= trailing else { continue }
+        found.append(end)
+      }
+      ends[index] = found
+      return found
+    }
+    var taken: [String: Range<Int>] = [:]
+    var exhausted = false
     func search(_ index: Int, _ position: Int) {
-      steps += 1
-      if steps > Self.stepLimit { exhausted = true }
       guard !exhausted, let (start, index) = textEnd(from: index, at: position) else { return }
       guard index < pieces.count, case .tag(let tag) = pieces[index] else {
         if start >= trailing {
-          splits.append(taken.mapValues { String(decoding: units[$0], as: UTF16.self) })
-          if splits.count > Self.splitLimit { exhausted = true }
+          work += Self.splitWork
+          if work > Self.workLimit { return exhausted = true }
+          visit(taken.mapValues { String(decoding: units[$0], as: UTF16.self) })
         }
         return
       }
       let previous = taken[tag]
-      for end in start...units.count {
-        // A tag's text never ends in a space or tab (it's trimmed, and the spaces after it are the
-        // template's), so ending there would only repeat the split that ends before them.
-        if end > start, isBlank(units[end - 1]) { continue }
-        // Only where the text after the tag fits, before looking at the tag's text.
-        guard let after = textEnd(from: index + 1, at: end), after.next < pieces.count || after.end >= trailing else { continue }
+      func tryEnd(_ end: Int) {
         let range = trimmed(start..<end)
-        if let previous, !units[previous].elementsEqual(units[range]) { continue }
+        if let previous, !units[previous].elementsEqual(units[range]) { return }
         taken[tag] = range
         search(index + 1, end)
         taken[tag] = previous
+      }
+      // Empty, then each place it can end after where it starts.
+      if let after = textEnd(from: index + 1, at: start), after.next < pieces.count || after.end >= trailing { tryEnd(start) }
+      let candidates = candidateEnds(after: index)
+      var low = 0, high = candidates.count
+      while low < high {
+        let middle = (low + high) / 2
+        if candidates[middle] <= start { low = middle + 1 } else { high = middle }
+      }
+      for end in candidates[low...] {
+        work += 1
+        if work > Self.workLimit { return exhausted = true }
+        tryEnd(end)
         if exhausted { return }
       }
     }
     var start = 0
     while start < units.count, isSpace(units[start]) { start += 1 }
     search(0, start)
-    return exhausted ? nil : splits
+    return !exhausted
   }
 }
 
@@ -386,9 +415,10 @@ final class StyleStore {
   }
   /// Thumbnails read so far, by style (StyleThumbnails.swift); nil marks one with none.
   var thumbnails: [UUID: CGImage?] = [:]
+  nonisolated static let defaultThumbnailValues = [Style.subject: "A woman with a red umbrella walking down a rainy city street"]
   /// What each tag takes when making thumbnails, by tag (`SUBJECT` included).
   var thumbnailValues = UserDefaults.standard.dictionary(forKey: "styleThumbnailValues") as? [String: String]
-    ?? [Style.subject: "A woman with a red umbrella walking down a rainy city street"]
+    ?? StyleStore.defaultThumbnailValues
   {
     didSet { remember(thumbnailValues, "styleThumbnailValues") }
   }
@@ -476,6 +506,15 @@ final class StyleStore {
     let remembered = isUserData ? UserDefaults.standard.string(forKey: "stylesLibrary").flatMap(UUID.init(uuidString:)) : nil
     currentLibraryID = loaded.first { $0.id == remembered }?.id ?? loaded[0].id
     if persists, listed == nil { writeLibraryList() }
+    if !isUserData {
+      // Scripted runs and tests start from the defaults, not the user's thumbnail text and screen.
+      thumbnailValues = Self.defaultThumbnailValues
+      screenSearch = ""
+      screenCategory = nil
+      screenSelection = []
+      screenGrid = false
+      screenScrolledTo = nil
+    }
   }
 
   var currentLibrary: StyleCollection {

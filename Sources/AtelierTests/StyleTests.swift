@@ -209,10 +209,20 @@ struct StyleTests {
     #expect(found.values == ["SUBJECT": "a fox", "MOOD": ""])
   }
 
-  @Test func matchRefusesOtherPromptsAndAnEmptySubject() {
+  @Test func matchRefusesOtherPrompts() {
     let styled = style("A photo of {{SUBJECT}}.")
     #expect(styled.match(prompt: "A drawing of a fox.", negativePrompt: "") == nil)
-    #expect(styled.match(prompt: "A photo of .", negativePrompt: "") == nil)
+  }
+
+  /// A style run with an empty prompt wrote its own text alone, which comes back with an empty
+  /// subject. A template of tags alone fits any prompt, so there the subject can't be empty.
+  @Test func matchTakesAnEmptySubjectWhereTheTemplateHasText() throws {
+    let styled = style("A photo of {{SUBJECT}}.")
+    #expect(try #require(styled.match(prompt: "A photo of .", negativePrompt: "")).values == ["SUBJECT": ""])
+    let written = style("oil painting").apply([:], negativePrompt: "")
+    #expect(style("oil painting").match(prompt: written.prompt, negativePrompt: "")?.values == ["SUBJECT": ""])
+    #expect(style("{{SUBJECT}} {{MOOD}}").match(prompt: "", negativePrompt: "") == nil)
+    #expect(style("{{SUBJECT}} {{MOOD}}").match(prompt: "a fox", negativePrompt: "")?.values == ["SUBJECT": "a fox", "MOOD": ""])
   }
 
   @Test func matchTreatsRegexCharactersAsText() throws {
@@ -238,8 +248,8 @@ struct StyleTests {
   }
 
   /// Boxes with only a space between them can split a prompt more than one way. Of the splits that
-  /// write it, the one leaving the most boxes empty wins; when splits tie, nothing is taken.
-  @Test func matchPrefersEmptyBoxesAndRefusesATie() throws {
+  /// write it, the one leaving the most boxes empty wins, then the one whose boxes end earliest.
+  @Test func matchPrefersEmptyBoxesThenEarlierEnds() throws {
     let styled = style("{{SUBJECT}}, {{MOOD:calm}} {{SETTING}}.")
     let filled = try #require(styled.match(prompt: "a fox, warm forest.", negativePrompt: ""))
     #expect(filled.values == ["SUBJECT": "a fox", "MOOD": "warm", "SETTING": "forest"])
@@ -247,7 +257,44 @@ struct StyleTests {
     #expect(defaulted.values == ["SUBJECT": "a fox", "MOOD": "", "SETTING": "warm forest"])
     let both = style("{{SUBJECT}}, {{MOOD:calm}} {{SETTING:a forest}}.")
     #expect(both.match(prompt: "a fox, calm a forest.", negativePrompt: "")?.values == ["SUBJECT": "a fox", "MOOD": "", "SETTING": ""])
-    #expect(both.match(prompt: "a fox, warm misty glade.", negativePrompt: "") == nil)
+    #expect(both.match(prompt: "a fox, warm misty glade.", negativePrompt: "")?.values == ["SUBJECT": "a fox", "MOOD": "warm", "SETTING": "misty glade"])
+  }
+
+  /// Typed text holding the separator between two boxes ties every way of splitting it; the earliest
+  /// end wins, and the style writes the same prompt again.
+  @Test func matchSettlesATieAtACommaTheSameWayEachTime() throws {
+    let styled = style("{{SUBJECT}}, shot on {{CAMERA:a 35mm lens}}, {{STYLE:natural colour}}.")
+    let written = styled.apply(["SUBJECT": "a fox", "CAMERA": "a Leica, wide open", "STYLE": "muted, warm"], negativePrompt: "")
+    let found = try #require(styled.match(prompt: written.prompt, negativePrompt: ""))
+    #expect(found.values == ["SUBJECT": "a fox", "CAMERA": "a Leica", "STYLE": "wide open, muted, warm"])
+    #expect(styled.apply(found.values, negativePrompt: "").prompt == written.prompt)
+    #expect(styled.match(prompt: written.prompt, negativePrompt: "")?.values == found.values)
+  }
+
+  /// Line breaks around the template's text and beside an empty box fit as spaces do.
+  @Test func matchFitsLineBreaks() {
+    let styled = style("\n{{SUBJECT}}\n\n{{X}}\nend\n")
+    for values in [["SUBJECT": "a"], ["SUBJECT": "a", "X": "b"]] {
+      let written = styled.apply(values, negativePrompt: "")
+      var expected = ["SUBJECT": "a", "X": ""]
+      expected.merge(values) { $1 }
+      #expect(styled.match(prompt: written.prompt, negativePrompt: "")?.values == expected)
+    }
+  }
+
+  /// Three boxes side by side against a long prompt have too many splits to try: the match gives up
+  /// quickly instead of holding up the caller.
+  @Test func matchGivesUpOnALongPromptInBoundedTime() {
+    let styled = style("{{SUBJECT}} {{A}} {{B}} {{C}} end.")
+    let words = (0..<600).map { "w\($0 % 10)" }.joined(separator: " ")
+    let clock = ContinuousClock()
+    for ending in [" finish.", " end."] {
+      let prompt = String(words.prefix(3_000)) + ending
+      var found: (values: [String: String], negativePrompt: String)?
+      let took = clock.measure { found = styled.match(prompt: prompt, negativePrompt: "") }
+      #expect(took < .seconds(2), "took \(took)")
+      if let found { #expect(styled.apply(found.values, negativePrompt: "").prompt == prompt) }
+    }
   }
 
   /// A real style with its negative prompt, its other boxes left empty, and a box beside the subject.
