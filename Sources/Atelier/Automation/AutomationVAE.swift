@@ -350,7 +350,9 @@
       }
     }
 
-    /// The standard deviation of an image's RGB values, 0…1.
+    /// The largest of an image's per-channel standard deviations, 0…1: 0 for a flat image of any
+    /// colour. A zero decoder makes one, but not always grey: MiniMax H3's decoders map their output
+    /// through ImageNet's channel means and deviations (`FirstStage.decode`).
     private static func standardDeviation(_ image: CGImage) -> Double? {
       let (width, height) = (image.width, image.height)
       var bytes = [UInt8](repeating: 0, count: width * height * 4)
@@ -359,19 +361,18 @@
         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
       else { return nil }
       context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-      var sum = 0.0
-      var squares = 0.0
-      var count = 0.0
-      for pixel in 0..<(width * height) {
-        for channel in 0..<3 {
+      let count = Double(width * height)
+      return (0..<3).map { channel in
+        var sum = 0.0
+        var squares = 0.0
+        for pixel in 0..<(width * height) {
           let value = Double(bytes[pixel * 4 + channel]) / 255
           sum += value
           squares += value * value
-          count += 1
         }
-      }
-      let mean = sum / count
-      return max(squares / count - mean * mean, 0).squareRoot()
+        let mean = sum / count
+        return max(squares / count - mean * mean, 0).squareRoot()
+      }.max()
     }
   }
 #endif
