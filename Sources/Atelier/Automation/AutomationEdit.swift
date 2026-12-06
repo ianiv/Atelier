@@ -316,7 +316,7 @@ extension Automation {
     guard let frameBefore = AutomationWindows.windowFrame else { return check(false, "there's no window to narrow") }
     let actions = ["reset", "add", "save", "export"]
     let names = ["tools", "compare", "zoom", "status"] + actions
-    var inspectorBefore: CGFloat?
+    let inspectorBefore = AutomationWindows.splitPanes()?.inspector?.width
     // Nil width: the window filling its screen, where the bar should be one row.
     for (width, wideInspector) in [(960.0, false), (1100.0, false), (960.0, true), (nil, false)] as [(CGFloat?, Bool)] {
       let sized: (before: CGFloat, after: CGFloat)?
@@ -327,7 +327,7 @@ extension Automation {
         sized = (frameBefore.width, filled)
       }
       let width = width ?? sized?.after ?? 0
-      if wideInspector { inspectorBefore = AutomationWindows.setInspectorWidth(440)?.before }
+      if wideInspector { AutomationWindows.setInspectorWidth(440) }
       try? await Task.sleep(for: .seconds(1))
       let label = "at \(Int(width)) points wide" + (wideInspector ? " with the inspector at its widest" : "")
       guard let split = AutomationWindows.splitPanes() else {
@@ -386,10 +386,12 @@ extension Automation {
         fflush(stdout)
         try? await Task.sleep(for: .seconds(2))
       }
+      // Let the inspector go, so the next window size isn't held to it.
+      if wideInspector { AutomationWindows.setInspectorWidth(nil) }
     }
+    AutomationWindows.setWindowFrame(frameBefore)
     if let inspectorBefore { AutomationWindows.setInspectorWidth(inspectorBefore) }
     AutomationWindows.setInspectorWidth(nil)
-    AutomationWindows.setWindowFrame(frameBefore)
   }
 
   /// Add to History pressed twice makes one entry; an open that finishes after a newer one

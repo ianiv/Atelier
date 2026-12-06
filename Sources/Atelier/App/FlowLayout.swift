@@ -6,8 +6,8 @@ import SwiftUI
 ///
 /// Subviews marked `flowTrailing()` are one group that ends the last row, right-aligned: beside the
 /// others when the whole group fits there, else on rows of its own. A `flowFlexible(minWidth:)`
-/// subview wraps as if it were `minWidth` wide and grows into its row's spare room up to its ideal
-/// width, so where rows break never depends on what it shows; ending the row the trailing group
+/// subview wraps as if it were `minWidth` wide, however wide its content, and grows into its row's
+/// spare room up to its ideal width, so where rows break never depends on what it shows; ending the row the trailing group
 /// shares, it sits against that group, where a Spacer before it would put it in an HStack.
 ///
 /// Put those marks outermost on the subview: one set inside a geometry modifier
@@ -33,13 +33,13 @@ struct FlowLayout: Layout {
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
     let items = items(subviews)
-    let rows = rows(width: proposal.width ?? .infinity, items: items)
-    var width = rows.map(\.idealWidth).max() ?? 0
-    if let proposed = proposal.width {
-      // A trailing group sits at the right edge of the width it's given, so it takes all of it.
-      width = items.contains(where: \.trailing) && proposed.isFinite ? proposed : min(width, proposed)
-      if holdsWidestSubview { width = max(width, items.map(\.breakWidth).max() ?? 0) }
-    }
+    // The width it will be placed at, so the rows measured here are the rows placed.
+    var available = proposal.width ?? .infinity
+    if holdsWidestSubview { available = max(available, items.map(\.breakWidth).max() ?? 0) }
+    let rows = rows(width: available, items: items)
+    let natural = rows.map(\.idealWidth).max() ?? 0
+    // A trailing group sits at the right edge of the width it's given, so it takes all of it.
+    let width = available.isFinite ? (items.contains(where: \.trailing) ? available : min(natural, available)) : natural
     let height = rows.map(\.height).reduce(0, +) + lineSpacing * CGFloat(max(rows.count - 1, 0))
     return CGSize(width: width, height: height)
   }
@@ -52,7 +52,7 @@ struct FlowLayout: Layout {
       var left = spare
       for item in row.leading where item.flexible {
         let width = min(item.ideal.width, item.breakWidth + left, bounds.width)
-        left -= width - item.breakWidth
+        left -= max(0, width - item.breakWidth)
         widths[item.index] = width
       }
       func place(_ item: Item, x: CGFloat) {
@@ -80,7 +80,7 @@ struct FlowLayout: Layout {
   private struct Item {
     let index: Int
     let ideal: CGSize
-    /// The width it wraps at: its ideal, or a flexible subview's minimum.
+    /// The width it wraps at: its ideal, or a flexible subview's minimum, whatever its ideal.
     let breakWidth: CGFloat
     let flexible: Bool
     let trailing: Bool
@@ -112,7 +112,7 @@ struct FlowLayout: Layout {
       let ideal = subview.sizeThatFits(.unspecified)
       let minimum = subview[FlowFlexibleKey.self]
       return Item(
-        index: index, ideal: ideal, breakWidth: minimum.map { min($0, ideal.width) } ?? ideal.width, flexible: minimum != nil,
+        index: index, ideal: ideal, breakWidth: minimum ?? ideal.width, flexible: minimum != nil,
         trailing: subview[FlowTrailingKey.self])
     }
   }

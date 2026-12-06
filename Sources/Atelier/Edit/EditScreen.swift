@@ -54,7 +54,7 @@ struct EditScreen: View {
   /// width than the column has.
   private var bottomBar: some View {
     @Bindable var edit = edit
-    // On the row they share, at least 32 between the tools and the actions: 12 each side of an 8 pt gap.
+    // At least 32 between the tools and the actions on the row they share.
     return FlowLayout(spacing: 12, lineSpacing: 6, trailingGap: 32) {
       HStack(spacing: 12) {
         EditToolPicker()
@@ -86,7 +86,7 @@ struct EditScreen: View {
       .foregroundStyle(.secondary)
       .frame(maxWidth: 240)
       .editBarUnit("status")
-      // Where the rows break never depends on the name shown, so they don't jump as it changes.
+      // Rows break as if it were 120 wide, whatever name it shows, so they don't jump as it changes.
       .flowFlexible(minWidth: 120)
       Button("Reset") { edit.reset() }
         .disabled(!edit.hasSource)
@@ -122,31 +122,50 @@ struct EditScreen: View {
         .flowTrailing()
     }
     .padding(.horizontal, 12)
-    // A single row is 40 high; wrapped rows add theirs.
-    .padding(.vertical, 4)
+    // A single row is 40 high, iPad's 36-point comparison control included; wrapped rows add theirs.
+    .padding(.vertical, Self.barVerticalPadding)
     .frame(minHeight: 40)
   }
+
+  #if os(macOS)
+  private static let barVerticalPadding: CGFloat = 4
+  #else
+  private static let barVerticalPadding: CGFloat = 2
+  #endif
 }
 
 #if os(macOS)
 /// Where the Edit screen is in its window and its bottom bar's units are in the screen (`space`),
 /// for `--edit-screen-check`, which checks that a narrow window keeps every unit in the column.
+/// Measured only in a scripted run (`isOn`, fixed for the launch, so the views' identity is too).
 @MainActor
 enum EditBarFrames {
+  static let isOn = Automation.isRequested
   static let space = "editScreen"
   static var screen: CGRect = .zero
   static var units: [String: CGRect] = [:]
 }
 
-fileprivate extension View {
-  func editBarUnit(_ name: String) -> some View {
-    onGeometryChange(for: CGRect.self) { $0.frame(in: .named(EditBarFrames.space)) } action: { EditBarFrames.units[name] = $0 }
-  }
+private struct EditBarProbe: ViewModifier {
+  /// The unit's name; nil for the screen itself.
+  let unit: String?
 
-  func editBarScreen() -> some View {
-    coordinateSpace(.named(EditBarFrames.space))
-      .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { EditBarFrames.screen = $0 }
+  func body(content: Content) -> some View {
+    if !EditBarFrames.isOn {
+      content
+    } else if let unit {
+      content.onGeometryChange(for: CGRect.self) { $0.frame(in: .named(EditBarFrames.space)) } action: { EditBarFrames.units[unit] = $0 }
+    } else {
+      content
+        .coordinateSpace(.named(EditBarFrames.space))
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { EditBarFrames.screen = $0 }
+    }
   }
+}
+
+fileprivate extension View {
+  func editBarUnit(_ name: String) -> some View { modifier(EditBarProbe(unit: name)) }
+  func editBarScreen() -> some View { modifier(EditBarProbe(unit: nil)) }
 }
 #else
 fileprivate extension View {
