@@ -2671,7 +2671,7 @@ final class AgentTools {
     }
     if let saveTo = arguments["save_to"] as? String {
       let url = try Self.outputURL(
-        saveTo, name: item.map { "\(project.name) \($0.id.logicalTime)-\($0.sidecar.seed)" } ?? "Canvas", extension: "png")
+        saveTo, name: item.map { create.history.fileName(for: $0, in: project) } ?? "Canvas", extension: "png")
       let png = try item.map { try HistoryStore.pngData(image, sidecar: $0.sidecar) } ?? ImageTensor.png(image)
       guard let png else { throw ToolError("Couldn't encode the image.") }
       try png.write(to: url)
@@ -2717,6 +2717,9 @@ final class AgentTools {
     pruneJobs()
     let job = jobs[id]
     if let job {
+      guard Self.recordingTools.contains(job.tool) else {
+        throw ToolError("\(id) is a \(job.tool) job, which doesn't record its id: only generate and edit_image jobs do. Its get_job result names its history_step.")
+      }
       if job.finishedAt == nil { throw ToolError("\(id) is still running; call get_job to wait for it.") }
       if job.wasCancelled { throw ToolError("\(id) was cancelled, so it saved no image.") }
       if let error = job.error {
@@ -2724,18 +2727,35 @@ final class AgentTools {
       }
     }
     let history = create.history
-    let order = Self.jobSearchOrder(
-      resultProject: (job?.result?["structuredContent"] as? [String: Any])?["project"] as? String, hint: hint,
-      open: history.project.name, projects: await Self.projectWrites())
-    for name in order {
-      if name == history.project.name {
-        if let item = history.items.first(where: { $0.sidecar.agentJobID == id }) { return (item, history.project) }
-        continue
+    let resultProject = (job?.result?["structuredContent"] as? [String: Any])?["project"] as? String
+    var searched = Set<String>()
+    func search(_ names: [String]) async -> (item: HistoryItem, project: Project)? {
+      for name in names where searched.insert(name).inserted {
+        // History's list first; before it has loaded, the file.
+        if name == history.project.name, let item = history.items.first(where: { $0.sidecar.agentJobID == id }) {
+          return (item, history.project)
+        }
+        guard let project = history.project(named: name) else { continue }
+        if let item = await project.read({ $0.item(agentJobID: id) }) { return (item, project) }
       }
-      guard let project = history.project(named: name) else { continue }
-      if let item = await project.read({ $0.item(agentJobID: id) }) { return (item, project) }
+      return nil
     }
-    throw ToolError("No project has an image saved by \(id). Only generate and edit_image jobs record theirs; see list_jobs.")
+    // The likely projects before every project's dates are read.
+    if let found = await search(Self.jobSearchOrder(resultProject: resultProject, hint: hint, open: history.project.name, projects: [])) {
+      return found
+    }
+    let everyProject = Self.jobSearchOrder(
+      resultProject: resultProject, hint: hint, open: history.project.name, projects: await Self.projectWrites())
+    if let found = await search(everyProject) { return found }
+    throw ToolError(Self.notRecorded(id))
+  }
+
+  /// The job tools whose steps record their job's id (`GenerationEngine.Request.agentJobID`, set
+  /// by `run`).
+  private static let recordingTools: Set<String> = ["generate", "edit_image"]
+
+  private static func notRecorded(_ id: String) -> String {
+    "No project has an image saved by \(id). Only generate and edit_image jobs record theirs; see list_jobs."
   }
 
   /// Where to look for a job's step, each project once: the project its result named, the

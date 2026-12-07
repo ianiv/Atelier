@@ -1956,6 +1956,11 @@ final class HistoryStore {
 
   /// "Project 12-1234567", the name exports and drags use.
   func fileName(for item: HistoryItem) -> String {
+    fileName(for: item, in: project)
+  }
+
+  /// `fileName(for:)` for an item of `project`, open or not.
+  func fileName(for item: HistoryItem, in project: Project) -> String {
     "\(project.name) \(item.id.logicalTime)-\(item.sidecar.seed)"
   }
 

@@ -22,11 +22,12 @@ struct AgentJobLookupTests {
   private static func jobID() -> String { "job-" + UUID().uuidString.lowercased() }
 
   private static func run(
-    _ project: Project, seed: Int = 0, after parent: Int64?, job: String? = nil, generated: Bool = true
+    _ project: Project, seed: Int = 0, after parent: Int64?, job: String? = nil, generated: Bool = true,
+    createdAt: Date = Date()
   ) async throws -> HistoryItem {
     try await project.append(
       tensor: tensor(seed), model: "m", prompt: "run", negativePrompt: "", seed: UInt32(seed), settings: [:],
-      createdAt: Date(), duration: 1, reason: generated ? .generate : .imported, generated: generated, after: parent,
+      createdAt: createdAt, duration: 1, reason: generated ? .generate : .imported, generated: generated, after: parent,
       agentJobID: job)
   }
 
@@ -53,6 +54,40 @@ struct AgentJobLookupTests {
     #expect(foundA.sidecar.agentJobID == first)
     #expect(await project.read { $0.item(agentJobID: Self.jobID()) } == nil)
     #expect(await project.read { $0.item(agentJobID: root.sidecar.agentJobID ?? "") } == nil)
+  }
+
+  /// A fork rewrites older steps' profiles (recording their parents) and renumbers a branch that
+  /// isn't the greatest at its step number: the ids stay, and still find their steps.
+  @Test func idsSurviveForksAndRenumbering() async throws {
+    let folder = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let project = Project(url: folder.appending(path: "Fork.sqlite3"))
+    let (rootJob, aJob, bJob, cJob) = (Self.jobID(), Self.jobID(), Self.jobID(), Self.jobID())
+    let root = try await Self.run(project, after: nil, job: rootJob)
+    let a = try await Self.run(project, seed: 1, after: root.tensorId, job: aJob)
+    _ = try await Self.run(project, seed: 2, after: root.tensorId, job: bJob)
+    _ = try await Self.run(project, seed: 3, after: a.tensorId, job: cJob)
+    let movedA = try #require(await project.read { $0.items() }.first { $0.tensorId == a.tensorId })
+    #expect(movedA.id != a.id, "a's branch was renumbered")
+    let found = try #require(await project.read { $0.item(agentJobID: aJob) })
+    #expect(found.tensorId == a.tensorId && found.id == movedA.id)
+    #expect(await project.read { $0.item(agentJobID: rootJob) }?.tensorId == root.tensorId)
+    for job in [rootJob, aJob, bJob, cJob] {
+      #expect(await project.read { $0.item(agentJobID: job) }?.sidecar.agentJobID == job)
+    }
+  }
+
+  /// Two steps carrying one id (which only a copy of a step would make): the newer one is found.
+  @Test func theNewestStepWins() async throws {
+    let folder = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let project = Project(url: folder.appending(path: "Twice.sqlite3"))
+    let job = Self.jobID()
+    let now = Date()
+    let older = try await Self.run(project, after: nil, job: job, createdAt: now.addingTimeInterval(-60))
+    let newer = try await Self.run(project, seed: 1, after: nil, job: job, createdAt: now)
+    #expect(older.tensorId != newer.tensorId)
+    #expect(await project.read { $0.item(agentJobID: job) }?.tensorId == newer.tensorId)
   }
 
   /// A video job's id is on its first frame only, which stands for the clip.
