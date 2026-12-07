@@ -32,7 +32,7 @@ Scripts/test-map.txt         | smoke |
 Sources/AtelierTests/Tags.swift | smoke |
 
 # Sources, one line per folder.
-Sources/Atelier/Agents/      | HostTests,CanvasEditArgumentsTests,AgentAccessTests,CropTests,HealTests,AgentProtocolTests,AgentTasksTests,SkillFrontmatterTests,AgentSkillsTests,SkillEditorModelTests,SkillToolCheckTests,LoopbackHTTPServerTests | --agent-canvas-check,--depth-check,--edit-screen-check,--edit-tools-check,--agent-net-check,--agent-skills-check
+Sources/Atelier/Agents/      | HostTests,CanvasEditArgumentsTests,AgentAccessTests,AgentLoRAListTests,AgentJobLookupTests,CropTests,HealTests,AgentProtocolTests,AgentTasksTests,SkillFrontmatterTests,AgentSkillsTests,SkillEditorModelTests,SkillToolCheckTests,LoopbackHTTPServerTests | --agent-canvas-check,--depth-check,--edit-screen-check,--edit-tools-check,--agent-net-check,--agent-skills-check
 Sources/Atelier/Agents/SkillsView.swift | SkillEditorModelTests,AgentSkillsTests | --agent-skills-check,--tab-switch-bench
 Sources/Atelier/Agents/SkillDetailView.swift | SkillEditorModelTests,SkillToolCheckTests | --agent-skills-check
 Sources/Atelier/App/         | ScratchFoldersTests,SleepHoldTests,HostTests,TemporaryFilesTests,ClipCacheTests,OrphanTests,ModelFolderTests,WaitUntilTests,ShareTests,SharePickerTests | --cleanup-check,--ux-check,--resize-bench,--tab-switch-bench,--model-folders-check
@@ -67,7 +67,7 @@ Sources/Atelier/Library/H3VideoVAEImporter.swift | H3VideoVAEImporterTests,VAEIm
 Sources/Atelier/Library/LinkDownload.swift | HuggingFaceLinkTests,VAEImporterTests | --hf-link-check
 Sources/Atelier/Library/ModelRegistry.swift | ModelRegistryTests,ModelRegistryMigrationTests,DrawThingsListsTests,VAEArchitectureTests | --registry-check,--vae-check
 Sources/Atelier/Library/     | Hadamard8Tests,CommunityCatalogTests,H3ImageVAEImporterTests,EightBitSHRepairTests,ModelFileChecksTests,DrawThingsImportTests,LoRACopiesTests,H3VideoVariantTests,MOSSImportTests,ModelMoveTests,LibraryBatchTests,ModelFolderTests,OrphanTests,HuggingFaceLinkTests,SafetensorsMergeTests,LoRAVersionsTests | --library-check,--model-folders-check,--model-move-check,--library-batch-check,--add-folder-check,--catalog-retry-check,--hf-link-check,--registry-check
-Sources/Atelier/Projects/    | ProjectMappingTests,MediaTests,MediaReferenceTests,MediaRecordTests,ProjectCompactionTests,ProjectFilesTests,EditProjectDataTests,ClipDeleteTests,InputEntryTests,EntryTreeFuzzTests,MaskMemoryTests,HistoryGraphTests | --project-check,--delete-project-check,--input-entries-check,--compact-check,--project-pin-check
+Sources/Atelier/Projects/    | ProjectMappingTests,AgentJobLookupTests,MediaTests,MediaReferenceTests,MediaRecordTests,ProjectCompactionTests,ProjectFilesTests,EditProjectDataTests,ClipDeleteTests,InputEntryTests,EntryTreeFuzzTests,MaskMemoryTests,HistoryGraphTests | --project-check,--delete-project-check,--input-entries-check,--compact-check,--project-pin-check
 Sources/Atelier/Queue/       | SavedQueueTests,JobQueueTests | --queue-check,--project-pin-check,--delete-project-check
 Sources/Atelier/Remote/      | RemoteFramingTests,RemoteReferenceVideoTests,RemotePairingTests,RemoteFilterTests,RemoteStoreTests,RemoteClientJobsTests,RemoteTraitsTests,RemoteClipTests,RemoteTailnetTests,RemoteStyleLibraryTests | --remote-check,--remote-net-check,--remote-url-check,--remote-tailnet-check,--remote-shots
 Sources/Atelier/Styles/      | StyleTests,StyleLibraryStoreTests,RemoteStyleLibraryTests | --styles-check,--use-settings-style-check

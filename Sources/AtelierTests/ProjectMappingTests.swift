@@ -148,6 +148,28 @@ struct ProjectMappingTests {
     #expect(ProjectMapping.Profile(profile.bytes)?.autoencoder == nil)
   }
 
+  /// The agent job that saved a step is in its profile as `agent_job_id`; a step from before, or
+  /// one whose value isn't a job id, has none.
+  @Test func agentJobIDRoundTripsThroughTheProfile() {
+    let id = "job-" + UUID().uuidString.lowercased()
+    var stamped = step()
+    stamped.agentJobID = id
+    let node = ProjectMapping.node(for: stamped, settings: [:])
+    #expect(String(decoding: node.profileData, as: UTF8.self).contains("\"agent_job_id\":\"\(id)\""))
+    #expect(ProjectMapping.Profile(node.profileData)?.agentJobId == id)
+    #expect(Project.sidecar(for: node).agentJobID == id)
+    let plain = ProjectMapping.node(for: step(), settings: [:])
+    #expect(!String(decoding: plain.profileData, as: UTF8.self).contains("agent_job_id"))
+    #expect(ProjectMapping.Profile([UInt8](#"{"duration":2,"parent_tensor_id":9}"#.utf8))?.agentJobId == nil)
+    for bad in ["", "job-", "job-not-a-uuid", UUID().uuidString, "task-\(UUID().uuidString)"] {
+      #expect(ProjectMapping.Profile([UInt8](#"{"duration":2,"agent_job_id":"\#(bad)"}"#.utf8))?.agentJobId == nil, "\(bad)")
+      var written = step()
+      written.agentJobID = bad
+      #expect(ProjectMapping.Profile(ProjectMapping.node(for: written, settings: [:]).profileData)?.agentJobId == nil, "\(bad)")
+    }
+    #expect(ProjectMapping.Profile([UInt8](#"{"duration":2,"agent_job_id":7}"#.utf8))?.duration == 2)
+  }
+
   /// Self-Refine lives in the profile (`self_refine`) only when it was on; the dump gives all six
   /// keys back then, and only `selfRefine: false` otherwise, so Use Settings on an off step turns
   /// it off (its numbers then come from the model's recommended settings, as for any key a step

@@ -17,6 +17,9 @@ import Synchronization
 /// Owns a cached pipeline for the current model and runs one generation at a time.
 actor GenerationEngine {
   nonisolated struct Request: Sendable {
+    /// The agent job that queued it (`ToolContext.jobID`), recorded in the step it saves. Never
+    /// sent to a server: the step is saved on the device that queued the job.
+    var agentJobID: String?
     var model: String
     var prompt: String
     var negativePrompt: String

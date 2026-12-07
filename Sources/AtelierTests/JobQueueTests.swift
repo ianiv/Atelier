@@ -152,6 +152,22 @@ struct JobQueueTests {
     #expect(queue.waiting.count == count, "a deleted project's job isn't run again")
   }
 
+  /// Run Again on an agent's job is the user's run: its step mustn't carry the agent's job id,
+  /// or get_image's job_id would find it in place of the job's own.
+  @Test func runAgainDropsTheAgentsJobID() async throws {
+    var request = try await request()
+    request.agentJobID = "job-" + UUID().uuidString.lowercased()
+    let queue = JobQueue()
+    queue.append([request], currentTensorId: nil, fromAgent: true, detached: true, project: "A")
+    let job = try #require(queue.startNext())
+    queue.finishRunning(.finished(tensorId: 7), id: job.id)
+    queue.retry(job.id)
+    let again = try #require(queue.waiting.last)
+    #expect(again.id != job.id && again.request?.prompt == "p")
+    #expect(again.request?.agentJobID == nil)
+    #expect(queue.recent.first { $0.id == job.id }?.request?.agentJobID == request.agentJobID)
+  }
+
   @Test func noProjectForDevicesAndNoneForAProjectBeingDeleted() async throws {
     let request = try await request()
     let queue = JobQueue()

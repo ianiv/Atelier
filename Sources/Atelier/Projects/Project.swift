@@ -144,6 +144,20 @@ final nonisolated class Project: Sendable {
     }
   }
 
+  /// The item for the step the agent job `id` saved (`Profile.agentJobId`), the newest when more
+  /// than one records it; nil when none does. Only a step whose profile holds the id's bytes is
+  /// decoded, and the tree is built only once one matches, so a miss in a large project is cheap.
+  func item(agentJobID id: String) -> HistoryItem? {
+    guard !id.isEmpty else { return nil }
+    let matches = workspace.fetch(for: TensorHistoryNode.self).all().filter { node in
+      Self.contains(node.profileData, id) && ProjectMapping.Profile(node.profileData)?.agentJobId == id
+    }
+    guard !matches.isEmpty else { return nil }
+    let tree = tree()
+    return matches.sorted { $0.wallClock > $1.wallClock }.lazy
+      .compactMap { tree.items[StepID(lineage: $0.lineage, logicalTime: $0.logicalTime)] }.first
+  }
+
   /// The input of an Edit step: its parent, when the parent is still the recorded input
   /// (`tensorId`: its image, or an input entry's key). Nil once that step was deleted (the step now
   /// before it is another). With the image's tensor, which for an entry is the canvas's.
@@ -423,6 +437,7 @@ final nonisolated class Project: Sendable {
 
   static func sidecar(for node: TensorHistoryNode) -> HistoryStore.Sidecar {
     let size = ProjectMapping.size(of: node)
+    let profile = ProjectMapping.Profile(node.profileData)
     return HistoryStore.Sidecar(
       createdAt: Date(timeIntervalSince1970: Double(node.wallClock) / 1_000_000),
       durationSeconds: node.generationTime,
@@ -439,11 +454,12 @@ final nonisolated class Project: Sendable {
       resolutionDependentShift: node.resolutionDependentShift,
       hiresFix: node.hiresFix,
       configuration: ProjectMapping.dump(of: node),
-      timings: ProjectMapping.Profile(node.profileData).flatMap(GenerationTimings.init(profile:)),
-      refine: ProjectMapping.Profile(node.profileData)?.refine,
-      colorMatch: ProjectMapping.Profile(node.profileData)?.colorMatch,
-      edit: ProjectMapping.Profile(node.profileData)?.edit,
-      depthMap: ProjectMapping.Profile(node.profileData)?.depthMap
+      timings: profile.flatMap(GenerationTimings.init(profile:)),
+      refine: profile?.refine,
+      colorMatch: profile?.colorMatch,
+      edit: profile?.edit,
+      depthMap: profile?.depthMap,
+      agentJobID: profile?.agentJobId
     )
   }
 
@@ -904,14 +920,14 @@ final nonisolated class Project: Sendable {
     moodboard: [MoodboardTensor] = [], inputTensorId: Int64? = nil,
     after parentTensorId: Int64? = nil, refined: RefinedStep? = nil,
     colorMatch: ColorMatch.Record? = nil, edit: Edit.Record? = nil, editBlobs: Edit.Blobs = Edit.Blobs(),
-    depthMap: DepthMap.Record? = nil, media: Media.Record? = nil
+    depthMap: DepthMap.Record? = nil, media: Media.Record? = nil, agentJobID: String? = nil
   ) async throws -> HistoryItem {
     try await append(
       frames: [tensor], clip: nil, model: model, prompt: prompt, negativePrompt: negativePrompt,
       seed: seed, settings: settings, createdAt: createdAt, duration: duration, timings: timings,
       reason: reason, generated: generated, moodboard: moodboard, inputTensorId: inputTensorId,
       after: parentTensorId, refined: refined, colorMatch: colorMatch, edit: edit.map { ($0, editBlobs) }, depthMap: depthMap,
-      media: media)
+      media: media, agentJobID: agentJobID)
   }
 
   /// This project's media folder (`Media`).
@@ -943,14 +959,15 @@ final nonisolated class Project: Sendable {
     frames: [Tensor<FloatType>], clip: ClipContent, model: String, prompt: String,
     negativePrompt: String, seed: UInt32, settings: [String: JSONValue], createdAt: Date,
     duration: Double, timings: GenerationTimings? = nil, moodboard: [MoodboardTensor] = [],
-    inputTensorId: Int64? = nil, after parentTensorId: Int64? = nil, references: [RunReference] = []
+    inputTensorId: Int64? = nil, after parentTensorId: Int64? = nil, references: [RunReference] = [],
+    agentJobID: String? = nil
   ) async throws -> HistoryItem {
     try await append(
       frames: frames, clip: clip, model: model, prompt: prompt, negativePrompt: negativePrompt,
       seed: seed, settings: settings, createdAt: createdAt, duration: duration, timings: timings,
       reason: .generate,
       generated: true, moodboard: moodboard, inputTensorId: inputTensorId, after: parentTensorId, refined: nil,
-      colorMatch: nil, edit: nil, depthMap: nil, references: references)
+      colorMatch: nil, edit: nil, depthMap: nil, references: references, agentJobID: agentJobID)
   }
 
   /// What an input entry's canvas holds.
@@ -1368,7 +1385,7 @@ final nonisolated class Project: Sendable {
     moodboard: [MoodboardTensor], inputTensorId: Int64?,
     after parentTensorId: Int64?, refined: RefinedStep?, colorMatch: ColorMatch.Record?,
     edit editToSave: (record: Edit.Record, blobs: Edit.Blobs)?, depthMap: DepthMap.Record?, media: Media.Record? = nil,
-    references: [RunReference] = []
+    references: [RunReference] = [], agentJobID: String? = nil
   ) async throws -> HistoryItem {
     // Each frame's thumbnails, a few frames at a time across the cores (a clip's frames
     // together are large, so each image is dropped once its thumbnails are made).
@@ -1503,7 +1520,8 @@ final nonisolated class Project: Sendable {
             layerCount: index == 0 ? layered.map { Int32($0.rows.count) } : nil,
             contentOffset: index == 0 ? layered.map { ($0.rows.last!.x, $0.rows.last!.y) } : nil,
             canvasScale: index == 0 ? layered.map { $0.rows.last!.scaleFactorBy120 } : nil,
-            media: index == 0 ? media : nil, ref2vaReferences: index == 0 ? runReferences?.records : nil)
+            media: index == 0 ? media : nil, ref2vaReferences: index == 0 ? runReferences?.records : nil,
+            agentJobID: index == 0 ? agentJobID : nil)
           let node = ProjectMapping.node(for: step, settings: settings)
           if index == 0 { appended = node }
           transaction.try(submit: TensorHistoryNodeChangeRequest.upsertRequest(node))

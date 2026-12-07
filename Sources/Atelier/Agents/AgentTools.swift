@@ -133,6 +133,19 @@ final class AgentTools {
       "annotations": ["readOnlyHint": true],
     ],
     [
+      "name": "list_loras",
+      "title": "List LoRAs",
+      "description":
+        "Lists the LoRAs downloaded on this Mac: file (for generate's settings.loras), name, version (the model family it's for, named as list_models names them), versions (every family it applies to: a MiniMax H3 LoRA can be for both H3 Image and H3 video), prefix and trigger_words (words to put in the prompt), default_weight and weight_range ([lower, upper]). With model, only the LoRAs the engine applies to that model (it skips any other), by the model's own family: a refiner's isn't counted. When the model's family isn't known, every LoRA is listed and note says so.",
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "model": ["type": "string", "description": "Model file or name; only LoRAs that apply to it. See list_models."]
+        ],
+      ],
+      "annotations": ["readOnlyHint": true],
+    ],
+    [
       "name": "list_presets",
       "title": "List presets",
       "description":
@@ -449,11 +462,13 @@ final class AgentTools {
       "name": "get_image",
       "title": "Get image",
       "description":
-        "Returns an image so you can see it: what's on the Create screen's canvas (the default), the project's newest image, or a History image by step (see list_history). For a video, its first frame. Comes with its prompt and settings when it's a saved image.",
+        "Returns an image so you can see it: the image a generate or edit_image job saved (job_id), a History image by step (see list_history), the project's newest image, or what's on the Create screen's canvas (the default), in that order when more than one is given. For a video, its first frame. Comes with its prompt and settings when it's a saved image, and then structured content: project, project_is_open, history_step, lineage, job_id (for a step an agent's job saved), seed, model, width, height and video. A step number can name several branches' steps; job_id names exactly one, in whichever project it was saved, open or not, after a restart too.",
       "inputSchema": [
         "type": "object",
         "properties": [
-          "history_step": ["type": "integer", "description": "A history step from list_history or generate. Omit for the canvas."],
+          "job_id": ["type": "string", "description": "The job_id of a finished generate or edit_image job: the image it saved, found in any project. Takes precedence over history_step and latest."],
+          "project": ["type": "string", "description": "With job_id: the project to look in first (generate's project). Every project is searched if the image isn't there."],
+          "history_step": ["type": "integer", "description": "A history step of the open project, from list_history or generate. Omit for the canvas."],
           "latest": ["type": "boolean", "description": "The project's newest image instead of the canvas."],
           "max_size": ["type": "integer", "description": "Long side of the returned image in pixels, 256–2048. Default 1024."],
           "full_size": ["type": "boolean", "description": "Return the image at full resolution as a PNG (settings embedded) instead of a JPEG preview; max_size is ignored. For agents on another device, which can't use save_to."],
@@ -602,7 +617,7 @@ final class AgentTools {
           "model": ["type": "string", "description": "Model file or name (see list_models). Defaults to the model selected in the app."],
           "preset": ["type": "string", "description": "Name of a saved preset to apply (see list_presets)."],
           "use_app_settings": ["type": "boolean", "description": "Start from the settings currently in Atelier's inspector instead of the model's defaults. Only when `model` is the app's selected model. Without `prompt`, also takes the Create screen's prompt, negative prompt and seed."],
-          "settings": ["type": "object", "description": "Any other settings as Draw Things configuration JSON keys, e.g. {\"sampler\": 1, \"scheduler\": \"beta\", \"shift\": 3, \"loras\": [{\"file\": \"x_lora_f16.ckpt\", \"weight\": 0.8}]}. sampler 100-103 are ComfyUI's DPM++ 2M SDE, Res Multistep, Heun and ER-SDE. Self-Refine: {\"selfRefine\": true, \"selfRefineStart\": 2, \"selfRefineEnd\": 4, \"selfRefineSubsteps\": 3} (0-based steps). MiniMax H3 Image text to image: {\"emptyPictureSteps\": 2} (KJNodes' setting; default 0, off). Another VAE: {\"autoencoder\": \"<file from list_models' vaes>\"} (null is the model's own); one that doesn't fit the model is refused. See get_settings."],
+          "settings": ["type": "object", "description": "Any other settings as Draw Things configuration JSON keys, e.g. {\"sampler\": 1, \"scheduler\": \"beta\", \"shift\": 3, \"loras\": [{\"file\": \"x_lora_f16.ckpt\", \"weight\": 0.8}]}. loras[].file from list_loras. sampler 100-103 are ComfyUI's DPM++ 2M SDE, Res Multistep, Heun and ER-SDE. Self-Refine: {\"selfRefine\": true, \"selfRefineStart\": 2, \"selfRefineEnd\": 4, \"selfRefineSubsteps\": 3} (0-based steps). MiniMax H3 Image text to image: {\"emptyPictureSteps\": 2} (KJNodes' setting; default 0, off). Another VAE: {\"autoencoder\": \"<file from list_models' vaes>\"} (null is the model's own); one that doesn't fit the model is refused. See get_settings."],
           "width": ["type": "integer", "description": "Pixels, rounded to a multiple of 64."],
           "height": ["type": "integer", "description": "Pixels, rounded to a multiple of 64."],
           "steps": ["type": "integer"],
@@ -711,6 +726,7 @@ final class AgentTools {
   ) async throws -> [String: Any] {
     switch name {
     case "list_models": return try Self.textResult(json: await listModels())
+    case "list_loras": return try await listLoRAs(arguments)
     case "list_presets": return try Self.textResult(json: listPresets(arguments))
     case "get_settings": return try await getSettings(arguments)
     case "get_create_screen": return try Self.textResult(json: createScreen())
@@ -783,6 +799,42 @@ final class AgentTools {
         }
       }
       return entry
+    }
+  }
+
+  private func listLoRAs(_ arguments: [String: Any]) async throws -> [String: Any] {
+    var compatible: Set<String>?
+    var note: String?
+    if let name = arguments["model"] as? String, !name.isEmpty {
+      if create.models.isEmpty { await create.refreshModelList() }
+      let model = try resolveModel(name)
+      if let family = create.models.first(where: { $0.file == model })?.version {
+        compatible = ModelLibrary.loraFamilies(forModel: family)
+      } else {
+        note = "\(model)'s family isn't known, so every LoRA is listed; the engine skips any that doesn't fit it."
+      }
+    }
+    guard let library = create.library else { throw ToolError("Atelier's LoRA library isn't loaded yet; try again in a moment.") }
+    await library.reloadLoRAsIfRegistriesChanged()
+    var payload: [String: Any] = ["loras": Self.loraEntries(library.loras, compatible: compatible)]
+    if let note { payload["note"] = note }
+    var result = try Self.textResult(json: payload)
+    result["structuredContent"] = Self.tidy(payload)
+    return result
+  }
+
+  /// list_loras' entries: the downloaded `loras` that fit `compatible` (every downloaded one when
+  /// nil), with family names as list_models gives a model's `version`. No folder: a remote client
+  /// mustn't learn paths on this Mac.
+  nonisolated static func loraEntries(_ loras: [ModelLibrary.LoRA], compatible: Set<String>?) -> [[String: Any]] {
+    loras.filter { lora in lora.isDownloaded && (compatible.map(lora.fits) ?? true) }.map { lora in
+      [
+        "file": lora.file, "name": lora.name,
+        "version": ModelLibrary.familyName(lora.version), "versions": lora.families,
+        "prefix": lora.prefix, "trigger_words": TriggerWords.words(fromPrefix: lora.prefix),
+        "default_weight": lora.defaultWeight,
+        "weight_range": [lora.weightRange.lowerBound, lora.weightRange.upperBound],
+      ]
     }
   }
 
@@ -1136,6 +1188,8 @@ final class AgentTools {
     _ request: GenerationEngine.Request, target: JobTarget? = nil, detached: Bool = false, project: String? = nil,
     summary: String, progress: @escaping (Progress) -> Void
   ) async throws -> (item: HistoryItem, project: Project) {
+    var request = request
+    request.agentJobID = ToolContext.current.jobID
     activity = "Waiting: “\(summary)”"
     progress(Progress(step: 0, total: nil, message: "Waiting for the current run to finish", isQueued: true))
     defer { activity = nil }
@@ -1371,13 +1425,17 @@ final class AgentTools {
     let job = Job(id: AgentTasks.newJobID(), tool: tool, label: label, colorMatch: colorMatch, edit: edit, depthMap: depthMap)
     jobs[job.id] = job
     if !background, !ToolContext.current.createsTasks { job.onProgress = progress }
+    var context = ToolContext.current
+    context.jobID = job.id
     job.task = Task {
       do {
-        let result = try await work { update in
-          job.accepted = true
-          job.progress = update
-          job.updatedAt = Date()
-          job.onProgress?(update)
+        let result = try await ToolContext.$current.withValue(context) {
+          try await work { update in
+            job.accepted = true
+            job.progress = update
+            job.updatedAt = Date()
+            job.onProgress?(update)
+          }
         }
         job.result = result
       } catch is CancellationError {
@@ -1551,6 +1609,7 @@ final class AgentTools {
     if let error = job.error { summary["error"] = ToolContext.current.isRemote ? AgentPathGuard.redactingPaths(error) : error }
     if let structured = job.result?["structuredContent"] as? [String: Any] {
       summary["history_step"] = structured["history_step"]
+      summary["project"] = structured["project"]
       if !ToolContext.current.isRemote { summary["path"] = structured["path"] }
       summary["timings"] = structured["timings"]
     }
@@ -2541,9 +2600,21 @@ final class AgentTools {
   private func getImage(_ arguments: [String: Any]) async throws -> [String: Any] {
     if let fullDetail = arguments["full_detail"], !Self.isBoolean(fullDetail) { throw ToolError("`full_detail` must be true or false.") }
     if let fullSize = arguments["full_size"], !Self.isBoolean(fullSize) { throw ToolError("`full_size` must be true or false.") }
+    if arguments["project"] != nil {
+      guard arguments["job_id"] != nil else { throw ToolError("`project` goes with job_id; history_step and latest are the open project's.") }
+      guard let name = arguments["project"] as? String, HistoryStore.isValidName(name) else { throw ToolError("`project` is a project name.") }
+    }
     let item: HistoryItem?
+    var project = create.history.project
     var image: CGImage
-    if let step = Self.int(arguments["history_step"]) {
+    if arguments["job_id"] != nil {
+      guard let id = ProjectMapping.validAgentJobID(arguments["job_id"] as? String) else {
+        throw ToolError("`job_id` is the job_id generate or edit_image returned, job-<uuid>.")
+      }
+      let found = try await jobItem(id, hint: arguments["project"] as? String)
+      item = found.item
+      project = found.project
+    } else if let step = Self.int(arguments["history_step"]) {
       guard let found = create.history.items.first(where: { $0.id.logicalTime == step }) else {
         throw ToolError("No history step \(step) in “\(create.history.project.name)”. See list_history.")
       }
@@ -2559,10 +2630,10 @@ final class AgentTools {
       guard item.hasImage else {
         throw ToolError("History step \(item.id.logicalTime) is an input entry with an empty canvas: it has no image.")
       }
-      guard let loaded = await create.history.image(for: item) else { throw ToolError("Couldn't read that image.") }
+      guard let loaded = await project.read({ $0.image(for: item) }) else { throw ToolError("Couldn't read that image.") }
       image = loaded
       if arguments["full_detail"] as? Bool == true, !item.isVideo, let tensorId = item.imageTensorId,
-         let full = await create.history.fullDetailImage(tensorId: tensorId)
+         let full = await create.history.fullDetailImage(tensorId: tensorId, in: project)
       {
         detailSize = CGSize(width: loaded.width, height: loaded.height)
         image = full
@@ -2575,17 +2646,17 @@ final class AgentTools {
     var text: String
     if let item, item.isSketch {
       text =
-        "History step \(item.id.logicalTime) in “\(create.history.project.name)” is a sketch (New Sketch), \(image.width)×\(image.height), with its strokes baked in. It isn't a run, so it has no prompt or settings."
+        "History step \(item.id.logicalTime) in “\(project.name)” is a sketch (New Sketch), \(image.width)×\(image.height), with its strokes baked in. It isn't a run, so it has no prompt or settings."
     } else if let item, let reason = item.entryReason {
       text =
-        "History step \(item.id.logicalTime) in “\(create.history.project.name)” is an input entry (\(reason.rawValue)): the canvas as it was before a run, \(image.width)×\(image.height), with \(item.entryMoodboard.count) moodboard image\(item.entryMoodboard.count == 1 ? "" : "s"). It isn't a run, so it has no prompt or settings."
+        "History step \(item.id.logicalTime) in “\(project.name)” is an input entry (\(reason.rawValue)): the canvas as it was before a run, \(image.width)×\(image.height), with \(item.entryMoodboard.count) moodboard image\(item.entryMoodboard.count == 1 ? "" : "s"). It isn't a run, so it has no prompt or settings."
     } else if let item, let media = item.clip?.media, let clip = item.clip {
       text =
-        "History step \(item.id.logicalTime) in “\(create.history.project.name)” is an imported video, “\(media.name)” (\(media.width)×\(media.height), \(ClipBadge.length(clip))): this is its first frame. It was brought in from outside, so it has no model or settings; MiniMax H3 Ref2VA can take it as generate's reference_video."
+        "History step \(item.id.logicalTime) in “\(project.name)” is an imported video, “\(media.name)” (\(media.width)×\(media.height), \(ClipBadge.length(clip))): this is its first frame. It was brought in from outside, so it has no model or settings; MiniMax H3 Ref2VA can take it as generate's reference_video."
     } else if let item {
       let sidecar = item.sidecar
       text =
-        "History step \(item.id.logicalTime) in “\(create.history.project.name)”\(item.isVideo ? " (a video; this is its first frame)" : "").\n"
+        "History step \(item.id.logicalTime) in “\(project.name)”\(item.isVideo ? " (a video; this is its first frame)" : "").\n"
         + "Model \(sidecar.model), \(sidecar.width)×\(sidecar.height), \(sidecar.steps) steps, "
         + "guidance \(sidecar.guidanceScale), seed \(sidecar.seed).\nPrompt: \(sidecar.prompt)"
       if !sidecar.negativePrompt.isEmpty { text += "\nNegative prompt: \(sidecar.negativePrompt)" }
@@ -2600,7 +2671,7 @@ final class AgentTools {
     }
     if let saveTo = arguments["save_to"] as? String {
       let url = try Self.outputURL(
-        saveTo, name: item.map(create.history.fileName(for:)) ?? "Canvas", extension: "png")
+        saveTo, name: item.map { create.history.fileName(for: $0, in: project) } ?? "Canvas", extension: "png")
       let png = try item.map { try HistoryStore.pngData(image, sidecar: $0.sidecar) } ?? ImageTensor.png(image)
       guard let png else { throw ToolError("Couldn't encode the image.") }
       try png.write(to: url)
@@ -2613,22 +2684,102 @@ final class AgentTools {
       let png = try item.map { try HistoryStore.pngData(image, sidecar: $0.sidecar) } ?? ImageTensor.png(image)
       guard let png else { throw ToolError("Couldn't encode the image.") }
       content.append(["type": "image", "data": png.base64EncodedString(), "mimeType": "image/png"])
-      return getImageResult(content, item: item)
+      return getImageResult(content, item: item, in: project)
     }
     let maxSide = min(max(Self.int(arguments["max_size"]) ?? 1024, 256), 2048)
     if let preview = Self.jpeg(ImageLoader.fitted(image, maxSide: maxSide)) {
       content.append(["type": "image", "data": preview.base64EncodedString(), "mimeType": "image/jpeg"])
     }
-    return getImageResult(content, item: item)
+    return getImageResult(content, item: item, in: project)
   }
 
-  /// get_image's answer: with a saved step, its history_step and, for a video, the fields
+  /// get_image's answer: with a saved step, where it is (project, step and branch), the job that
+  /// saved it if an agent's did, its seed, model and size and, for a video, the fields
   /// list_history gives (`videoFields`).
-  private func getImageResult(_ content: [[String: Any]], item: HistoryItem?) -> [String: Any] {
+  private func getImageResult(_ content: [[String: Any]], item: HistoryItem?, in project: Project) -> [String: Any] {
     guard let item else { return ["content": content] }
-    var structured: [String: Any] = ["history_step": item.id.logicalTime, "video": item.isVideo]
+    let sidecar = item.sidecar
+    var structured: [String: Any] = [
+      "project": project.name, "project_is_open": project === create.history.project,
+      "history_step": item.id.logicalTime, "lineage": item.id.lineage,
+      "seed": Int(sidecar.seed), "model": sidecar.model, "width": sidecar.width, "height": sidecar.height,
+      "video": item.isVideo,
+    ]
+    if let jobID = sidecar.agentJobID { structured["job_id"] = jobID }
     structured.merge(Self.videoFields(item)) { _, new in new }
     return ["content": content, "structuredContent": structured]
+  }
+
+  /// The step the agent job `id` saved and its project. A job still in memory that hasn't saved
+  /// one says why; otherwise the projects are searched in `jobSearchOrder`'s order, a closed one
+  /// opened as a detached job's is (`HistoryStore.project(named:)`).
+  private func jobItem(_ id: String, hint: String?) async throws -> (item: HistoryItem, project: Project) {
+    pruneJobs()
+    let job = jobs[id]
+    if let job {
+      guard Self.recordingTools.contains(job.tool) else {
+        throw ToolError("\(id) is a \(job.tool) job, which doesn't record its id: only generate and edit_image jobs do. Its get_job result names its history_step.")
+      }
+      if job.finishedAt == nil { throw ToolError("\(id) is still running; call get_job to wait for it.") }
+      if job.wasCancelled { throw ToolError("\(id) was cancelled, so it saved no image.") }
+      if let error = job.error {
+        throw ToolError("\(id) failed, so it saved no image: " + (ToolContext.current.isRemote ? AgentPathGuard.redactingPaths(error) : error))
+      }
+    }
+    let history = create.history
+    let resultProject = (job?.result?["structuredContent"] as? [String: Any])?["project"] as? String
+    var searched = Set<String>()
+    func search(_ names: [String]) async -> (item: HistoryItem, project: Project)? {
+      for name in names where searched.insert(name).inserted {
+        // History's list first; before it has loaded, the file.
+        if name == history.project.name, let item = history.items.first(where: { $0.sidecar.agentJobID == id }) {
+          return (item, history.project)
+        }
+        guard let project = history.project(named: name) else { continue }
+        if let item = await project.read({ $0.item(agentJobID: id) }) { return (item, project) }
+      }
+      return nil
+    }
+    // The likely projects before every project's dates are read.
+    if let found = await search(Self.jobSearchOrder(resultProject: resultProject, hint: hint, open: history.project.name, projects: [])) {
+      return found
+    }
+    let everyProject = Self.jobSearchOrder(
+      resultProject: resultProject, hint: hint, open: history.project.name, projects: await Self.projectWrites())
+    if let found = await search(everyProject) { return found }
+    throw ToolError(Self.notRecorded(id))
+  }
+
+  /// The job tools whose steps record their job's id (`GenerationEngine.Request.agentJobID`, set
+  /// by `run`).
+  private static let recordingTools: Set<String> = ["generate", "edit_image"]
+
+  private static func notRecorded(_ id: String) -> String {
+    "No project has an image saved by \(id). Only generate and edit_image jobs record theirs; see list_jobs."
+  }
+
+  /// Where to look for a job's step, each project once: the project its result named, the
+  /// caller's `hint`, the open project, then every other project in `projects`, most recently
+  /// written first.
+  nonisolated static func jobSearchOrder(
+    resultProject: String?, hint: String?, open: String, projects: [(name: String, lastWrite: Date)]
+  ) -> [String] {
+    let others = projects.sorted { $0.lastWrite > $1.lastWrite }.map(\.name)
+    var seen = Set<String>()
+    return ([resultProject, hint, open].compactMap(\.self) + others).filter { !$0.isEmpty && seen.insert($0).inserted }
+  }
+
+  /// Every project and when it was last written: the later of its file's and its write-ahead
+  /// log's modification dates, since an open project's writes sit in the log until a checkpoint.
+  @concurrent nonisolated static func projectWrites() async -> [(name: String, lastWrite: Date)] {
+    let directory = HistoryStore.projectsDirectory
+    func modified(_ file: String) -> Date {
+      let url = directory.appendingPathComponent(file)
+      return (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+    }
+    return HistoryStore.scanProjectNames().map { name in
+      (name, max(modified(name + ".sqlite3"), modified(name + ".sqlite3-wal")))
+    }
   }
 
   /// match_colors: queues Match Colors to Original as a job like generate's (waiting for it, or

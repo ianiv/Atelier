@@ -476,7 +476,14 @@ final class JobQueue {
   func retry(_ id: UUID) {
     // Its project was deleted: run again, it would have nowhere to go.
     guard let job = recent.first(where: { $0.id == id }), !job.projectDeleted else { return }
-    var again = Job(work: job.work, target: job.target)
+    var work = job.work
+    // Run again by the user, not the agent: its step mustn't answer for the agent's job
+    // (get_image's job_id finds the newest step carrying it).
+    if case .generation(var request) = work {
+      request.agentJobID = nil
+      work = .generation(request)
+    }
+    var again = Job(work: work, target: job.target)
     // Run again off the canvas and into its own project, as it ran. It answers no caller now,
     // but stays a job that isn't kept across a quit (`SavedQueue.save`): brought back it would
     // be an ordinary job, showing on the canvas.
