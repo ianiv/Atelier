@@ -1894,7 +1894,15 @@ final class ModelLibrary {
         && (name.contains("token_refiner_refiner_blocks_") || name.contains("token_refiner_blocks_")
           || name.contains("transformer_blocks_49_attn_") || name.contains("blocks_49_attn_qkv_proj"))
     }
-    return isMiniMaxH3 ? .minimaxH3 : nil
+    // LoKr factors have no fixed width, so only the layer names can tell, as the importer's
+    // `isMiniMaxH3LoKr` reads them.
+    let isMiniMaxH3LoKr = header.keys.contains { key in
+      let name = key.replacingOccurrences(of: ".", with: "_")
+      return name.contains("_lokr_w")
+        && (name.contains("blocks_49_attn_qkv_proj") || name.contains("blocks_49_mlp_fc1")
+          || name.contains("token_refiner_") || name.contains("transformer_blocks_49_ff_net_"))
+    }
+    return isMiniMaxH3 || isMiniMaxH3LoKr ? .minimaxH3 : nil
   }
 
   @concurrent private nonisolated static func importLoRAFile(

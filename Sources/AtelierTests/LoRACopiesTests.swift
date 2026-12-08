@@ -49,6 +49,23 @@ struct LoRACopiesTests {
     #expect(ModelLibrary.loraFamilyHint(header: forge) == .minimaxH3)
   }
 
+  @Test func h3LoKrAsks() {
+    let comfy: [String: Any] = [
+      "diffusion_model.blocks.49.attn.qkv_proj.lokr_w1": ["dtype": "F16", "shape": [16, 16], "data_offsets": [0, 1]],
+      "diffusion_model.blocks.49.attn.qkv_proj.lokr_w2": ["dtype": "F16", "shape": [1344, 336], "data_offsets": [1, 2]],
+    ]
+    #expect(ModelLibrary.loraFamilyHint(header: comfy) == .minimaxH3)
+    let lycoris: [String: Any] = [
+      "lycoris_token_refiner_refiner_blocks_0_attn_to_q.lokr_w2_a": ["dtype": "F16", "shape": [448, 8], "data_offsets": [0, 1]],
+    ]
+    #expect(ModelLibrary.loraFamilyHint(header: lycoris) == .minimaxH3)
+    // A LoKr on another model's blocks.
+    let flux: [String: Any] = [
+      "lora_unet_double_blocks_18_img_attn_qkv.lokr_w1": ["dtype": "F16", "shape": [16, 16], "data_offsets": [0, 1]],
+    ]
+    #expect(ModelLibrary.loraFamilyHint(header: flux) == nil)
+  }
+
   @Test func otherLoRAsAreLeftToTheEngine() {
     // Same names, another width: not H3.
     let narrow: [String: Any] = [
