@@ -41,7 +41,8 @@
   /// The base and LoRA files are only read: their size, date and first MB's SHA-256 are taken
   /// before and after. Folder flags are refused unless they point into a temporary folder
   /// (`Automation.requireScratch`). Everything it writes is deleted at the end. A merged MiniMax H3
-  /// Image is as large as the base twice over: use a Release build for it.
+  /// Image is as large as the base twice over: use a Release build for it. With `--quit` it exits 1
+  /// when any check failed, 2 when it couldn't start.
   extension Automation {
     static func mergeLoRACheck(_ model: CreateModel) {
       let args = CommandLine.arguments
@@ -90,7 +91,10 @@
           model.additionalModelsDirectories.removeAll { $0 == folder.path }
           try? FileManager.default.removeItem(at: folder)
           log(failures > 0 ? "merge check: \(failures) failed" : "merge check: all passed")
-          if args.contains("--quit") { AppLifecycle.quit() }
+          guard args.contains("--quit") else { return }
+          // Registered after the app's own will-terminate work, so that still runs first.
+          if failures > 0 { AppLifecycle.onWillTerminate { exit(1) } }
+          AppLifecycle.quit()
         }
         guard let library = model.library else {
           expect(false, "the library is there")
