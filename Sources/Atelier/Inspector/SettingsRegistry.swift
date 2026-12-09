@@ -54,6 +54,13 @@ nonisolated struct ModelTraits: Equatable {
   /// version alone doesn't say: what takes reference clips and their sound.
   var isRef2VA = false
 
+  /// Ideogram 4.6 dev (`Ideogram46.isIdeogram46`), which MGK names "Ideogram 4" like 4.0.
+  var isIdeogram46 = false
+
+  /// Whether the run would send reference images: the canvas in Edit or moodboard images, to a
+  /// model that reads them (`CreateModel.sendsReferences`).
+  var sendsReferences = false
+
   init(_ model: MediaGenerationResolvedModel?, sampler: SamplerType? = nil, teaCache: Bool = false) {
     self.init(version: model?.version ?? "", sampler: sampler, teaCache: teaCache)
   }
@@ -90,7 +97,7 @@ nonisolated struct ModelTraits: Equatable {
   var isMiniMaxH3Image: Bool { version == "MiniMax H3 Image" }
   /// Models the engine always runs without classifier-free guidance (`isCfgEnabled` returns false
   /// for them), so Guidance would do nothing.
-  var isWithoutCFG: Bool { version == "Fibo 2.0" || isMiniMaxH3Image }
+  var isWithoutCFG: Bool { version == "Fibo 2.0" || isMiniMaxH3Image || isIdeogram46 }
   /// Mirrors `ModelZoo.teaCacheCoefficientsForModel`'s built-in table. A custom model's own
   /// coefficients (its specification's `teaCacheCoefficients`, which that function reads first) aren't
   /// seen here, so such a model shows no TeaCache and Self-Refine stays enabled with it on, though
@@ -277,6 +284,9 @@ struct SettingDescriptor: Identifiable {
   /// isn't run with (the sampler, TeaCache, Stable Cascade); otherwise the model it does nothing on.
   func noEffectNote(_ traits: ModelTraits, modelName: String?) -> String {
     if section == .selfRefine, let reason = traits.selfRefineIgnored { return "Not run with \(reason)." }
+    if id == "expandPromptToJson", traits.isIdeogram46 {
+      return "Not used when editing: the expansion is for text to image, and an edit's prompt has a JSON form of its own."
+    }
     return "Has no effect on \(modelName ?? "this model")."
   }
 
@@ -558,7 +568,8 @@ enum SettingsRegistry {
         step: 0.1, minimum: minimumShift, applies: flow),
       toggle(
         "resolutionDependentShift", \.resolutionDependentShift, "Resolution-Dependent Shift",
-        .sampling, "Scale the shift with image size. Off uses Shift as is.", applies: flow
+        .sampling, "Scale the shift with image size. Off uses Shift as is.",
+        applies: { flow($0) && !$0.isIdeogram46 }
       ).withoutEffect { $0.isMiniMaxH3Image },
       float(
         "shiftForAudio", \.shiftForAudio, "Audio Shift", .sampling,
@@ -606,7 +617,8 @@ enum SettingsRegistry {
       toggle(
         "expandPromptToJson", \.expandPromptToJson, "Expand Prompt to JSON", .sampling,
         "Let the model expand the prompt into its structured JSON form.",
-        applies: { $0.version == "Ideogram 4" }),
+        applies: { $0.version == "Ideogram 4" }
+      ).withoutEffect { $0.isIdeogram46 && $0.sendsReferences },
 
       // Hires fix
       toggle(

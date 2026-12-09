@@ -1261,7 +1261,19 @@ final class CreateModel {
       selectedModelInfo, sampler: settings?.sampler,
       teaCache: settings.map { $0.teaCache && $0.teaCacheThreshold > 0 } ?? false)
     traits.isRef2VA = videoModel?.takesReferences == true
+    if let file = selectedModel, Ideogram46.isIdeogram46(file) {
+      traits.isIdeogram46 = true
+      traits.sendsReferences = sendsReferences
+    }
     return traits
+  }
+
+  /// Whether Generate would send reference images: the canvas in Edit, or moodboard images, to a
+  /// model that reads them (`usesReferences`), as `screenRequest` builds the run.
+  var sendsReferences: Bool {
+    guard usesReferences else { return false }
+    if effectiveCanvasMode == .edit, canvasClip == nil, canvasSource != nil { return true }
+    return moodboard.items.contains { $0.isImage && $0.weight > 0 }
   }
 
   /// Whether the model (or one of its LoRAs) reads the canvas and moodboard as reference images:

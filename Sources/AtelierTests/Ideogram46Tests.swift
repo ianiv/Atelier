@@ -1,0 +1,163 @@
+@testable import Atelier
+@preconcurrency import DataModels
+@preconcurrency import Diffusion
+@preconcurrency import ModelZoo
+@preconcurrency import NNC
+import Testing
+
+/// Ideogram 4.6 dev's rules from Ideogram's reference pipeline (github.com/ideogram-oss/ideogram4.6):
+/// its schedule, reference sizes and size limits, and how Atelier tells it from 4.0. The expected
+/// values were worked out from the reference's formulas in plain Python (`statistics.NormalDist`
+/// for `ndtri`, checked against bisection on `math.erfc`), not with its torch code.
+@Suite(.tags(.smoke))
+struct Ideogram46Tests {
+  /// `V4_6_TURBO_12` at 12 steps: 1 - `LogitNormalSchedule(mean: 1.25 + 0.25 ln(area / 512²),
+  /// std: 2.25)` over u from 1 to 0, clamped to logSNR -15...18 at both ends.
+  @Test func scheduleMatchesTheReference() {
+    let expected: [(Int, [Double])] = [
+      (1024, [
+        0.9998766054240138, 0.9910606280515915, 0.9775393161091999, 0.9574736993067373, 0.9286218638162703,
+        0.887956690102817, 0.8315389521699809, 0.7545650787735155, 0.6519081206873921, 0.5197326588872615,
+        0.3589038469869118, 0.18017486799591287, 0.000552778636923601,
+      ]),
+      (2048, [
+        0.9998766054240138, 0.9936623156344854, 0.984012724507922, 0.9695500905264623, 0.9484503295969579,
+        0.9180852416303681, 0.8746974870756378, 0.8130092434318651, 0.7259182045411803, 0.6048094133159817,
+        0.4418761275071257, 0.2371100143331013, 0.000552778636923601,
+      ]),
+    ]
+    for (side, sigmas) in expected {
+      let computed = Ideogram46.sigmas(steps: 12, width: side, height: side)
+      #expect(computed.count == 13)
+      for (index, (value, reference)) in zip(computed, sigmas).enumerated() {
+        #expect(abs(value - reference) <= 1e-6, "\(side)² step \(index): \(value) vs \(reference)")
+      }
+    }
+    #expect(Ideogram46.sigmas(steps: 0, width: 1024, height: 1024).isEmpty)
+  }
+
+  @Test func normalQuantileMatchesAS241() {
+    for (p, expected) in [
+      (0.975, 1.9599639845400534), (0.01, -2.3263478740408408), (0.5, 0.0), (1e-10, -6.361340902404057),
+      (0.9999999, 5.199337582290662),
+    ] {
+      #expect(abs(Ideogram46.normalQuantile(p) - expected) <= 1e-12, "\(p)")
+    }
+    #expect(Ideogram46.normalQuantile(0) == -.infinity && Ideogram46.normalQuantile(1) == .infinity)
+  }
+
+  /// Strength's hint counts 4.6's DDIM Trailing steps on its own schedule: Strength 0.5 at 1024²
+  /// falls between sigma 0.5197 (step 9) and 0.3589 (step 10).
+  @Test func strengthCountsOnTheLogitNormalSchedule() throws {
+    let sigmas = Ideogram46.sigmas(steps: 12, width: 1024, height: 1024)
+    let start = try #require(StrengthSteps.start(
+      parameterization: .rf(.init()), objective: .u(conditionScale: 1000), version: .ideogram4, sampler: .dDIMTrailing,
+      sampling: Sampling(steps: 12, shift: 1), strength: 0.5, logitNormalSigmas: sigmas))
+    #expect(start.startStep > 9 && start.startStep < 10, "\(start.startStep)")
+    #expect(abs(start.startStep - Float(9 + (0.5 - 0.5197326588872615) / (0.3589038469869118 - 0.5197326588872615))) < 0.01)
+    // Other samplers aren't on it.
+    let euler = try #require(StrengthSteps.start(
+      parameterization: .rf(.init()), objective: .u(conditionScale: 1000), version: .ideogram4, sampler: .eulerATrailing,
+      sampling: Sampling(steps: 12, shift: 1), strength: 0.5, logitNormalSigmas: sigmas))
+    #expect(abs(euler.startStep - 6) < 0.01)
+  }
+
+  /// `_snap_reference_size`: down to 4,096² pixels when larger, sides floored to 32, at least 32.
+  @Test func referencesSnapToTheTokenGrid() {
+    let cases: [((Int, Int), (Int, Int), Int)] = [
+      ((1000, 750), (992, 736), 713),
+      ((1024, 1024), (1024, 1024), 1024),
+      ((5000, 5000), (4096, 4096), 16384),
+      ((8000, 3000), (6688, 2496), 16302),
+      ((20, 20), (32, 32), 1),
+      ((4097, 4096), (4096, 4064), 16256),
+      ((300, 7000), (288, 6976), 1962),
+    ]
+    for (size, snapped, tokens) in cases {
+      let result = Ideogram46.snappedReferenceSize(width: size.0, height: size.1)
+      #expect(result.width == snapped.0 && result.height == snapped.1, "\(size)")
+      #expect(Ideogram46.referenceTokens(width: result.width, height: result.height) == tokens, "\(size)")
+    }
+  }
+
+  @Test func referencesTakeAtMost20480Tokens() throws {
+    // 16,384 + 4,096 is exactly the limit.
+    let snapped = try Ideogram46.checkSizes(width: 1024, height: 1024, references: [(5000, 5000), (2048, 2048)])
+    #expect(snapped.map(\.width) == [4096, 2048])
+    #expect(throws: Ideogram46.SizeProblem.tooManyReferenceTokens(tokens: 20544, images: 3)) {
+      try Ideogram46.checkSizes(width: 1024, height: 1024, references: [(5000, 5000), (2048, 2048), (256, 256)])
+    }
+    let message = Ideogram46.SizeProblem.tooManyReferenceTokens(tokens: 20544, images: 3).localizedDescription
+    #expect(message == "The 3 reference images need 20,544 tokens, more than the 20,480 Ideogram 4.6 dev takes. Use fewer or smaller reference images.")
+  }
+
+  /// `check_sizes`: output sides multiples of 16; every image 256...8,192 a side, at most 4,096²
+  /// pixels and 6:1; references checked at their snapped size.
+  @Test func sizeLimits() throws {
+    for (width, height) in [(1024, 1024), (256, 1536), (4096, 4096), (8192, 2048), (2048, 8192)] {
+      #expect(throws: Never.self, "\(width)×\(height)") { try Ideogram46.checkSizes(width: width, height: height, references: []) }
+    }
+    #expect(throws: Ideogram46.SizeProblem.outputNotMultiple(width: 1000, height: 1000)) {
+      try Ideogram46.checkSizes(width: 1000, height: 1000, references: [])
+    }
+    for (width, height) in [(240, 1024), (8208, 1024), (4096, 4112), (256, 1552)] {
+      #expect(throws: Ideogram46.SizeProblem.outputSize(width: width, height: height)) {
+        try Ideogram46.checkSizes(width: width, height: height, references: [])
+      }
+    }
+    #expect(throws: Ideogram46.SizeProblem.referenceSize(index: 2, width: 20, height: 20, snapped: .init(width: 32, height: 32))) {
+      try Ideogram46.checkSizes(width: 1024, height: 1024, references: [(1024, 1024), (20, 20)])
+    }
+    #expect(throws: Ideogram46.SizeProblem.referenceSize(index: 1, width: 300, height: 7000, snapped: .init(width: 288, height: 6976))) {
+      try Ideogram46.checkSizes(width: 1024, height: 1024, references: [(300, 7000)])
+    }
+    #expect(try Ideogram46.checkSizes(width: 1024, height: 1024, references: [(8000, 3000)]).map(\.width) == [6688])
+    let message = Ideogram46.SizeProblem.outputSize(width: 240, height: 1024).localizedDescription
+    #expect(message.hasPrefix("Ideogram 4.6 dev can't make a 240 × 1024 image: it takes each side from 256 to 8,192 pixels"))
+  }
+
+  /// 4.6 is `.ideogram4` with `.kontext`; 4.0 files have no modifier.
+  @Test func ideogram46IsIdeogram4WithKontext() {
+    #expect(Ideogram46.isIdeogram46(version: .ideogram4, modifier: .kontext))
+    #expect(!Ideogram46.isIdeogram46(version: .ideogram4, modifier: .none))
+    #expect(!Ideogram46.isIdeogram46(version: .minimaxH3Image, modifier: .kontext))
+  }
+
+  /// The defaults go to 4.6 alone; 4.0 keeps MGK's catalog values, and families matched by
+  /// version alone still match whatever their modifier.
+  @Test func fallbackMatchesOnlyIdeogram46() throws {
+    let fallback = try #require(ModelDefaults.fallback(file: "ideogram_4.6_dev_f16.ckpt", version: .ideogram4, modifier: .kontext))
+    #expect(fallback.steps == 12 && fallback.guidanceScale == 1 && fallback.shift == 1)
+    #expect(!fallback.resolutionDependentShift && fallback.sampler == .dDIMTrailing && fallback.replacesCatalog)
+    #expect(fallback.size?.width == 1024 && fallback.size?.height == 1024)
+    #expect(ModelDefaults.fallback(file: "ideogram_4_f16.ckpt", version: .ideogram4, modifier: SamplerModifier.none) == nil)
+    #expect(ModelDefaults.fallback(file: "ideogram_4_f16.ckpt", version: .ideogram4, modifier: nil) == nil)
+    #expect(ModelDefaults.fallback(file: "h3.ckpt", version: .minimaxH3Image, modifier: .kontext)?.steps == 6)
+    #expect(ModelDefaults.fallback(file: "fibo.ckpt", version: .fibo2, modifier: SamplerModifier.none)?.steps == 4)
+    #expect(ModelDefaults.fallback(file: "moss_image_x.ckpt", version: .mossImage, modifier: nil)?.steps == 50)
+  }
+
+  /// Ideogram 4 gets 8-bit, 8-bit S, 6-bit SH and 8-bit SH copies; what stays FP16 follows
+  /// the engine's tensor names (`Ideogram4.swift`).
+  @Test func eightBitCopies() {
+    #expect(ModelLibrary.offeredEightBitFormats(.ideogram4, merged: false) == [.palettized, .rowwise, .rowwise6BitHadamard, .rowwise8BitHadamard])
+    #expect(!ModelLibrary.quantizes(.ideogram4, to: .rowwise4Bit))
+    func codec(_ name: String, _ shape: [Int], _ format: MOSSImporter.EightBit = .rowwise8BitHadamard) -> DynamicGraph.Store.Codec {
+      MOSSImporter.ideogram4Codec(key: "__dit__[t-\(name)]", shape: TensorShape(shape), format: format)
+    }
+    for (name, shape) in [
+      ("input_proj-0-0", [4608, 128]), ("ref_latent_proj-0-0", [4608, 512]), ("ref_latent_proj-0-1", [4608]),
+      ("final_linear-0-0", [128, 4608]), ("indicator_embedding-0-0", [2, 4608]),
+      ("reference_indicator_embedding-0-0", [2, 4608]), ("t_embedding_mlp_in-0-0", [4608, 256]),
+      ("llm_cond_norm-0-0", [53248]),
+    ] {
+      #expect(codec(name, shape) == [], "\(name)")
+    }
+    #expect(codec("q-3-0", [4608, 4608]) == MOSSImporter.EightBit.rowwise8BitHadamard.matrixCodec)
+    #expect(codec("w2-3-0", [4608, 12288], .rowwise6BitHadamard) == MOSSImporter.EightBit.rowwise6BitHadamard.matrixCodec)
+    #expect(codec("llm_cond_proj-0-0", [4608, 53248], .rowwise) == MOSSImporter.EightBit.rowwise.matrixCodec)
+    #expect(codec("ada_ln_2-5-0", [4608, 512]) == [.q8p, .ezm7])
+    #expect(codec("final_ada_ln-0-0", [4608, 512]) == [.q8p, .ezm7])
+    #expect(codec("attention_norm1-0-0", [4608]) == .ezm7)
+  }
+}

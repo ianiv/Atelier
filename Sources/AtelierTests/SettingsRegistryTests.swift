@@ -62,6 +62,31 @@ struct SettingsRegistryTests {
     #expect(InspectorLayout.standard.isShown("emptyPictureSteps"))
   }
 
+  /// Ideogram 4.6 dev reads as "Ideogram 4" (a modifier, not a version: `isIdeogram46`): no
+  /// Guidance (no CFG) and no Resolution-Dependent Shift (its schedule follows the size itself),
+  /// and Expand Prompt to JSON stays for text to image but is disabled for a run with references,
+  /// whose prompt has its own JSON form. Ideogram 4.0 keeps all three.
+  @Test func ideogram46Settings() throws {
+    let guidance = try #require(SettingsRegistry.byID["guidanceScale"])
+    let resolutionShift = try #require(SettingsRegistry.byID["resolutionDependentShift"])
+    let expand = try #require(SettingsRegistry.byID["expandPromptToJson"])
+    let ideogram40 = traits("Ideogram 4")
+    var ideogram46 = ideogram40
+    ideogram46.isIdeogram46 = true
+    #expect(ideogram46.isWithoutCFG && !ideogram40.isWithoutCFG)
+    #expect(guidance.applies(ideogram40) && !guidance.applies(ideogram46))
+    #expect(resolutionShift.applies(ideogram40) && !resolutionShift.applies(ideogram46))
+    #expect(expand.applies(ideogram40) && expand.applies(ideogram46))
+    #expect(!expand.hasNoEffect(ideogram46))
+    var editing = ideogram46
+    editing.sendsReferences = true
+    #expect(expand.applies(editing) && expand.hasNoEffect(editing))
+    #expect(expand.noEffectNote(editing, modelName: "Ideogram 4.6 dev").hasPrefix("Not used when editing"))
+    var ideogram40WithReferences = ideogram40
+    ideogram40WithReferences.sendsReferences = true
+    #expect(!expand.hasNoEffect(ideogram40WithReferences))
+  }
+
   /// Use Clip's Sound is MiniMax H3 Ref2VA's alone (a modifier, not a version: `isRef2VA`), a
   /// Video toggle on by default that Standard and Video show.
   @Test func useClipSoundIsForRef2VAOnly() async throws {
