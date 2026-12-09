@@ -408,11 +408,27 @@ final class CreateModel {
   /// The layout being drawn on the canvas, while the Layout editor is open. Every change is
   /// written into the prompt, and a layout prompt typed or pasted there comes back as boxes.
   var layout: LayoutPrompt? {
-    didSet { if layout != oldValue, !writingLayout { writeLayout() } }
+    didSet {
+      guard layout != oldValue, !writingLayout else { return }
+      // While the prompt isn't a layout the boxes stay as they were (`layoutPromptIsNotLayout`).
+      if layoutPromptIsNotLayout, layout != nil, oldValue != nil {
+        writingLayout = true
+        layout = oldValue
+        writingLayout = false
+        return
+      }
+      writeLayout()
+    }
   }
   /// The box picked on the canvas or in the layout list.
   var selectedLayoutItem: UUID?
   @ObservationIgnored private var writingLayout = false
+  /// Whether the open Layout editor's prompt has stopped being a layout
+  /// (`LayoutPrompt.PromptChange.notLayout`): the boxes stay as they were and can't be changed,
+  /// and nothing is written into the prompt until it reads as a layout again.
+  private(set) var layoutPromptIsNotLayout = false
+  /// Whether the prompt held the open layout when the editor last read or wrote it.
+  @ObservationIgnored private var promptHeldLayout = false
   var negativePrompt = ""
   /// The user's styles (set by the app).
   var styles: StyleStore? {
@@ -1218,19 +1234,30 @@ final class CreateModel {
   func openLayout() {
     guard let format = layoutFormat, !LayoutPrompt.isInstructionCaption(prompt) else { return }
     let size = layoutSize
+    layoutPromptIsNotLayout = false
     if let read = LayoutPrompt(prompt: prompt, format: format, width: size.width, height: size.height) {
       // The prompt keeps its own formatting until a box changes.
       writingLayout = true
       layout = read
       writingLayout = false
+      promptHeldLayout = true
     } else {
+      promptHeldLayout = false
       layout = LayoutPrompt(caption: prompt)
     }
   }
 
+  /// Why the open Layout editor's boxes can't change (`layoutPromptIsNotLayout`), for its panel.
+  var layoutNote: String? {
+    guard layout != nil, layoutPromptIsNotLayout else { return nil }
+    return LayoutPrompt.isInstructionCaption(prompt)
+      ? "The prompt is an edit's instruction caption, which isn't a layout. The boxes can't change until the prompt is a layout again."
+      : "The prompt isn't a layout any more. The boxes can't change until it is one again."
+  }
+
   /// Adds a box in the middle of the frame and picks it.
   func addLayoutItem() {
-    guard let format = layoutFormat, var layout else { return }
+    guard let format = layoutFormat, var layout, !layoutPromptIsNotLayout else { return }
     let kind = format.kinds[0]
     let item = LayoutPrompt.Item(
       name: layout.newName(for: kind), kind: kind, rect: CGRect(x: 0.3, y: 0.3, width: 0.4, height: 0.4))
@@ -1243,34 +1270,41 @@ final class CreateModel {
   func closeLayout() {
     layout = nil
     selectedLayoutItem = nil
+    layoutPromptIsNotLayout = false
+    promptHeldLayout = false
   }
 
   private func writeLayout() {
-    guard let layout, let format = layoutFormat else { return }
+    guard let layout, let format = layoutFormat, !layoutPromptIsNotLayout else { return }
     let size = layoutSize
     writingLayout = true
     prompt = layout.prompt(format, width: size.width, height: size.height)
     writingLayout = false
+    promptHeldLayout = true
   }
 
-  /// A layout prompt typed, pasted or brought back (Reuse, the recent prompts) while the editor
-  /// is open replaces the boxes; other text is left for the next box edit to overwrite.
+  /// A prompt typed, pasted or brought back (Reuse, the recent prompts) while the editor is open
+  /// (`LayoutPrompt.change`): a layout replaces the boxes; text that isn't one stops box edits
+  /// until the prompt is a layout again, except the caption a new layout started from.
   private func readLayout() {
-    guard layout != nil, let format = layoutFormat else { return }
-    // An edit's instruction caption isn't a layout, and a box edit mustn't write over it.
-    if LayoutPrompt.isInstructionCaption(prompt) { return closeLayout() }
+    guard let layout, let format = layoutFormat else { return }
     let size = layoutSize
-    guard var read = LayoutPrompt(prompt: prompt, format: format, width: size.width, height: size.height)
-    else { return }
-    // Boxes keep their identity by position, so typing in the prompt keeps the selection.
-    for (index, item) in (layout?.items ?? []).enumerated() where index < read.items.count {
-      read.items[index].id = item.id
-    }
-    writingLayout = true
-    layout = read
-    writingLayout = false
-    if let selectedLayoutItem, !read.items.contains(where: { $0.id == selectedLayoutItem }) {
-      self.selectedLayoutItem = nil
+    switch LayoutPrompt.change(
+      to: prompt, format: format, width: size.width, height: size.height, from: layout, promptHeldLayout: promptHeldLayout)
+    {
+    case .boxes(let read):
+      layoutPromptIsNotLayout = false
+      promptHeldLayout = true
+      writingLayout = true
+      self.layout = read
+      writingLayout = false
+      if let selectedLayoutItem, !read.items.contains(where: { $0.id == selectedLayoutItem }) {
+        self.selectedLayoutItem = nil
+      }
+    case .notLayout:
+      layoutPromptIsNotLayout = true
+    case .ignored:
+      break
     }
   }
 

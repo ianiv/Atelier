@@ -240,6 +240,33 @@ nonisolated struct LayoutPrompt: Equatable {
     }
   }
 
+  /// What the open Layout editor does with a prompt typed, pasted or brought back while it's open.
+  enum PromptChange: Equatable {
+    /// The prompt is a layout: these are its boxes, keeping `layout`'s box identities by position,
+    /// so typing in the prompt keeps the selection.
+    case boxes(LayoutPrompt)
+    /// The prompt isn't a layout and mustn't be written over: an edit's instruction caption, or
+    /// text that replaced the layout the prompt held.
+    case notLayout
+    /// Other text, while the editor is still on the caption it was opened with: the next box edit
+    /// writes the layout over it.
+    case ignored
+  }
+
+  /// `PromptChange` for `prompt` in `format`, with the editor showing `layout`. `promptHeldLayout`:
+  /// the prompt held the layout when the editor last read or wrote it.
+  static func change(
+    to prompt: String, format: Format, width: Int, height: Int, from layout: LayoutPrompt, promptHeldLayout: Bool
+  ) -> PromptChange {
+    guard var read = LayoutPrompt(prompt: prompt, format: format, width: width, height: height) else {
+      return promptHeldLayout || isInstructionCaption(prompt) ? .notLayout : .ignored
+    }
+    for (index, item) in layout.items.enumerated() where index < read.items.count {
+      read.items[index].id = item.id
+    }
+    return .boxes(read)
+  }
+
   /// Whether `prompt` is an Ideogram 4.6 edit's instruction caption
   /// (`{"instruction_caption": {…}}`), which is never a layout.
   static func isInstructionCaption(_ prompt: String) -> Bool {

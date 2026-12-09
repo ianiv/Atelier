@@ -41,6 +41,8 @@ struct LayoutCanvas: View {
         }
       }
       .frame(width: size.width, height: size.height, alignment: .topLeading)
+      .disabled(model.layoutPromptIsNotLayout)
+      .opacity(model.layoutPromptIsNotLayout ? 0.5 : 1)
     }
   }
 
@@ -204,12 +206,21 @@ struct LayoutPanel: View {
           Spacer()
           Button("Add Box", systemImage: "plus") { model.addLayoutItem() }
             .labelStyle(.iconOnly)
+            .disabled(model.layoutPromptIsNotLayout)
             .help("Add a box in the middle of the frame. You can also drag on an empty spot of the canvas.")
           Button("Done") { model.closeLayout() }
             .help("Close the layout. The prompt keeps it; open Layout again to change the boxes.")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+        if let note = model.layoutNote {
+          Label(note, systemImage: "info.circle")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 10)
+        }
         Divider()
         ScrollView {
           VStack(alignment: .leading, spacing: 16) {
@@ -245,6 +256,7 @@ struct LayoutPanel: View {
             }
           }
           .padding(14)
+          .disabled(model.layoutPromptIsNotLayout)
         }
       }
       .frame(width: 300)

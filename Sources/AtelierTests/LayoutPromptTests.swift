@@ -14,6 +14,9 @@ struct LayoutPromptTests {
   {"high_level_description":"A flat graphic poster for a summer fair at the Café Nazaré, with a bold headline above a red bicycle.","style_description":{"aesthetics":"bold, flat, minimal, poster design","lighting":"even, shadowless","medium":"graphic_design","art_style":"flat vector poster, screen-print texture","color_palette":["#1F3A5F","#E8E3D8","#B5452B"]},"compositional_deconstruction":{"background":"A flat cream backdrop with a thin navy border, 50/50 split by a pale horizon line.","elements":[{"type":"text","bbox":[80,100,220,900],"text":"SUMMER FAIR","desc":"Bold condensed sans-serif headline in navy, centered.","color_palette":["#1F3A5F"]},{"type":"obj","bbox":[300,250,900,750],"desc":"A red city bicycle seen from the side, with a wicker basket.","color_palette":["#B5452B","#2B2B2B"]}]}}
   """#
 
+  /// A 4.6 edit's instruction caption that passes validate_caption.py.
+  static let instructionCaption = ##"{"instruction_caption":{"high_level_instruction":"Make the fox's fur snow white.","content_change_instructions":[{"type":"object_reference:object_modify","desc":"The fox from image 1, its fur turned snow white."}],"content_that_stay_the_same":[{"type":"background_reference","desc":"The snowy forest of image 1."}],"style_change_instructions":[],"style_that_stay_the_same":[{"type":"style_reference","desc":"The photographic look of image 1."}]}}"##
+
   @Test func ideogram46CaptionRoundTrips() throws {
     let layout = try #require(LayoutPrompt(prompt: Self.caption, format: .ideogram46, width: 1024, height: 1536))
     #expect(layout.caption.hasPrefix("A flat graphic poster"))
@@ -82,7 +85,7 @@ struct LayoutPromptTests {
 
   /// An edit's instruction caption is never a layout, in either Ideogram format.
   @Test func instructionCaptionsAreNotLayouts() {
-    let instruction = ##"{"instruction_caption":{"high_level_instruction":"Make the fox's fur snow white.","content_change_instructions":[{"type":"object_reference:object_modify","desc":"The fox from image 1, its fur turned snow white."}],"content_that_stay_the_same":[{"type":"background_reference","desc":"The snowy forest of image 1."}],"style_change_instructions":[],"style_that_stay_the_same":[{"type":"style_reference","desc":"The photographic look of image 1."}]}}"##
+    let instruction = Self.instructionCaption
     #expect(LayoutPrompt.isInstructionCaption(instruction))
     #expect(LayoutPrompt.isInstructionCaption("  \n" + instruction))
     #expect(!LayoutPrompt.isInstructionCaption(Self.caption))
@@ -90,6 +93,27 @@ struct LayoutPromptTests {
     for format in [LayoutPrompt.Format.ideogram46, .ideogram4] {
       #expect(LayoutPrompt(prompt: instruction, format: format, width: 1024, height: 1024) == nil)
     }
+  }
+
+  /// With the Layout editor open, a layout prompt becomes its boxes (keeping theirs by position);
+  /// an instruction caption, or text replacing the layout the prompt held, stops box edits; other
+  /// text over the caption a new layout started from waits for the next box edit.
+  @Test func promptChangesWhileTheEditorIsOpen() throws {
+    let open = try #require(LayoutPrompt(prompt: Self.caption, format: .ideogram46, width: 1024, height: 1536))
+    func change(_ prompt: String, held: Bool) -> LayoutPrompt.PromptChange {
+      LayoutPrompt.change(to: prompt, format: .ideogram46, width: 1024, height: 1536, from: open, promptHeldLayout: held)
+    }
+    guard case .boxes(let read) = change(Self.caption, held: false) else {
+      Issue.record("A layout prompt should become boxes")
+      return
+    }
+    #expect(read.items.map(\.id) == open.items.map(\.id))
+    #expect(read.items.map(\.rect) == open.items.map(\.rect))
+    #expect(change(Self.instructionCaption, held: true) == .notLayout)
+    #expect(change(Self.instructionCaption, held: false) == .notLayout)
+    #expect(change("a fox in the snow", held: true) == .notLayout)
+    #expect(change(String(Self.caption.dropLast()), held: true) == .notLayout)
+    #expect(change("a fox in the snow", held: false) == .ignored)
   }
 
   @Test func orderedJSONReadsAndWritesAsPython() throws {
