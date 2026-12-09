@@ -48,7 +48,7 @@ Start with the [user guide](docs/README.md).
 - [The queue](docs/queue.md): queuing, pausing and reordering images, and upscaled exports.
 - [Running jobs on another device](docs/remote.md): pairing, Tailscale or any network, video and upscaling on a server.
 - [History and projects](docs/history.md)
-- [Models and LoRAs](docs/models-and-loras.md): downloading, importing, Make 8-bit Copy.
+- [Models and LoRAs](docs/models-and-loras.md): downloading, importing, Make 8-bit Copy, merging LoRAs into a model.
 - [Settings](docs/settings.md): models folder, output folder and performance.
 - [Atelier for agents (MCP)](MCP.md)
 - [Certificates for HTTPS](docs/certificates.md): serving agents on other devices safely, with a Tailscale certificate or one you make.

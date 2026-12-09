@@ -156,6 +156,24 @@ The copy is saved in the folder chosen in **Add To** and listed as "<name> (8-bi
 
 While it's being written the copy has a `.partial` name, so it isn't listed or picked before it's finished. If it stops part way (a quit, a full drive), make it again: it picks up where it was. If a tensor of the full-precision model can't be read, the copy stops with an error and isn't listed.
 
+### Merge LoRAs into a Model
+
+**Merge LoRAs…** (in the model's details, or its right-click menu) writes a new model with one or more LoRAs built into its weights, at the weights you choose. The new model runs without the LoRAs, so you don't need to add them each time, and it doesn't pay their cost at every step. The model and the LoRAs stay as they are.
+
+1. Check the **Model**. The sheet says how its weights are stored.
+2. Click **Add LoRA…** and pick a LoRA. Only downloaded LoRAs made for the model's family are offered. Set its weight with the slider or type it (1 is the LoRA as trained). Add more the same way; the minus button removes one. Under each LoRA the sheet says how many of its layers fit the model. A LoRA that doesn't fit has to be removed before you can merge.
+3. Name the new model (it starts as "Model + LoRA") and pick the **Folder** it goes in (the **Add To** folder at first). The sheet shows the file name, about how large it will be and the free space.
+4. Click **Merge**. Progress shows in the sheet and in the model's details; you can close the sheet and keep working. **Cancel Merge** stops it and removes what was written. The merge waits for a running generation and runs before the next one.
+
+When it's done, the sheet closes (if it's still open) and selects the new model. It's offered in Create, with the model's settings, family, text encoder and VAE. Its details show **Merged From**: the model and each LoRA with its weight. If a LoRA has trigger words, they're kept in the new model's description; type them in the prompt yourself.
+
+- LoRA, LoHa and LoKr files can be merged. Only the model's own weights change: a LoRA's text-encoder parts (some SDXL and FLUX.1 LoRAs have them) aren't merged, and the sheet says so.
+- **Full-precision models** (FP16, BF16): the new model is the same kind of file, the same size. To get a smaller one, merge first, then use [Make 8-bit Copy](#make-8-bit-copy-moss-minimax-h3-and-longcat-models) on the new model; for MiniMax H3 Image that offers **Make 8-bit SH Copy** too. This is the way to get a small merged model that keeps the LoRA as it is.
+- **8-bit and other compressed models**: the weights the LoRAs change are written in 16 bits, because rounding them back to 8 bits would lose much of a LoRA's small changes. The rest stay as they are, so the new file is larger than the model: for MiniMax H3 Image 8-bit SH, about twice its size. Its file name ends in `_f16mix.ckpt`. Those weights are computed at 16 bits rather than 8, so at the same seed its images can differ from the model's with the LoRAs, sometimes in composition.
+- On the same drive, the new file shares the unchanged weights with the model's file (an APFS clone), so it takes only the space of what changed until either file is changed or deleted. On another drive it's a full copy.
+- A merge with every LoRA at weight 0 gives back the model's weights unchanged.
+- Some downloaded models keep their weights in a form that can't be written into (`krea_2_turbo_i8x.ckpt`, for one). **Merge** is turned off for them and the sheet says why; merge into the full-precision model instead.
+
 ## LoRAs
 
 Click **LoRAs** in the sidebar. **Family** filters the list by the model family each LoRA was made for. A LoRA imported for both MiniMax H3 Image and H3 video is listed under either family.
