@@ -57,6 +57,13 @@ nonisolated struct ModelTraits: Equatable {
   /// Ideogram 4.6 dev (`Ideogram46.isIdeogram46`), which MGK names "Ideogram 4" like 4.0.
   var isIdeogram46 = false
 
+  /// The selected scheduler, for Ideogram 4.6 dev's own schedule (`runsIdeogram46Schedule`).
+  var scheduler: Denoiser.Scheduler = .samplerDefault
+
+  /// Ideogram 4.6 dev on its own schedule, which follows the image size itself, so the engine
+  /// skips Resolution-Dependent Shift (`Ideogram46.usesOwnSchedule`).
+  var runsIdeogram46Schedule: Bool { isIdeogram46 && Ideogram46.usesOwnSchedule(sampler: sampler, scheduler: scheduler) }
+
   /// Whether the run would send reference images: the canvas in Edit or moodboard images, to a
   /// model that reads them (`CreateModel.sendsReferences`). Filled in only for Ideogram 4.6 dev,
   /// the one model whose settings depend on it; false for every other.
@@ -285,6 +292,9 @@ struct SettingDescriptor: Identifiable {
   /// isn't run with (the sampler, TeaCache, Stable Cascade); otherwise the model it does nothing on.
   func noEffectNote(_ traits: ModelTraits, modelName: String?) -> String {
     if section == .selfRefine, let reason = traits.selfRefineIgnored { return "Not run with \(reason)." }
+    if id == "resolutionDependentShift", traits.runsIdeogram46Schedule {
+      return "Not used with DDIM Trailing and the sampler's own schedule, which already follows the image size on this model."
+    }
     if id == "expandPromptToJson", traits.isIdeogram46 {
       return "Not used when editing: the expansion is for text to image, and an edit's prompt has a JSON form of its own."
     }
@@ -571,7 +581,7 @@ enum SettingsRegistry {
         "resolutionDependentShift", \.resolutionDependentShift, "Resolution-Dependent Shift",
         .sampling, "Scale the shift with image size. Off uses Shift as is.",
         applies: flow
-      ).withoutEffect { $0.isMiniMaxH3Image || $0.isIdeogram46 },
+      ).withoutEffect { $0.isMiniMaxH3Image || $0.runsIdeogram46Schedule },
       float(
         "shiftForAudio", \.shiftForAudio, "Audio Shift", .sampling,
         "Shifts the soundtrack's noise schedule, as Shift does the video's.", range: 0...12,

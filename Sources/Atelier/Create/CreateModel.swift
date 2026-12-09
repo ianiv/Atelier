@@ -1263,6 +1263,7 @@ final class CreateModel {
     traits.isRef2VA = videoModel?.takesReferences == true
     if let file = selectedModel, Ideogram46.isIdeogram46(file) {
       traits.isIdeogram46 = true
+      traits.scheduler = settings?.scheduler ?? .samplerDefault
       traits.sendsReferences = sendsReferences
     }
     return traits

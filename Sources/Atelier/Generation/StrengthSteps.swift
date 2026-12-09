@@ -32,9 +32,10 @@ nonisolated enum StrengthSteps {
   /// grids of HyperFlow H3 Flash, Würstchen, and samplers on manual timesteps or sigmas. MiniMax
   /// H3 Image's grids are counted (`FixedGrid.ddimTrailing`), shifted by Shift as the engine
   /// shifts them, and a `scheduler` other than the sampler's own counts on that schedule
-  /// (`Denoiser.ScheduledDiscretization`). Ideogram 4.6 dev's DDIM Trailing runs its logit-normal
-  /// schedule at the run's size (`Ideogram46.sigmas`), shifted by Shift, and never takes
-  /// Resolution-Dependent Shift.
+  /// (`Denoiser.ScheduledDiscretization`). Ideogram 4.6 dev with DDIM Trailing and the sampler's
+  /// own scheduler runs its logit-normal schedule at the run's size, shifted by Shift, without
+  /// Resolution-Dependent Shift (`Ideogram46.usesOwnSchedule`); otherwise it's counted as Ideogram
+  /// 4.0 is.
   static func start(
     model: String, sampler: DataModels.SamplerType, steps: Int, strength: Float, shift: Double,
     resolutionDependentShift: Bool, width: Int, height: Int, tile: (width: Int, height: Int)? = nil,
@@ -60,9 +61,11 @@ nonisolated enum StrengthSteps {
     case .ddpm(let ddpm): parameterization = .ddpm(ddpm)
     case .rf(let rf): parameterization = .rf(rf)
     }
-    let isIdeogram46 = Ideogram46.isIdeogram46(version: version, modifier: ModelZoo.modifierForModel(model))
+    let ownSchedule =
+      Ideogram46.isIdeogram46(version: version, modifier: ModelZoo.modifierForModel(model))
+        && Ideogram46.usesOwnSchedule(sampler: sampler, scheduler: scheduler)
     var runShift = shift
-    if resolutionDependentShift, !isIdeogram46,
+    if resolutionDependentShift, !ownSchedule,
        ModelZoo.isResolutionDependentShiftAvailable(version, isConsistencyModel: ModelZoo.isConsistencyModelForModel(model))
     {
       // In 64-pixel units, as `GenerationConfiguration.startWidth`.
@@ -74,7 +77,7 @@ nonisolated enum StrengthSteps {
       parameterization: parameterization, objective: ModelZoo.objectiveForModel(model), version: version,
       sampler: sampler, sampling: Sampling(steps: steps, shift: runShift), strength: strength,
       h3ImageGrids: h3ImageGrids,
-      logitNormalSigmas: isIdeogram46 ? Ideogram46.sigmas(steps: steps, width: width, height: height) : nil,
+      ideogram46Size: ownSchedule ? (width, height) : nil,
       scheduler: scheduler)
   }
 
@@ -129,12 +132,12 @@ nonisolated enum StrengthSteps {
   /// sampler but PLMS shares DDIM's; PLMS starts at a whole step (`PLMSSampler.timestep`).
   /// `h3ImageGrids` are a MiniMax H3 Image file's grids: DDIM Trailing samples them (trained, or
   /// the finest stretched) and Karras ends at their lowest nonzero sigma, as the engine does.
-  /// `logitNormalSigmas` are Ideogram 4.6 dev's (`Ideogram46.sigmas`, `steps + 1` of them), which
-  /// DDIM Trailing samples on its own schedule, with Shift applied on top as for any flow grid.
+  /// `ideogram46Size` is an Ideogram 4.6 dev run's output size, for a run on its own schedule
+  /// (`Ideogram46.usesOwnSchedule`), which Shift shifts as any flow schedule.
   static func start(
     parameterization: Denoiser.Parameterization, objective: Denoiser.Objective, version: ModelVersion,
     sampler: DataModels.SamplerType, sampling: Sampling, strength: Float, h3ImageGrids: [Int: [Double]]? = nil,
-    logitNormalSigmas: [Double]? = nil, scheduler: Denoiser.Scheduler = .samplerDefault
+    ideogram46Size: (width: Int, height: Int)? = nil, scheduler: Denoiser.Scheduler = .samplerDefault
   ) -> Start? {
     let strength = min(max(strength, 0), 1)
     // The ComfyUI samplers run the nearest Draw Things one on models that can't take them
@@ -143,7 +146,7 @@ nonisolated enum StrengthSteps {
     if sampler.comfySampler != nil, !LocalImageGenerator.runsComfySamplers(version) {
       return start(
         parameterization: parameterization, objective: objective, version: version, sampler: sampler.comfyFallback,
-        sampling: sampling, strength: strength, h3ImageGrids: h3ImageGrids, logitNormalSigmas: logitNormalSigmas,
+        sampling: sampling, strength: strength, h3ImageGrids: h3ImageGrids, ideogram46Size: ideogram46Size,
         scheduler: scheduler)
     }
     let scheduler = scheduler.resolved(for: parameterization, sampler: sampler.comfySampler)
@@ -161,8 +164,8 @@ nonisolated enum StrengthSteps {
         parameterization, objective: objective, scheduler: scheduler,
         sigmaGrid: version == .minimaxH3Image ? (h3ImageGrids.flatMap { grids in grids.keys.max().flatMap { grids[$0] } } ?? []) : []))
     }
-    if let sigmas = logitNormalSigmas, sampler == .dDIMTrailing, sigmas.count == sampling.steps + 1 {
-      return at(Denoiser.RFSigmaGridDiscretization(parameterization, objective: objective, grids: [sampling.steps: sigmas]))
+    if let size = ideogram46Size, Ideogram46.usesOwnSchedule(sampler: sampler, scheduler: scheduler) {
+      return at(Ideogram46.discretization(parameterization, objective: objective, width: size.width, height: size.height))
     }
     if let grids = h3ImageGrids, !grids.isEmpty {
       // LCM steps on the grid too (it ghosted on its own table).

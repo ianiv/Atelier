@@ -253,7 +253,7 @@ nonisolated enum ModelDefaults {
       solAttentionTau: 1, replacesCatalog: true, version: .minimaxH3Image),
     // Ideogram 4.6 dev, imported: distilled for 12 steps without CFG (`sampler_configs.py`'s
     // `V4_6_TURBO_12`, the only preset), Euler on its logit-normal schedule
-    // (`Ideogram46.sigmas`), which DDIM Trailing runs at Shift 1 and already moves with the
+    // (`Denoiser.LogitNormalDiscretization`), which DDIM Trailing runs at Shift 1 and already moves with the
     // image's size, so Resolution-Dependent Shift is off. Ideogram 4.0 files (no modifier) keep
     // MGK's catalog values.
     Fallback(

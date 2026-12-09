@@ -1,5 +1,6 @@
 @testable import Atelier
 @preconcurrency import DataModels
+@preconcurrency import Diffusion
 import Testing
 
 /// What the registry does to values however they arrive (typed, presets, saved steps and images,
@@ -63,7 +64,8 @@ struct SettingsRegistryTests {
   }
 
   /// Ideogram 4.6 dev reads as "Ideogram 4" (a modifier, not a version: `isIdeogram46`): no
-  /// Guidance (no CFG), Resolution-Dependent Shift disabled (its schedule follows the size itself),
+  /// Guidance (no CFG), Resolution-Dependent Shift disabled on its own schedule (DDIM Trailing with
+  /// the sampler's own scheduler, which follows the size itself) and enabled on any other,
   /// and Expand Prompt to JSON stays for text to image but is disabled for a run with references,
   /// whose prompt has its own JSON form. Ideogram 4.0 keeps all three.
   @Test func ideogram46Settings() throws {
@@ -77,6 +79,12 @@ struct SettingsRegistryTests {
     #expect(guidance.applies(ideogram40) && !guidance.applies(ideogram46))
     #expect(resolutionShift.applies(ideogram40) && resolutionShift.applies(ideogram46))
     #expect(!resolutionShift.hasNoEffect(ideogram40) && resolutionShift.hasNoEffect(ideogram46))
+    #expect(resolutionShift.noEffectNote(ideogram46, modelName: "Ideogram 4.6 dev").hasPrefix("Not used with DDIM Trailing"))
+    var otherSampler = ideogram46
+    otherSampler.sampler = .eulerATrailing
+    var otherScheduler = ideogram46
+    otherScheduler.scheduler = .karras
+    #expect(!resolutionShift.hasNoEffect(otherSampler) && !resolutionShift.hasNoEffect(otherScheduler))
     #expect(expand.applies(ideogram40) && expand.applies(ideogram46))
     #expect(!expand.hasNoEffect(ideogram46))
     var editing = ideogram46

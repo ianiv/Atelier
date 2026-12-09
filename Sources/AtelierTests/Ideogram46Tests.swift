@@ -8,11 +8,13 @@ import Testing
 /// Ideogram 4.6 dev's rules from Ideogram's reference pipeline (github.com/ideogram-oss/ideogram4.6):
 /// its schedule, reference sizes and size limits, and how Atelier tells it from 4.0. The expected
 /// values were worked out from the reference's formulas in plain Python (`statistics.NormalDist`
-/// for `ndtri`, checked against bisection on `math.erfc`), not with its torch code.
+/// for `ndtri`, checked against bisection on `math.erfc`), not with its torch code, and the
+/// schedule is the engine's (`Denoiser.LogitNormalDiscretization`), which the app runs and counts.
 @Suite(.tags(.smoke))
 struct Ideogram46Tests {
   /// `V4_6_TURBO_12` at 12 steps: 1 - `LogitNormalSchedule(mean: 1.25 + 0.25 ln(area / 512²),
-  /// std: 2.25)` over u from 1 to 0, clamped to logSNR -15...18 at both ends.
+  /// std: 2.25)` over u from 1 to 0, clamped to logSNR -15...18 at both ends. At Shift 1 the
+  /// discretization Strength counts on (`Ideogram46.discretization`) steps on exactly these.
   @Test func scheduleMatchesTheReference() {
     let expected: [(Int, [Double])] = [
       (1024, [
@@ -27,39 +29,49 @@ struct Ideogram46Tests {
       ]),
     ]
     for (side, sigmas) in expected {
-      let computed = Ideogram46.sigmas(steps: 12, width: side, height: side)
+      let computed = Denoiser.LogitNormalDiscretization.sigmas(
+        steps: 12, mean: Denoiser.LogitNormalDiscretization.ideogram4_6Mean(pixels: side * side),
+        std: Denoiser.LogitNormalDiscretization.ideogram4_6Std)
       #expect(computed.count == 13)
       for (index, (value, reference)) in zip(computed, sigmas).enumerated() {
         #expect(abs(value - reference) <= 1e-6, "\(side)² step \(index): \(value) vs \(reference)")
       }
+      let alphas = Ideogram46.discretization(.rf(.init()), objective: .u(conditionScale: 1000), width: side, height: side)
+        .alphasCumprod(steps: 12, shift: 1)
+      #expect(alphas.count == 13)
+      for (index, (alpha, reference)) in zip(alphas, sigmas).enumerated() {
+        #expect(abs(1 - alpha - reference) <= 1e-6, "\(side)² step \(index)")
+      }
     }
-    #expect(Ideogram46.sigmas(steps: 0, width: 1024, height: 1024).isEmpty)
   }
 
-  @Test func normalQuantileMatchesAS241() {
-    for (p, expected) in [
-      (0.975, 1.9599639845400534), (0.01, -2.3263478740408408), (0.5, 0.0), (1e-10, -6.361340902404057),
-      (0.9999999, 5.199337582290662),
-    ] {
-      #expect(abs(Ideogram46.normalQuantile(p) - expected) <= 1e-12, "\(p)")
-    }
-    #expect(Ideogram46.normalQuantile(0) == -.infinity && Ideogram46.normalQuantile(1) == .infinity)
+  /// As `LocalImageGenerator.usesIdeogram4_6Schedule`: DDIM Trailing with the sampler's own
+  /// scheduler only.
+  @Test func ownScheduleNeedsDDIMTrailingAndTheSamplersScheduler() {
+    #expect(Ideogram46.usesOwnSchedule(sampler: .dDIMTrailing, scheduler: .samplerDefault))
+    #expect(!Ideogram46.usesOwnSchedule(sampler: .eulerATrailing, scheduler: .samplerDefault))
+    #expect(!Ideogram46.usesOwnSchedule(sampler: .dDIMTrailing, scheduler: .karras))
+    #expect(!Ideogram46.usesOwnSchedule(sampler: nil, scheduler: .samplerDefault))
   }
 
   /// Strength's hint counts 4.6's DDIM Trailing steps on its own schedule: Strength 0.5 at 1024²
   /// falls between sigma 0.5197 (step 9) and 0.3589 (step 10).
   @Test func strengthCountsOnTheLogitNormalSchedule() throws {
-    let sigmas = Ideogram46.sigmas(steps: 12, width: 1024, height: 1024)
+    let size = (width: 1024, height: 1024)
     let start = try #require(StrengthSteps.start(
       parameterization: .rf(.init()), objective: .u(conditionScale: 1000), version: .ideogram4, sampler: .dDIMTrailing,
-      sampling: Sampling(steps: 12, shift: 1), strength: 0.5, logitNormalSigmas: sigmas))
+      sampling: Sampling(steps: 12, shift: 1), strength: 0.5, ideogram46Size: size))
     #expect(start.startStep > 9 && start.startStep < 10, "\(start.startStep)")
     #expect(abs(start.startStep - Float(9 + (0.5 - 0.5197326588872615) / (0.3589038469869118 - 0.5197326588872615))) < 0.01)
     // Other samplers aren't on it.
     let euler = try #require(StrengthSteps.start(
       parameterization: .rf(.init()), objective: .u(conditionScale: 1000), version: .ideogram4, sampler: .eulerATrailing,
-      sampling: Sampling(steps: 12, shift: 1), strength: 0.5, logitNormalSigmas: sigmas))
+      sampling: Sampling(steps: 12, shift: 1), strength: 0.5, ideogram46Size: size))
     #expect(abs(euler.startStep - 6) < 0.01)
+    let karras = try #require(StrengthSteps.start(
+      parameterization: .rf(.init()), objective: .u(conditionScale: 1000), version: .ideogram4, sampler: .dDIMTrailing,
+      sampling: Sampling(steps: 12, shift: 1), strength: 0.5, ideogram46Size: size, scheduler: .karras))
+    #expect(karras.startStep != start.startStep)
   }
 
   /// `_snap_reference_size`: down to 4,096² pixels when larger, sides floored to 32, at least 32.
