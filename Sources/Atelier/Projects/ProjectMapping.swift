@@ -154,6 +154,10 @@ nonisolated enum ProjectMapping {
     /// (`ProjectMapping.takesClipSound`), on or off. Draw Things has no such setting; a step without
     /// it was made before the setting existed, and Use Settings leaves the setting as it is.
     var useClipSound: Bool?
+    /// Keep Unchanged Pixels (`keep_unchanged_pixels`), for an Ideogram 4.6 dev step only
+    /// (`Ideogram46.isIdeogram46`), on or off. Draw Things has no such setting; a step without it
+    /// was made before the setting existed, and Use Settings leaves the setting as it is.
+    var keepUnchangedPixels: Bool?
     /// An input entry's moodboard clips and audio files (`moodboard_media`), where they sit among
     /// its images (`MoodboardMediaRecord`): the images are its moodboard rows, as Draw Things
     /// keeps them; these are Atelier's, which Draw Things has no rows for.
@@ -209,7 +213,7 @@ nonisolated enum ProjectMapping {
       edit: Edit.Record? = nil, depthMap: DepthMap.Record? = nil, entryKey: Int64? = nil, entryMask: CanvasMask? = nil,
       inputEntry: Bool? = nil, sketch: Bool? = nil, scheduler: String? = nil, media: Media.Record? = nil,
       selfRefine: SelfRefineRecord? = nil, emptyPictureSteps: Int? = nil, useClipSound: Bool? = nil,
-      moodboardMedia: [MoodboardMediaRecord]? = nil, ref2vaReferences: [Ref2VAReferenceRecord]? = nil,
+      keepUnchangedPixels: Bool? = nil, moodboardMedia: [MoodboardMediaRecord]? = nil, ref2vaReferences: [Ref2VAReferenceRecord]? = nil,
       size: [Int]? = nil, autoencoder: String? = nil, agentJobId: String? = nil
     ) {
       self.autoencoder = autoencoder
@@ -221,6 +225,7 @@ nonisolated enum ProjectMapping {
       self.selfRefine = selfRefine
       self.emptyPictureSteps = emptyPictureSteps
       self.useClipSound = useClipSound
+      self.keepUnchangedPixels = keepUnchangedPixels
       self.timings = timings
       self.duration = duration
       self.inputTensorId = inputTensorId
@@ -240,7 +245,7 @@ nonisolated enum ProjectMapping {
     private enum CodingKeys: String, CodingKey {
       case timings, duration, inputTensorId, parentTensorId, inputAudioId, refineRect, refineScale, refineOffset
       case refineMask, colorMatch, edit, depthMap, entryKey, entryMask, inputEntry, sketch, scheduler, media
-      case selfRefine, emptyPictureSteps, useClipSound, moodboardMedia, ref2vaReferences, size, autoencoder, agentJobId
+      case selfRefine, emptyPictureSteps, useClipSound, keepUnchangedPixels, moodboardMedia, ref2vaReferences, size, autoencoder, agentJobId
     }
 
     /// Lenient past `duration`: a key that doesn't read (written by a later version, say) is left
@@ -272,6 +277,7 @@ nonisolated enum ProjectMapping {
       selfRefine = lenient(SelfRefineRecord.self, .selfRefine).flatMap(\.validated)
       emptyPictureSteps = lenient(Int.self, .emptyPictureSteps).flatMap { (1...1_000).contains($0) ? $0 : nil }
       useClipSound = lenient(Bool.self, .useClipSound)
+      keepUnchangedPixels = lenient(Bool.self, .keepUnchangedPixels)
       // Read from a project file: each record checked, and no more than a board could hold.
       moodboardMedia = MoodboardMediaRecord.validated(lenient([LenientMediaRecord].self, .moodboardMedia)?.compactMap(\.record))
       ref2vaReferences = lenient([LenientReference].self, .ref2vaReferences).flatMap { list in
@@ -582,6 +588,7 @@ nonisolated enum ProjectMapping {
           && d.int("emptyPictureSteps", 0) > 0 ? min(d.int("emptyPictureSteps", 0), 1_000) : nil,
         useClipSound: takesClipSound(model: step.model, loras: d.objects("loras").compactMap { $0.string("file") })
           ? d.bool("useClipSound", true) : nil,
+        keepUnchangedPixels: Ideogram46.isIdeogram46(step.model) ? d.bool("keepUnchangedPixels", true) : nil,
         moodboardMedia: step.moodboardMedia.flatMap { $0.isEmpty ? nil : $0 },
         ref2vaReferences: step.ref2vaReferences.flatMap { $0.isEmpty ? nil : $0 },
         size: offGrid(width: d.int("width", 1024), height: d.int("height", 1024)),
@@ -802,6 +809,9 @@ nonisolated enum ProjectMapping {
     // nothing about it.
     if let useClipSound = profile?.useClipSound {
       dump["useClipSound"] = .bool(useClipSound)
+    }
+    if let keepUnchangedPixels = profile?.keepUnchangedPixels {
+      dump["keepUnchangedPixels"] = .bool(keepUnchangedPixels)
     }
     return dump
   }

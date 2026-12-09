@@ -2173,6 +2173,7 @@ nonisolated enum JSONValue: Codable, Hashable, Sendable {
       fields["solAttentionStart"] = JSONValue(configuration.solAttentionStart)
       fields["solAttentionTau"] = JSONValue(configuration.solAttentionTau)
       fields["useClipSound"] = .bool(configuration.useClipSound)
+      fields["keepUnchangedPixels"] = .bool(configuration.keepUnchangedPixels)
       fields["autoencoder"] = configuration.autoencoder.map(JSONValue.string) ?? .null
       return fields
     }

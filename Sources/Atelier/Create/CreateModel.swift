@@ -1070,6 +1070,18 @@ final class CreateModel {
   /// run on no text at all, and an edit or a video may need none.
   var canGenerate: Bool {
     !isLoadingModel && selectedModel != nil && settings != nil && runTargetProblem == nil && referenceVideoProblem == nil
+      && ideogram46Problem == nil
+  }
+
+  /// Why Generate can't run Ideogram 4.6 dev as the screen is now: the output size, or the
+  /// references it would send (the canvas at the output size, then the moodboard images), outside
+  /// what the model takes (`Ideogram46.checkSizes`). Nil for other models.
+  var ideogram46Problem: String? {
+    guard let file = selectedModel, let settings, Ideogram46.isIdeogram46(file) else { return nil }
+    let canvas = sendsCanvas ? [(width: settings.width, height: settings.height)] : []
+    let board = usesReferences ? moodboard.references.map { (width: $0.image.width, height: $0.image.height) } : []
+    return Ideogram46.problem(width: settings.width, height: settings.height, references: canvas + board)?
+      .localizedDescription
   }
 
   var style: Style? { styles?.style(id: styleID) ?? remoteStyles.style(id: styleID) }
@@ -1265,6 +1277,7 @@ final class CreateModel {
       traits.isIdeogram46 = true
       traits.scheduler = settings?.scheduler ?? .samplerDefault
       traits.sendsReferences = sendsReferences
+      traits.sendsCanvas = usesReferences && sendsCanvas
     }
     return traits
   }
@@ -1273,9 +1286,12 @@ final class CreateModel {
   /// model that reads them (`usesReferences`), as `screenRequest` builds the run.
   var sendsReferences: Bool {
     guard usesReferences else { return false }
-    if effectiveCanvasMode == .edit, canvasClip == nil, canvasSource != nil { return true }
+    if sendsCanvas { return true }
     return moodboard.items.contains { $0.isImage && $0.weight > 0 }
   }
+
+  /// Whether Generate would send the canvas: Edit, with an image (not a clip) on the canvas.
+  var sendsCanvas: Bool { effectiveCanvasMode == .edit && canvasClip == nil && canvasSource != nil }
 
   /// Whether the model (or one of its LoRAs) reads the canvas and moodboard as reference images:
   /// edit models, the FLUX.2 family and Qwen Image 2.1. ModelZoo knows a community model once its
@@ -2909,6 +2925,7 @@ final class CreateModel {
     // agent's run from the screen has done before taking it).
     // The project and its step as the call found them: a switch while the entries are written
     // mustn't send the job into the project opened meanwhile.
+    if let problem = Ideogram46.problem(request) { throw problem }
     let name = project ?? history.project.name
     var current = history.currentTensorId
     if !detached {

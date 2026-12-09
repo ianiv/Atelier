@@ -22,6 +22,10 @@ nonisolated struct PipelineConfiguration: Sendable {
   /// clips brought their sound. Not an engine setting: Atelier reads the soundtrack or leaves it
   /// out (`CreateModel.run`).
   var useClipSound = true
+  /// Ideogram 4.6 dev editing the canvas: put back the pixels the edit didn't change
+  /// (`Ideogram46.keepingUnchangedPixels`, a port of the reference pipeline's snapback.py, which
+  /// it runs by default). Not an engine setting: Atelier applies it to the decoded image.
+  var keepUnchangedPixels = true
   /// A VAE file to decode (and, when it has an encoder, encode) with in place of the model's own;
   /// nil is the model's. A run turns it into the engine's `autoencoderForDecoding` /
   /// `autoencoderForEncoding` after checking it fits (`VAEChoices.override`).
@@ -68,6 +72,10 @@ nonisolated struct ModelTraits: Equatable {
   /// model that reads them (`CreateModel.sendsReferences`). Filled in only for Ideogram 4.6 dev,
   /// the one model whose settings depend on it; false for every other.
   var sendsReferences = false
+
+  /// Whether the run would send the canvas as a reference (Edit, with an image on the canvas).
+  /// Filled in only for Ideogram 4.6 dev, as `sendsReferences`.
+  var sendsCanvas = false
 
   init(_ model: MediaGenerationResolvedModel?, sampler: SamplerType? = nil, teaCache: Bool = false) {
     self.init(version: model?.version ?? "", sampler: sampler, teaCache: teaCache)
@@ -294,6 +302,9 @@ struct SettingDescriptor: Identifiable {
     if section == .selfRefine, let reason = traits.selfRefineIgnored { return "Not run with \(reason)." }
     if id == "resolutionDependentShift", traits.runsIdeogram46Schedule {
       return "Not used with DDIM Trailing and the sampler's own schedule, which already follows the image size on this model."
+    }
+    if id == "keepUnchangedPixels" {
+      return "Used only when editing the canvas: the pixels are put back from the canvas image."
     }
     if id == "expandPromptToJson", traits.isIdeogram46 {
       return "Not used when editing: the expansion is for text to image, and an edit's prompt has a JSON form of its own."
@@ -806,6 +817,13 @@ enum SettingsRegistry {
         "maskBlurOutset", \.maskBlurOutset, "Mask Blur Outset", .imageToImage,
         "Grow (or shrink) the mask before blurring, in pixels.", range: -100...100,
         keywords: ["inpaint"]),
+      toggle(
+        "keepUnchangedPixels", \.keepUnchangedPixels, "Keep Unchanged Pixels", .imageToImage,
+        "After an edit of the canvas, the pixels the edit didn't change are put back from the canvas "
+          + "image, so they stay exactly as they were; changed areas blend into them over about 60 "
+          + "pixels. Off, the whole image is as the model made it.",
+        keywords: ["snapback", "edit", "preserve", "restore"], applies: { $0.isIdeogram46 }
+      ).withoutEffect { !$0.sendsCanvas },
       toggle(
         "preserveOriginalAfterInpaint", \.preserveOriginalAfterInpaint,
         "Preserve Original After Inpaint", .imageToImage,

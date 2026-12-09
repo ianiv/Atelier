@@ -1,8 +1,11 @@
 @testable import Atelier
+import CoreGraphics
 @preconcurrency import DataModels
 @preconcurrency import Diffusion
+import Foundation
 @preconcurrency import ModelZoo
 @preconcurrency import NNC
+import ProjectFormat
 import Testing
 
 /// Ideogram 4.6 dev's rules from Ideogram's reference pipeline (github.com/ideogram-oss/ideogram4.6):
@@ -172,5 +175,135 @@ struct Ideogram46Tests {
     #expect(codec("ada_ln_2-5-0", [4608, 512]) == [.q8p, .ezm7])
     #expect(codec("final_ada_ln-0-0", [4608, 512]) == [.q8p, .ezm7])
     #expect(codec("attention_norm1-0-0", [4608]) == .ezm7)
+  }
+
+  /// A model file this device doesn't have, made an Ideogram 4.6 dev one (`.ideogram4` with
+  /// `.kontext`) for `RemoteModelTraits`, as a server's would be.
+  static func ideogram46File() -> String {
+    let file = "check_only_ideogram46_\(UUID().uuidString).ckpt"
+    RemoteModelTraits.remember(
+      models: [
+        file: RemoteModelTraits(
+          version: ModelVersion.ideogram4.rawValue, modifier: SamplerModifier.kontext.rawValue, framesPerSecond: 0,
+          audioSampleRate: 0)
+      ],
+      loras: [:])
+    return file
+  }
+
+  static func image(width: Int, height: Int, alpha: UInt8 = 255) -> CGImage {
+    let pixels = [UInt8]((0..<width * height).flatMap { [UInt8($0 % 251), UInt8($0 / 7 % 253), 90, alpha] })
+    let provider = CGDataProvider(data: Data(pixels) as CFData)!
+    return CGImage(
+      width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+      bitmapInfo: CGBitmapInfo(rawValue: (alpha == 255 ? CGImageAlphaInfo.noneSkipLast : .last).rawValue),
+      provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)!
+  }
+
+  /// A run's references are the canvas, at the output size, then the moodboard images; a job is
+  /// refused before it's queued when they or the output break the model's limits. Other models,
+  /// and jobs that don't run the model, are never refused for it.
+  @Test func runsAreCheckedBeforeTheyQueue() async throws {
+    let file = Self.ideogram46File()
+    var configuration = try await RemoteBackend.blankConfiguration(for: file)
+    configuration.width = 4096
+    configuration.height = 4096
+    var request = GenerationEngine.Request(model: file, prompt: "p", negativePrompt: "", seed: 1, configuration: configuration)
+    #expect(Ideogram46.problem(request) == nil)
+    request.canvas = Self.image(width: 64, height: 64)
+    request.moodboard = [.init(image: Self.image(width: 1536, height: 1536), weight: 1)]
+    // 16,384 for the canvas and 2,304 for the board image.
+    #expect(Ideogram46.problem(request) == nil)
+    request.moodboard.append(.init(image: Self.image(width: 1536, height: 1024), weight: 1))
+    // 20,224 with a 1,536 for it, still in.
+    #expect(Ideogram46.problem(request) == nil)
+    request.moodboard.append(.init(image: Self.image(width: 1024, height: 512), weight: 1))
+    #expect(Ideogram46.problem(request) == .tooManyReferenceTokens(tokens: 20736, images: 4))
+    request.configuration.width = 128
+    #expect(Ideogram46.problem(request) == .outputSize(width: 128, height: 4096))
+    request.upscale = ClipUpscale(method: .system, scale: 2, sourceTensorId: 1)
+    #expect(Ideogram46.problem(request) == nil)
+    var other = GenerationEngine.Request(model: "flux_2_klein_4b_q8p.ckpt", prompt: "p", negativePrompt: "", seed: 1, configuration: configuration)
+    other.configuration.width = 128
+    #expect(Ideogram46.problem(other) == nil)
+  }
+
+  /// Moodboard images go to the engine already on the reference grid, resized as Pillow's bicubic.
+  @Test func moodboardImagesArePreSnapped() throws {
+    let snapped = Ideogram46.snappedReference(Self.image(width: 1000, height: 750))
+    #expect(snapped.width == 992 && snapped.height == 736)
+    let source = Self.image(width: 1024, height: 768)
+    #expect(Ideogram46.snappedReference(source) === source)
+    let pixels = try #require(Ideogram46.rgb8(Self.image(width: 100, height: 70)))
+    let resized = try #require(Ideogram46.rgb8(Ideogram46.snappedReference(Self.image(width: 100, height: 70))))
+    #expect(resized.rgb == Resample.resizeRGB8(pixels.rgb, width: 100, height: 70, toWidth: 96, height: 64))
+  }
+
+  /// Keep Unchanged Pixels runs on a 4.6 edit of an opaque canvas the output's size, with no
+  /// mask, when it's on; never otherwise.
+  @Test func snapbackRunsOnlyOnCanvasEdits() async throws {
+    let file = Self.ideogram46File()
+    var configuration = try await RemoteBackend.blankConfiguration(for: file)
+    configuration.width = 64
+    configuration.height = 64
+    var request = GenerationEngine.Request(model: file, prompt: "p", negativePrompt: "", seed: 1, configuration: configuration)
+    let canvas = Self.image(width: 64, height: 64)
+    var output = Tensor<FloatType>(.CPU, .NHWC(1, 64, 64, 3))
+    let reference = try #require(Ideogram46.rgb8(canvas)).rgb
+    // The canvas, a little brighter: under the threshold everywhere, so it all comes back.
+    for i in 0..<reference.count { output[0, i / 192, i / 3 % 64, i % 3] = FloatType(Float(min(Int(reference[i]) + 5, 255)) / 127.5 - 1) }
+    #expect(Ideogram46.keepingUnchangedPixels(output, of: request) == nil)
+    request.canvas = canvas
+    let kept = try #require(Ideogram46.keepingUnchangedPixels(output, of: request))
+    let back = (0..<reference.count).map { UInt8(clamping: Int(((Float(kept[0, $0 / 192, $0 / 3 % 64, $0 % 3]) + 1) * 127.5).rounded())) }
+    #expect(back == reference)
+    request.configuration.keepUnchangedPixels = false
+    #expect(Ideogram46.keepingUnchangedPixels(output, of: request) == nil)
+    request.configuration.keepUnchangedPixels = true
+    request.mask = Data([0])
+    #expect(Ideogram46.keepingUnchangedPixels(output, of: request) == nil)
+    request.mask = nil
+    request.canvas = Self.image(width: 64, height: 64, alpha: 128)
+    #expect(Ideogram46.keepingUnchangedPixels(output, of: request) == nil)
+    request.canvas = Self.image(width: 128, height: 64)
+    #expect(Ideogram46.keepingUnchangedPixels(output, of: request) == nil)
+  }
+
+  /// An Image to Image toggle for 4.6 only, on by default, disabled unless the run edits the
+  /// canvas; it travels in settings dumps and in the step's profile, for 4.6 steps only.
+  @MainActor @Test func keepUnchangedPixelsSetting() async throws {
+    let setting = try #require(SettingsRegistry.byID["keepUnchangedPixels"])
+    #expect(setting.section == .imageToImage)
+    var traits = ModelTraits(version: "Ideogram 4")
+    #expect(!setting.applies(traits))
+    traits.isIdeogram46 = true
+    #expect(setting.applies(traits) && setting.hasNoEffect(traits))
+    traits.sendsReferences = true
+    traits.sendsCanvas = true
+    #expect(!setting.hasNoEffect(traits))
+    #expect(InspectorLayout.standard.isShown("keepUnchangedPixels"))
+
+    let file = Self.ideogram46File()
+    var configuration = try await RemoteBackend.blankConfiguration(for: file)
+    #expect(setting.get(configuration) == .bool(true))
+    setting.set(&configuration, .bool(false))
+    #expect(JSONValue.fields(of: configuration)["keepUnchangedPixels"] == .bool(false))
+    var restored = try await RemoteBackend.blankConfiguration(for: file)
+    SettingsRegistry.apply(dump: JSONValue.fields(of: configuration), to: &restored)
+    #expect(!restored.keepUnchangedPixels)
+
+    var step = ProjectMapping.Step(
+      lineage: 2, logicalTime: 3, model: file, prompt: "p", negativePrompt: "n", seed: 7, tensorId: 100, previewId: 200,
+      wallClock: 300, generationTime: 1.5, reason: .generate)
+    for value in [true, false] {
+      let node = ProjectMapping.node(for: step, settings: ["keepUnchangedPixels": .bool(value)])
+      #expect(ProjectMapping.Profile(node.profileData)?.keepUnchangedPixels == value)
+      #expect(ProjectMapping.dump(of: node)["keepUnchangedPixels"] == .bool(value))
+    }
+    step.model = "model.ckpt"
+    let node = ProjectMapping.node(for: step, settings: ["keepUnchangedPixels": .bool(false)])
+    #expect(ProjectMapping.Profile(node.profileData)?.keepUnchangedPixels == nil)
+    #expect(ProjectMapping.dump(of: node)["keepUnchangedPixels"] == nil)
   }
 }

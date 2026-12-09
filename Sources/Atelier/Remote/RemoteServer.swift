@@ -741,6 +741,7 @@ final class RemoteServer {
       engineRequest.moodboard = inputs.moodboard
       engineRequest.audio = inputs.audio
       engineRequest.upscale = request.upscale
+      if let problem = Ideogram46.problem(engineRequest) { throw RemoteError.server(problem.localizedDescription) }
       // Made into the engine's tensor now, so the queued job holds that rather than the images.
       if let frames = inputs.referenceVideo {
         guard var reference = ReferenceVideo(frames: frames).withTensor() else {

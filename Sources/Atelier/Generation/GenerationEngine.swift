@@ -363,6 +363,12 @@ actor GenerationEngine {
     if request.referenceVideo != nil || !request.references.isEmpty {
       throw MediaGenerationKitError.generationFailed("This model can't take a reference video here.")
     }
+    // Ideogram 4.6 dev's limits, which the engine doesn't check: Generate, agents and servers
+    // refuse such a job before it's queued, but a queued one can still reach here.
+    if let problem = Ideogram46.problem(request) {
+      throw MediaGenerationKitError.generationFailed(problem.localizedDescription)
+    }
+    let isIdeogram46 = Ideogram46.isIdeogram46(request.model)
     pipeline.configuration = request.configuration.base
     pipeline.configuration.seed = request.seed
     // The engine's expansion writes the text-to-image JSON; an Ideogram 4.6 edit's prompt has its
@@ -387,7 +393,10 @@ actor GenerationEngine {
       if let mask = request.mask { inputs.append(MediaGenerationPipeline.data(mask).mask()) }
     }
     for reference in request.moodboard {
-      guard let png = ImageTensor.png(reference.image) else { throw ProjectError.badImage }
+      // MGK passes moodboard images on at their own size. The canvas is already on Ideogram 4.6's
+      // grid: MGK draws it at the output size, a multiple of 64.
+      let image = isIdeogram46 ? Ideogram46.snappedReference(reference.image) : reference.image
+      guard let png = ImageTensor.png(image) else { throw ProjectError.badImage }
       inputs.append(MediaGenerationPipeline.data(png).moodboard())
     }
     let results = try await pipeline.generate(
@@ -407,6 +416,9 @@ actor GenerationEngine {
       return Output(
         frames: results.flatMap { Self.frames(of: $0.tensor) },
         framesPerSecond: Self.framesPerSecond(video, request.configuration))
+    }
+    if isIdeogram46, let kept = Ideogram46.keepingUnchangedPixels(ImageTensor.rgb(results[0].tensor), of: request) {
+      return Output(frames: [kept])
     }
     return Output(frames: [results[0].tensor])
   }

@@ -55,7 +55,7 @@ Sources/Atelier/Create/      | CanvasDropTests,CanvasPaintTests,CanvasRefineTest
 Sources/Atelier/Create/AutoMask/ | AutoMaskTests,MaskMemoryTests,SAMFolderTests,FaceFinderTests | --automask-check
 Sources/Atelier/Edit/        | GrainTests,EditPipelineTests,EditRenderCancelTests,EditRenderLaneTests,EditRenderLoopTests,LUTTests,EditJobTests,EditProjectDataTests,EditModelTests,HealTests,HealStrokesTests,HealSolverTests,CropTests | --edit-screen-check,--edit-tools-check,--grain-reference,--edit-render-bench,--edit-ui-bench
 Sources/AtelierTests/Fixtures/grain-parity/ | GrainTests |
-Sources/Atelier/Generation/  | EightBitSHRepairTests,Ideogram46Tests,ModelFileChecksTests,StrengthStepsTests,ReferenceVideoTests,Ref2VAReferencesTests,ScheduleTests,ComfySamplerTests,ModelsLookupOrderTests,RefinerKickInTests,RefinerModelSwitchTests,PreviewDecoderTests,AutomationSamplerTests,SelfRefineTests | --engine-check,--generate,--reuse
+Sources/Atelier/Generation/  | EightBitSHRepairTests,Ideogram46Tests,SnapbackTests,ModelFileChecksTests,StrengthStepsTests,ReferenceVideoTests,Ref2VAReferencesTests,ScheduleTests,ComfySamplerTests,ModelsLookupOrderTests,RefinerKickInTests,RefinerModelSwitchTests,PreviewDecoderTests,AutomationSamplerTests,SelfRefineTests | --engine-check,--generate,--reuse
 Sources/Atelier/Generation/Ref2VAReferences.swift | Ref2VAReferencesTests,ReferenceVideoTests | --reference-video-check
 Sources/Atelier/Generation/ReferenceVideo.swift | ReferenceVideoTests,RemoteReferenceVideoTests,MediaReferenceTests | --reference-video-check
 Sources/Atelier/Generation/VAE | VAEArchitectureTests,VAEChoicesTests,RemoteReferenceVideoTests | --vae-check

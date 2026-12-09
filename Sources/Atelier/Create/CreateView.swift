@@ -1349,7 +1349,7 @@ struct StatusBar: View {
           Label(problem, systemImage: "info.circle")
             .foregroundStyle(.secondary)
             .lineLimit(2)
-        } else if let problem = model.referenceVideoProblem {
+        } else if let problem = model.referenceVideoProblem ?? model.ideogram46Problem {
           Label(problem, systemImage: "info.circle")
             .foregroundStyle(.secondary)
             .lineLimit(2)
@@ -1751,7 +1751,7 @@ struct PromptComposer: View {
           Label("Generate", systemImage: model.isRunning ? "text.badge.plus" : "sparkles")
         }
         .labelStyle(.iconOnly)
-        .help(model.referenceVideoProblem ?? (model.isRunning ? "Add to Queue (⌘↩)" : "Generate (⌘↩)"))
+        .help(model.referenceVideoProblem ?? model.ideogram46Problem ?? (model.isRunning ? "Add to Queue (⌘↩)" : "Generate (⌘↩)"))
         .buttonStyle(.glassProminent)
         .keyboardShortcut(.return, modifiers: .command)
         .disabled(!model.canPressGenerate)

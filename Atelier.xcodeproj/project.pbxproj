@@ -71,6 +71,7 @@
 		B7A1F0C2B3D4A59687786205 /* ValueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7A1F0C2B3D4A59687786305 /* ValueTests.swift */; };
 		5A7E2C1B9D3F4E6A8B0C1D23 /* StrengthStepsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A7E2C1B9D3F4E6A8B0C1D24 /* StrengthStepsTests.swift */; };
 		1D46A0000000000000000003 /* Ideogram46Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D46A0000000000000000004 /* Ideogram46Tests.swift */; };
+		1D46A0000000000000000007 /* SnapbackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D46A0000000000000000008 /* SnapbackTests.swift */; };
 		29C2FFC519C54E39BED14367 /* VAEArchitectureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4E9B847271C43A1BD271AE8 /* VAEArchitectureTests.swift */; };
 		9A92E1949BD542209F4B0A9E /* VAEChoicesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C46792824394414FA1845E71 /* VAEChoicesTests.swift */; };
 		B3A5E1F70C2D4A6B8E9F1A01 /* SettingsRegistryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3A5E1F70C2D4A6B8E9F1A02 /* SettingsRegistryTests.swift */; };
@@ -264,6 +265,7 @@
 		A7E1C0D2B3F4A5B6C7D8E9F0 /* GenerationTimings.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8F2D1E3C4A5B6C7D8E9F0A1 /* GenerationTimings.swift */; };
 		5A7E2C1B9D3F4E6A8B0C1D21 /* StrengthSteps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A7E2C1B9D3F4E6A8B0C1D22 /* StrengthSteps.swift */; };
 		1D46A0000000000000000001 /* Ideogram46.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D46A0000000000000000002 /* Ideogram46.swift */; };
+		1D46A0000000000000000005 /* Snapback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D46A0000000000000000006 /* Snapback.swift */; };
 		935A3787EDBC42D9A94FB320 /* VAESignature.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A30BF5CDC4447D38CF72607 /* VAESignature.swift */; };
 		3FD06EA0425D4ACE893E61D2 /* VAEArchitecture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E2B15E0008942AC81BE2D1E /* VAEArchitecture.swift */; };
 		EDDFC7FDC7984317A7A776B9 /* VAEChoices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5855459D4A3B4E3D855EDB51 /* VAEChoices.swift */; };
@@ -517,6 +519,7 @@
 		B7A1F0C2B3D4A59687786305 /* ValueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ValueTests.swift; sourceTree = "<group>"; };
 		5A7E2C1B9D3F4E6A8B0C1D24 /* StrengthStepsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrengthStepsTests.swift; sourceTree = "<group>"; };
 		1D46A0000000000000000004 /* Ideogram46Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Ideogram46Tests.swift; sourceTree = "<group>"; };
+		1D46A0000000000000000008 /* SnapbackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapbackTests.swift; sourceTree = "<group>"; };
 		F4E9B847271C43A1BD271AE8 /* VAEArchitectureTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VAEArchitectureTests.swift; sourceTree = "<group>"; };
 		C46792824394414FA1845E71 /* VAEChoicesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VAEChoicesTests.swift; sourceTree = "<group>"; };
 		B3A5E1F70C2D4A6B8E9F1A02 /* SettingsRegistryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsRegistryTests.swift; sourceTree = "<group>"; };
@@ -706,6 +709,7 @@
 		B8F2D1E3C4A5B6C7D8E9F0A1 /* GenerationTimings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GenerationTimings.swift; sourceTree = "<group>"; };
 		5A7E2C1B9D3F4E6A8B0C1D22 /* StrengthSteps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrengthSteps.swift; sourceTree = "<group>"; };
 		1D46A0000000000000000002 /* Ideogram46.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Ideogram46.swift; sourceTree = "<group>"; };
+		1D46A0000000000000000006 /* Snapback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Snapback.swift; sourceTree = "<group>"; };
 		3A30BF5CDC4447D38CF72607 /* VAESignature.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VAESignature.swift; sourceTree = "<group>"; };
 		5E2B15E0008942AC81BE2D1E /* VAEArchitecture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VAEArchitecture.swift; sourceTree = "<group>"; };
 		5855459D4A3B4E3D855EDB51 /* VAEChoices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VAEChoices.swift; sourceTree = "<group>"; };
@@ -1115,6 +1119,7 @@
 				B8F2D1E3C4A5B6C7D8E9F0A1 /* GenerationTimings.swift */,
 				5A7E2C1B9D3F4E6A8B0C1D22 /* StrengthSteps.swift */,
 				1D46A0000000000000000002 /* Ideogram46.swift */,
+				1D46A0000000000000000006 /* Snapback.swift */,
 				3A30BF5CDC4447D38CF72607 /* VAESignature.swift */,
 				5E2B15E0008942AC81BE2D1E /* VAEArchitecture.swift */,
 				5855459D4A3B4E3D855EDB51 /* VAEChoices.swift */,
@@ -1384,6 +1389,7 @@
 				B7A1F0C2B3D4A59687786305 /* ValueTests.swift */,
 				5A7E2C1B9D3F4E6A8B0C1D24 /* StrengthStepsTests.swift */,
 				1D46A0000000000000000004 /* Ideogram46Tests.swift */,
+				1D46A0000000000000000008 /* SnapbackTests.swift */,
 				F4E9B847271C43A1BD271AE8 /* VAEArchitectureTests.swift */,
 				C46792824394414FA1845E71 /* VAEChoicesTests.swift */,
 				B3A5E1F70C2D4A6B8E9F1A02 /* SettingsRegistryTests.swift */,
@@ -1844,6 +1850,7 @@
 				A7E1C0D2B3F4A5B6C7D8E9F0 /* GenerationTimings.swift in Sources */,
 				5A7E2C1B9D3F4E6A8B0C1D21 /* StrengthSteps.swift in Sources */,
 				1D46A0000000000000000001 /* Ideogram46.swift in Sources */,
+				1D46A0000000000000000005 /* Snapback.swift in Sources */,
 				935A3787EDBC42D9A94FB320 /* VAESignature.swift in Sources */,
 				3FD06EA0425D4ACE893E61D2 /* VAEArchitecture.swift in Sources */,
 				EDDFC7FDC7984317A7A776B9 /* VAEChoices.swift in Sources */,
@@ -2064,6 +2071,7 @@
 				B7A1F0C2B3D4A59687786205 /* ValueTests.swift in Sources */,
 				5A7E2C1B9D3F4E6A8B0C1D23 /* StrengthStepsTests.swift in Sources */,
 				1D46A0000000000000000003 /* Ideogram46Tests.swift in Sources */,
+				1D46A0000000000000000007 /* SnapbackTests.swift in Sources */,
 				29C2FFC519C54E39BED14367 /* VAEArchitectureTests.swift in Sources */,
 				9A92E1949BD542209F4B0A9E /* VAEChoicesTests.swift in Sources */,
 				B3A5E1F70C2D4A6B8E9F1A01 /* SettingsRegistryTests.swift in Sources */,

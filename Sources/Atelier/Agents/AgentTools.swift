@@ -627,7 +627,7 @@ final class AgentTools {
           "strength": ["type": "number", "description": "How much of input_image to change, 0–1, for models that don't take references. 1 ignores the image."],
           "reference_images": [
             "type": "array",
-            "description": "Reference (moodboard) images: paths or data: URLs, or {\"image\": …, \"weight\": 0–1}.",
+            "description": "Reference (moodboard) images: paths or data: URLs, or {\"image\": …, \"weight\": 0–1}. Edit models number them after input_image: input_image is image 1, these image 2 on (image 1 on without input_image). Ideogram 4.6 dev takes at most 20,480 reference tokens in all (one per 32 × 32 pixels; input_image counts at the output size) and refuses the run before it's queued past that.",
             "items": [
               "anyOf": [
                 ["type": "string"],
@@ -1326,6 +1326,7 @@ final class AgentTools {
     }
     // As Generate is disabled for it: a reference video the settings can't take.
     if let problem = create.referenceVideoProblem { throw ToolError(problem + " Change it with set_create_screen.") }
+    if let problem = create.ideogram46Problem { throw ToolError(problem + " Change it with set_create_screen.") }
     // The screen's VAE, as the run would refuse it once its turn came, before anything is written.
     if let settings = create.settings, let model = create.selectedModel {
       try await checkVAE(settings, model: model, target: create.runTarget)

@@ -53,7 +53,7 @@ struct InspectorLayout: Codable, Hashable, Identifiable {
       "emptyPictureSteps",
       "seedMode", "speedUpWithGuidanceEmbed", "guidanceEmbed", "hiresFix", "hiresFixWidth",
       "hiresFixHeight", "hiresFixStrength", "refinerModel", "refinerStart", "upscaler",
-      "numFrames", "fps", "useClipSound", "strength", "teaCache", "teaCacheThreshold", "usesSolAttention",
+      "numFrames", "fps", "useClipSound", "strength", "keepUnchangedPixels", "teaCache", "teaCacheThreshold", "usesSolAttention",
       "cfgZeroStar",
       "cfgZeroInitSteps", "selfRefine", "selfRefineStart", "selfRefineEnd", "selfRefineSubsteps",
     ],
