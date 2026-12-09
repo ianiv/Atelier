@@ -9,7 +9,7 @@
   import Synchronization
 
   /// `--merge-lora-check --model FILE (--lora FILE[:W] | --lora-source FILE[:W])… --project NAME [--steps N]
-  /// [--width 512 --height 512] [--expect-db 30] [--prompt TEXT] [--precision-report] [--snapshot-dir D] [--quit]`
+  /// [--width 512 --height 512] [--expect-db 30] [--prompt TEXT] [--zero-image] [--precision-report] [--snapshot-dir D] [--quit]`
   /// checks Merge LoRAs into a Model end to end on real files, as PASS/FAIL lines.
   ///
   /// It works in a new temporary folder, added to the models folders for this run only (never the
@@ -19,12 +19,16 @@
   /// cancelled at once leaves nothing; the merge runs through `ModelLibrary.startMerge`, as the
   /// sheet starts it, into the temporary folder, logging its time and peak memory; the file is
   /// within 5% of the estimate, listed with its `atelier_merge` recipe and the base's family, and
-  /// offered in Create; from the model's default settings (`--steps` overrides its steps) at one
-  /// seed, the merged model without LoRAs makes nearly the same image as the base with them (PSNR
-  /// at least `--expect-db`, 30 by default) and is closer to it than the base alone is; a merge
-  /// cancelled partway leaves no file; a merge at weight 0 of a sample
-  /// of the weights gives them back as they were. `-performance.merge_lora 1` makes the
-  /// runtime side merge its LoRAs at load, for comparing the two merges.
+  /// offered in Create; with the base's default settings for every image (`--steps` overrides its
+  /// steps) at one seed, the merged model without LoRAs makes nearly the same image as the base
+  /// with them (PSNR at least `--expect-db`: 30 by default, 18 for a quantized base's mixed
+  /// output) and is closer to it than the base alone is; loading it leaves a merged file whose
+  /// base keeps its weights in `-tensordata` as it was, with JIT Weights Loading too; a merge
+  /// cancelled partway leaves no file; a merge at
+  /// weight 0 of a sample of the weights gives them back as they were. `--zero-image` also merges
+  /// the whole model at weight 0 and expects the base alone's image from it (PSNR at least
+  /// `--expect-db`). `-performance.merge_lora 1` makes the runtime side merge its LoRAs at load,
+  /// for comparing the two merges.
   ///
   /// `--precision-report` (for a quantized base) prints, for a sample of the merged weights, how
   /// much of each change (Δ) survives three ways of storing it: full precision (what the merge
@@ -163,7 +167,9 @@
         let steps = value("--steps").flatMap(Int.init)
         let width = value("--width").flatMap(Int.init) ?? 512
         let height = value("--height").flatMap(Int.init) ?? 512
-        let expected = value("--expect-db").flatMap(Double.init) ?? 30
+        // A quantized base's mixed output computes its changed weights in FP16 where the base runs
+        // them quantized, which alone takes MiniMax H3 Image 8-bit SH to about 21 dB at weight 0.
+        let expected = value("--expect-db").flatMap(Double.init) ?? (preflight.output == .mixed ? 18 : 30)
         let triggers = loras.compactMap { lora in library.loras.first { $0.file == lora.file }?.prefix }.filter { !$0.isEmpty }
         model.seed = 1_234
         model.seedLocked = true
@@ -174,18 +180,22 @@
         log("Merge LoRA setting: \(PerformanceSetting.mergeLoRA.value.map { $0 == 0 ? "off" : "on" } ?? "Automatic")")
         // Every run uses the settings of the first, the base's defaults (with its default preset),
         // changing only the model and the LoRAs: a merged file has no default preset of its own.
+        // They're copied setting by setting onto the model's own configuration, which names the
+        // model the run loads.
         var shared: PipelineConfiguration?
         @MainActor func run(_ label: String, file: String, loras: [ModelLibrary.MergeLoRA]) async -> CGImage? {
           await select(file, in: model)
-          if shared == nil {
-            model.resetToModelDefaults(undoManager: nil)
-            await waitForSettings(model)
-          }
-          guard var settings = shared ?? model.settings, model.selectedModel == file else {
+          model.resetToModelDefaults(undoManager: nil)
+          await waitForSettings(model)
+          guard var settings = model.settings, model.selectedModel == file else {
             log("\(label): \(file) didn't load")
             return nil
           }
-          if shared == nil {
+          if let shared {
+            let changed = SettingsRegistry.all.filter { $0.get(settings) != $0.get(shared) }.map(\.id)
+            if !changed.isEmpty { log("\(label): the base's settings differ from \(file)'s own in \(changed.joined(separator: ", "))") }
+            for descriptor in SettingsRegistry.all { descriptor.set(&settings, descriptor.get(shared)) }
+          } else {
             if let steps { settings.steps = steps }
             settings.width = width
             settings.height = height
@@ -357,6 +367,44 @@
               format: "at weight 0, %d sampled weights are as they were (%d full precision ones bit for bit; worst %.3g)", differences.count,
               exact.count, differences.map(\.maxDifference).max() ?? -1))
           MOSSImporter.removeStore(zeroPath)
+        }
+
+        // `--zero-image`: the whole model merged at weight 0, every changed weight rewritten as a
+        // merge writes it, must make the base alone's image.
+        if args.contains("--zero-image") {
+          let zeroFile = "mergecheck_zero_\(preflight.output.fileSuffix)"
+          let zeroWhole = folder.appendingPathComponent(zeroFile).path
+          let written: Result<Void, Error> = await Result {
+            try await engine.mergingModel { _ in
+              try ModelMerge.merge(base: basePath, loras: zero, preflight: preflight, version: version, to: zeroWhole)
+            }
+          }
+          var copy = specification
+          copy.file = zeroFile
+          copy.name = "merge check at weight 0"
+          var failure = written.error
+          if failure == nil {
+            do {
+              let entry = try ModelRegistry.entry(copy)
+              try ModelLibrary.editRegistry(in: folder) { $0.upsert(entry, .model, origin: "imported") }
+            } catch {
+              failure = error
+            }
+          }
+          if let error = failure {
+            expect(false, "the whole model merged at weight 0 is written and listed (\(error))")
+          } else {
+            await library.afterChange()
+            let image = await run("merged at weight 0", file: zeroFile, loras: [])
+            if let plain, let image, let psnr = peakSignalToNoise(plain, image) {
+              expect(
+                psnr >= expected,
+                String(format: "the whole model merged at weight 0 makes the base alone's image (PSNR %.1f dB, at least %.0f expected)", psnr, expected))
+            } else {
+              expect(false, "the base alone and the model merged at weight 0 both made an image")
+            }
+          }
+          MOSSImporter.removeStore(zeroWhole)
         }
 
         if args.contains("--precision-report") {
