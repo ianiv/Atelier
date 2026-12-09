@@ -1812,6 +1812,7 @@ final class AgentTools {
         notes.append("\(model) doesn't take layout prompts, so the Layout editor stayed closed.")
       } else if create.layout == nil {
         create.openLayout()
+        if create.layout == nil { notes.append("The prompt is an instruction caption, not a layout, so the Layout editor stayed closed.") }
       }
     }
     if let negative = arguments["negative_prompt"] as? String { create.negativePrompt = negative }

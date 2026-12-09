@@ -1685,7 +1685,11 @@ struct PromptComposer: View {
               .toggleStyle(.button)
               .compactPickerSize()
               .fixedSize()
-              .help("Draw boxes on the canvas and say what goes in each. The prompt is written in this model's layout format.")
+              .disabled(model.layout == nil && LayoutPrompt.isInstructionCaption(model.prompt))
+              .help(
+                model.layout == nil && LayoutPrompt.isInstructionCaption(model.prompt)
+                  ? "The prompt is an edit's instruction caption, which isn't a layout."
+                  : "Draw boxes on the canvas and say what goes in each. The prompt is written in this model's layout format.")
             }
             modePicker
           }

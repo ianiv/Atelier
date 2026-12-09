@@ -13,6 +13,10 @@ nonisolated struct LayoutPrompt: Equatable {
     /// Ideogram's JSON prompt (what Draw Things' Magic Prompt writes), with `obj` and `text`
     /// elements boxed `[y1, x1, y2, x2]` on a 0 to 1000 grid.
     case ideogram4
+    /// Ideogram 4.6 dev's caption: Ideogram 4's boxes, written as Ideogram's caption format has
+    /// them (`caption_verifier.py`): no `aspect_ratio`, keys in its order, and the fields the
+    /// editor doesn't edit (`style_description`, palettes, any other key) kept as they were read.
+    case ideogram46
     /// MOSS Image's layout JSON: boxes in pixels from the image's center, `[y1, x1, y2, x2]`.
     case moss
 
@@ -26,9 +30,19 @@ nonisolated struct LayoutPrompt: Equatable {
       }
     }
 
+    /// For `model` (a file name), whose MGK version name is `version`: 4.6's format for Ideogram
+    /// 4.6 dev, which MGK names "Ideogram 4" like 4.0.
+    init?(model: String?, version: String?) {
+      if let model, Ideogram46.isIdeogram46(model) {
+        self = .ideogram46
+      } else {
+        self.init(version: version)
+      }
+    }
+
     var kinds: [Item.Kind] { self == .moss ? [.object, .character, .text] : [.object, .text] }
     /// Ideogram describes the background on its own.
-    var hasBackground: Bool { self == .ideogram4 }
+    var hasBackground: Bool { self == .ideogram4 || self == .ideogram46 }
     /// FLUX 3's caption cites boxes by id.
     var citesIDs: Bool { self == .flux3 }
   }
@@ -51,6 +65,8 @@ nonisolated struct LayoutPrompt: Equatable {
     var text = ""
     /// MOSS fields Atelier doesn't edit, kept as their JSON so they survive a round trip.
     var extras: [String: String] = [:]
+    /// The Ideogram 4.6 element it was read from, whose other fields are written back as they were.
+    var ideogramElement: OrderedJSON?
   }
 
   var caption = ""
@@ -58,6 +74,8 @@ nonisolated struct LayoutPrompt: Equatable {
   var items: [Item] = []
   /// MOSS summary fields Atelier doesn't edit (`meta`, `canvas`, `palette`), as JSON.
   var summaryExtras: [String: String] = [:]
+  /// The Ideogram 4.6 caption it was read from, whose other keys are written back as they were.
+  var ideogramCaption: OrderedJSON?
 
   init(caption: String = "") {
     self.caption = caption
@@ -78,6 +96,7 @@ nonisolated struct LayoutPrompt: Equatable {
     switch format {
     case .flux3: fluxPrompt
     case .ideogram4: ideogramPrompt(width: width, height: height)
+    case .ideogram46: ideogram46Prompt
     case .moss: mossPrompt(width: width, height: height)
     }
   }
@@ -113,6 +132,45 @@ nonisolated struct LayoutPrompt: Equatable {
       + "\"compositional_deconstruction\":{"
       + "\"background\":\(Self.encode(background)),"
       + "\"elements\":[\(elements.joined(separator: ","))]}}"
+  }
+
+  /// The 4.6 caption: the one read, with the caption, background and boxes the editor holds put in
+  /// their places, keys in Ideogram's order (`caption_verifier.py`'s `TOP_LEVEL_KEYS`, `COMP_KEYS`
+  /// and element order), anything else after them as it was. A box the editor didn't move keeps
+  /// the numbers it was read with, and an element read without a box stays without one while it
+  /// covers the whole frame.
+  private var ideogram46Prompt: String {
+    let frame = CGRect(x: 0, y: 0, width: 1, height: 1)
+    let elements = items.map { item -> OrderedJSON in
+      let source = item.ideogramElement
+      var fields = source?.members ?? []
+      fields = OrderedJSON.setting(fields, "type", .string(item.kind == .text ? "text" : "obj"))
+      let readRect = Self.rect(source?["bbox"])
+      if let source, source["bbox"] == nil, item.rect == frame {
+        // Unboxed, as read.
+      } else if readRect != item.rect.standardized {
+        let rect = item.rect.standardized
+        fields = OrderedJSON.setting(
+          fields, "bbox",
+          .array([rect.minY, rect.minX, rect.maxY, rect.maxX].map { .number(String(Int(($0 * 1000).rounded()).clamped(to: 0...1000))) }))
+      }
+      if item.kind == .text {
+        fields = OrderedJSON.setting(fields, "text", .string(item.text))
+      } else {
+        fields.removeAll { $0.key == "text" }
+      }
+      if source == nil || source?["desc"] != nil || !item.description.isEmpty {
+        fields = OrderedJSON.setting(fields, "desc", .string(item.description))
+      }
+      return .object(OrderedJSON.ordered(fields, ["type", "bbox", "text", "desc", "color_palette"]))
+    }
+    var composition = ideogramCaption?["compositional_deconstruction"]?.members ?? []
+    composition = OrderedJSON.setting(composition, "background", .string(background))
+    composition = OrderedJSON.setting(composition, "elements", .array(elements))
+    var top = (ideogramCaption?.members ?? []).filter { $0.key != "aspect_ratio" }
+    top = OrderedJSON.setting(top, "high_level_description", .string(caption))
+    top = OrderedJSON.setting(top, "compositional_deconstruction", .object(OrderedJSON.ordered(composition, ["background", "elements"])))
+    return OrderedJSON.object(OrderedJSON.ordered(top, ["high_level_description", "style_description", "compositional_deconstruction"])).text
   }
 
   private func mossPrompt(width: Int, height: Int) -> String {
@@ -177,8 +235,17 @@ nonisolated struct LayoutPrompt: Equatable {
     switch format {
     case .flux3: self.init(fluxPrompt: prompt)
     case .ideogram4: self.init(ideogramPrompt: prompt)
+    case .ideogram46: self.init(ideogram46Prompt: prompt)
     case .moss: self.init(mossPrompt: prompt, width: width, height: height)
     }
+  }
+
+  /// Whether `prompt` is an Ideogram 4.6 edit's instruction caption
+  /// (`{"instruction_caption": {…}}`), which is never a layout.
+  static func isInstructionCaption(_ prompt: String) -> Bool {
+    let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard text.first == "{", text.contains("instruction_caption") else { return false }
+    return (parse(text) as? [String: Any])?["instruction_caption"] != nil
   }
 
   private init?(fluxPrompt prompt: String) {
@@ -233,6 +300,28 @@ nonisolated struct LayoutPrompt: Equatable {
     }
   }
 
+  private init?(ideogram46Prompt prompt: String) {
+    let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+    // Strict JSON keeps its key order; what only JSON5 reads comes with its keys sorted.
+    guard let caption = OrderedJSON(parsing: text) ?? Self.parse(text).flatMap(OrderedJSON.init(foundation:)),
+          caption["instruction_caption"] == nil,
+          case .array(let elements)? = caption["compositional_deconstruction"]?["elements"],
+          elements.allSatisfy({ $0.members != nil })
+    else { return nil }
+    ideogramCaption = caption
+    self.caption = caption["high_level_description"]?.string ?? ""
+    background = caption["compositional_deconstruction"]?["background"]?.string ?? ""
+    for element in elements {
+      let kind: Item.Kind = element["type"]?.string == "text" ? .text : .object
+      // Elements without a box (crowds, starry skies) get the whole frame.
+      var item = Item(
+        name: newName(for: kind), kind: kind, rect: Self.rect(element["bbox"]) ?? CGRect(x: 0, y: 0, width: 1, height: 1),
+        description: element["desc"]?.string ?? "", text: element["text"]?.string ?? "")
+      item.ideogramElement = element
+      items.append(item)
+    }
+  }
+
   private init?(mossPrompt prompt: String, width: Int, height: Int) {
     guard width > 0, height > 0, let object = Self.parse(prompt) as? [String: Any],
           let summary = object["summary"] as? [String: Any],
@@ -271,11 +360,291 @@ nonisolated struct LayoutPrompt: Equatable {
       with: Data(text.trimmingCharacters(in: .whitespacesAndNewlines).utf8), options: [.json5Allowed])
   }
 
+  /// A 4.6 element's `[top, left, bottom, right]` box on the 0 to 1000 grid, in the unit square.
+  private static func rect(_ value: OrderedJSON?) -> CGRect? {
+    guard case .array(let box)? = value, box.count == 4 else { return nil }
+    var numbers: [Double] = []
+    for entry in box {
+      guard case .number(let text) = entry, let number = Double(text) else { return nil }
+      numbers.append(number / 1000)
+    }
+    return CGRect(x: numbers[1], y: numbers[0], width: numbers[3] - numbers[1], height: numbers[2] - numbers[0]).standardized
+  }
+
   /// A `[top, left, bottom, right]` box on a `scale` grid, in the unit square.
   private static func rect(_ value: Any?, scale: Double) -> CGRect? {
     guard let box = value as? [NSNumber], box.count == 4 else { return nil }
     let v = box.map { $0.doubleValue / scale }
     return CGRect(x: v[1], y: v[0], width: v[3] - v[1], height: v[2] - v[0]).standardized
+  }
+}
+
+/// JSON that keeps its keys in the order they were written, for Ideogram 4.6 captions, whose
+/// format fixes the order of their keys (`caption_verifier.py`) and which carry fields the Layout
+/// editor doesn't edit. Written minified as Python's `json.dumps(…, separators=(",", ":"),
+/// ensure_ascii=False)` writes it; numbers keep the text they were read from.
+indirect nonisolated enum OrderedJSON: Equatable {
+  struct Member: Equatable {
+    var key: String
+    var value: OrderedJSON
+  }
+
+  case object([Member])
+  case array([OrderedJSON])
+  case string(String)
+  case number(String)
+  case bool(Bool)
+  case null
+
+  var members: [Member]? {
+    if case .object(let members) = self { members } else { nil }
+  }
+
+  subscript(key: String) -> OrderedJSON? {
+    members?.first { $0.key == key }?.value
+  }
+
+  var string: String? {
+    if case .string(let value) = self { value } else { nil }
+  }
+
+  /// `members` with `key` set to `value`: in its place when it's there, else at the end.
+  static func setting(_ members: [Member], _ key: String, _ value: OrderedJSON) -> [Member] {
+    var members = members
+    if let index = members.firstIndex(where: { $0.key == key }) {
+      members[index].value = value
+    } else {
+      members.append(Member(key: key, value: value))
+    }
+    return members
+  }
+
+  /// `members` with the keys of `order` first, in that order, then the rest as they were.
+  static func ordered(_ members: [Member], _ order: [String]) -> [Member] {
+    order.compactMap { key in members.first { $0.key == key } } + members.filter { !order.contains($0.key) }
+  }
+
+  var text: String {
+    switch self {
+    case .object(let members):
+      "{" + members.map { Self.quoted($0.key) + ":" + $0.value.text }.joined(separator: ",") + "}"
+    case .array(let values): "[" + values.map(\.text).joined(separator: ",") + "]"
+    case .string(let value): Self.quoted(value)
+    case .number(let value): value
+    case .bool(let value): value ? "true" : "false"
+    case .null: "null"
+    }
+  }
+
+  /// A JSON string as Python's `json.dumps` writes it with `ensure_ascii=False`.
+  static func quoted(_ value: String) -> String {
+    var out = "\""
+    for scalar in value.unicodeScalars {
+      switch scalar {
+      case "\"": out += "\\\""
+      case "\\": out += "\\\\"
+      case "\n": out += "\\n"
+      case "\r": out += "\\r"
+      case "\t": out += "\\t"
+      case "\u{08}": out += "\\b"
+      case "\u{0C}": out += "\\f"
+      default:
+        if scalar.value < 0x20 {
+          out += String(format: "\\u%04x", scalar.value)
+        } else {
+          out.unicodeScalars.append(scalar)
+        }
+      }
+    }
+    return out + "\""
+  }
+
+  /// Strict JSON (RFC 8259), the whole text; nil when it isn't.
+  init?(parsing text: String) {
+    var parser = Parser(bytes: Array(text.utf8))
+    guard let value = parser.value() else { return nil }
+    parser.skipSpace()
+    guard parser.index == parser.bytes.count else { return nil }
+    self = value
+  }
+
+  /// From `JSONSerialization`'s objects, for text only it reads (JSON5): keys sorted, as their
+  /// order is lost.
+  init?(foundation value: Any) {
+    switch value {
+    case let dictionary as [String: Any]:
+      var members: [Member] = []
+      for key in dictionary.keys.sorted() {
+        guard let value = dictionary[key].flatMap(OrderedJSON.init(foundation:)) else { return nil }
+        members.append(Member(key: key, value: value))
+      }
+      self = .object(members)
+    case let array as [Any]:
+      var values: [OrderedJSON] = []
+      for element in array {
+        guard let value = OrderedJSON(foundation: element) else { return nil }
+        values.append(value)
+      }
+      self = .array(values)
+    case let string as String: self = .string(string)
+    case let number as NSNumber:
+      if CFGetTypeID(number) == CFBooleanGetTypeID() {
+        self = .bool(number.boolValue)
+      } else {
+        self = .number(number.stringValue)
+      }
+    case is NSNull: self = .null
+    default: return nil
+    }
+  }
+
+  private struct Parser {
+    let bytes: [UInt8]
+    var index = 0
+
+    mutating func skipSpace() {
+      while index < bytes.count, [0x20, 0x09, 0x0A, 0x0D].contains(bytes[index]) { index += 1 }
+    }
+
+    mutating func value() -> OrderedJSON? {
+      skipSpace()
+      guard index < bytes.count else { return nil }
+      switch bytes[index] {
+      case UInt8(ascii: "{"): return object()
+      case UInt8(ascii: "["): return array()
+      case UInt8(ascii: "\""): return string().map(OrderedJSON.string)
+      case UInt8(ascii: "t"): return literal("true", .bool(true))
+      case UInt8(ascii: "f"): return literal("false", .bool(false))
+      case UInt8(ascii: "n"): return literal("null", .null)
+      default: return number()
+      }
+    }
+
+    mutating func literal(_ word: String, _ value: OrderedJSON) -> OrderedJSON? {
+      let utf8 = Array(word.utf8)
+      guard index + utf8.count <= bytes.count, Array(bytes[index..<index + utf8.count]) == utf8 else { return nil }
+      index += utf8.count
+      return value
+    }
+
+    mutating func object() -> OrderedJSON? {
+      index += 1
+      var members: [Member] = []
+      skipSpace()
+      if index < bytes.count, bytes[index] == UInt8(ascii: "}") {
+        index += 1
+        return .object(members)
+      }
+      while true {
+        skipSpace()
+        guard index < bytes.count, bytes[index] == UInt8(ascii: "\""), let key = string() else { return nil }
+        skipSpace()
+        guard index < bytes.count, bytes[index] == UInt8(ascii: ":") else { return nil }
+        index += 1
+        guard let value = value() else { return nil }
+        members.append(Member(key: key, value: value))
+        skipSpace()
+        guard index < bytes.count else { return nil }
+        if bytes[index] == UInt8(ascii: ",") {
+          index += 1
+        } else if bytes[index] == UInt8(ascii: "}") {
+          index += 1
+          return .object(members)
+        } else {
+          return nil
+        }
+      }
+    }
+
+    mutating func array() -> OrderedJSON? {
+      index += 1
+      var values: [OrderedJSON] = []
+      skipSpace()
+      if index < bytes.count, bytes[index] == UInt8(ascii: "]") {
+        index += 1
+        return .array(values)
+      }
+      while true {
+        guard let value = value() else { return nil }
+        values.append(value)
+        skipSpace()
+        guard index < bytes.count else { return nil }
+        if bytes[index] == UInt8(ascii: ",") {
+          index += 1
+        } else if bytes[index] == UInt8(ascii: "]") {
+          index += 1
+          return .array(values)
+        } else {
+          return nil
+        }
+      }
+    }
+
+    mutating func string() -> String? {
+      index += 1
+      var scalars = String.UnicodeScalarView()
+      var run: [UInt8] = []
+      func flush() {
+        scalars.append(contentsOf: String(decoding: run, as: UTF8.self).unicodeScalars)
+        run.removeAll()
+      }
+      while index < bytes.count {
+        let byte = bytes[index]
+        index += 1
+        switch byte {
+        case UInt8(ascii: "\""):
+          flush()
+          return String(scalars)
+        case UInt8(ascii: "\\"):
+          flush()
+          guard index < bytes.count else { return nil }
+          let escape = bytes[index]
+          index += 1
+          switch escape {
+          case UInt8(ascii: "\""): scalars.append("\"")
+          case UInt8(ascii: "\\"): scalars.append("\\")
+          case UInt8(ascii: "/"): scalars.append("/")
+          case UInt8(ascii: "b"): scalars.append("\u{08}")
+          case UInt8(ascii: "f"): scalars.append("\u{0C}")
+          case UInt8(ascii: "n"): scalars.append("\n")
+          case UInt8(ascii: "r"): scalars.append("\r")
+          case UInt8(ascii: "t"): scalars.append("\t")
+          case UInt8(ascii: "u"):
+            guard var code = hex4() else { return nil }
+            if (0xD800..<0xDC00).contains(code), index + 1 < bytes.count, bytes[index] == UInt8(ascii: "\\"),
+               bytes[index + 1] == UInt8(ascii: "u")
+            {
+              index += 2
+              guard let low = hex4(), (0xDC00..<0xE000).contains(low) else { return nil }
+              code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+            }
+            guard let scalar = Unicode.Scalar(code) else { return nil }
+            scalars.append(scalar)
+          default: return nil
+          }
+        default:
+          guard byte >= 0x20 else { return nil }
+          run.append(byte)
+        }
+      }
+      return nil
+    }
+
+    mutating func hex4() -> UInt32? {
+      guard index + 4 <= bytes.count, let code = UInt32(String(decoding: bytes[index..<index + 4], as: UTF8.self), radix: 16)
+      else { return nil }
+      index += 4
+      return code
+    }
+
+    mutating func number() -> OrderedJSON? {
+      let start = index
+      while index < bytes.count, "+-0123456789.eE".utf8.contains(bytes[index]) { index += 1 }
+      guard index > start else { return nil }
+      let text = String(decoding: bytes[start..<index], as: UTF8.self)
+      guard Double(text) != nil else { return nil }
+      return .number(text)
+    }
   }
 }
 

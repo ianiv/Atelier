@@ -450,8 +450,11 @@ final class CreateModel {
   /// The inspector's values: every setting the next run uses (the seed lives in `seed`).
   var settings: PipelineConfiguration? {
     didSet {
-      // MOSS boxes are in pixels and Ideogram names the aspect ratio: a new size rewrites them.
-      if layout != nil, settings?.width != oldValue?.width || settings?.height != oldValue?.height {
+      // MOSS boxes are in pixels and Ideogram 4.0 names the aspect ratio: a new size rewrites them.
+      // Ideogram 4.6's caption names no size, so it's left as written.
+      if layout != nil, layoutFormat != .ideogram46,
+         settings?.width != oldValue?.width || settings?.height != oldValue?.height
+      {
         writeLayout()
       }
     }
@@ -1138,7 +1141,7 @@ final class CreateModel {
   func generationPrompts(loras: [String], model: String?, refiner: String?) -> (prompt: String, negativePrompt: String) {
     let styled = styledPrompts
     let sources = triggerWordSources(loras: loras, model: model, refiner: refiner)
-    let format = LayoutPrompt.Format(version: model.flatMap { file in availableModels.first { $0.file == file }?.version })
+    let format = LayoutPrompt.Format(model: model, version: model.flatMap { file in availableModels.first { $0.file == file }?.version })
     return (
       TriggerWords.prompt(styled.prompt, sources: sources, choices: triggerWordChoices, format: format),
       styled.negativePrompt
@@ -1178,7 +1181,7 @@ final class CreateModel {
     }
     var refiner: String?
     if case .string(let file)? = dump["refinerModel"] { refiner = file }
-    let format = LayoutPrompt.Format(version: model.flatMap { file in availableModels.first { $0.file == file }?.version })
+    let format = LayoutPrompt.Format(model: model, version: model.flatMap { file in availableModels.first { $0.file == file }?.version })
     let stripped = TriggerWords.strip(
       savedPrompt, sources: triggerWordSources(loras: loras, model: model, refiner: refiner), format: format)
     for (file, words) in stripped.choices { triggerWordChoices[file] = words }
@@ -1202,7 +1205,7 @@ final class CreateModel {
   }
 
   /// The selected model's layout prompt format; nil when it doesn't read layouts.
-  var layoutFormat: LayoutPrompt.Format? { LayoutPrompt.Format(version: selectedModelInfo?.version) }
+  var layoutFormat: LayoutPrompt.Format? { LayoutPrompt.Format(model: selectedModel, version: selectedModelInfo?.version) }
 
   /// The size layouts are drawn for: the configured output size.
   var layoutSize: (width: Int, height: Int) {
@@ -1212,7 +1215,7 @@ final class CreateModel {
 
   /// Opens the Layout editor on the prompt's layout, or a new one captioned with the prompt.
   func openLayout() {
-    guard let format = layoutFormat else { return }
+    guard let format = layoutFormat, !LayoutPrompt.isInstructionCaption(prompt) else { return }
     let size = layoutSize
     if let read = LayoutPrompt(prompt: prompt, format: format, width: size.width, height: size.height) {
       // The prompt keeps its own formatting until a box changes.
@@ -1253,6 +1256,8 @@ final class CreateModel {
   /// is open replaces the boxes; other text is left for the next box edit to overwrite.
   private func readLayout() {
     guard layout != nil, let format = layoutFormat else { return }
+    // An edit's instruction caption isn't a layout, and a box edit mustn't write over it.
+    if LayoutPrompt.isInstructionCaption(prompt) { return closeLayout() }
     let size = layoutSize
     guard var read = LayoutPrompt(prompt: prompt, format: format, width: size.width, height: size.height)
     else { return }
