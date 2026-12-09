@@ -171,7 +171,7 @@ To merge:
 
 1. Check the **Model**. The sheet says how its weights are stored.
 2. Click **Add LoRA…** and pick a LoRA. Only downloaded LoRAs made for the model's family are offered. Set its weight with the slider or type it (1 is the LoRA as trained). Add more the same way; the minus button removes one. Under each LoRA the sheet says how many of its layers fit the model. A LoRA that doesn't fit has to be removed before you can merge.
-3. Name the new model (it starts as "Model + LoRA") and pick the **Folder** it goes in (the **Add To** folder at first). The sheet shows the file name, about how large it will be and the free space.
+3. Name the new model (it starts as "Model + LoRA + LoRA…") and pick the **Folder** it goes in (the **Add To** folder at first). The sheet shows the file name, about how large it will be and the free space. The file is named after the model's and the LoRAs' files, such as `minimax_h3_image_pruned_h3_image_lira_v01_000001360_f16.ckpt`, whatever you name the model; an 8-bit copy of it ends in `_i8xh.ckpt` or `_i8x.ckpt` instead.
 4. Click **Merge**. Progress shows in the sheet and in the model's details; you can close the sheet and keep working. **Cancel Merge** stops it and removes what was written. The merge waits for a running generation and runs before the next one.
 
 When it's done, the sheet closes (if it's still open) and selects the new model. It's offered in Create, with the model's settings, family, text encoder and VAE. Its details show **Merged From**: the model and each LoRA with its weight. If a LoRA has trigger words, they're kept in the new model's description; type them in the prompt yourself.

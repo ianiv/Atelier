@@ -1067,7 +1067,7 @@ final class ModelLibrary {
     return Set(Self.h3ImageFormats.filter { format in files.contains { $0.hasSuffix("_" + format.fileSuffix) } })
   }
 
-  static func eightBitFile(for file: String, _ format: MOSSImporter.EightBit) -> String {
+  nonisolated static func eightBitFile(for file: String, _ format: MOSSImporter.EightBit) -> String {
     String(file.dropLast("f16.ckpt".count)) + format.fileSuffix
   }
 

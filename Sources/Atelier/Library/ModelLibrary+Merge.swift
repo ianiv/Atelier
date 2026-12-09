@@ -108,11 +108,12 @@ extension ModelLibrary {
     Result { try ModelMerge.preflight(base: base, loras: loras, version: version) }
   }
 
-  /// The file a merge named `name` would write: the cleaned name with `ModelMerge.fileSuffix`,
-  /// numbered when any models folder has the file, or a list or the engine names it.
-  func mergeFileName(_ name: String) -> String {
+  /// The file a merge of `loras` into `base` would write: `ModelMerge.fileStem` with
+  /// `ModelMerge.fileSuffix`, numbered when any models folder has the file, or a list or the
+  /// engine names it. The model's name doesn't change it.
+  func mergeFileName(base: String, loras: [String]) -> String {
     let reserved = reservedFileNames()
-    return ModelMerge.fileName(stem: Importer.cleanup(filename: name.trimmingCharacters(in: .whitespaces))) { file in
+    return ModelMerge.fileName(stem: ModelMerge.fileStem(base: base, loras: loras)) { file in
       reserved.contains(file) || !Self.files(of: file, in: directories).isEmpty
     }
   }
@@ -161,7 +162,7 @@ extension ModelLibrary {
       return
     }
     let name = name.trimmingCharacters(in: .whitespaces)
-    let output = mergeFileName(name)
+    let output = mergeFileName(base: model.file, loras: loras.map(\.file))
     let needed = preflight.neededBytes(cloning: mergeCanClone(model, into: folder))
     if let free = Self.freeBytes(in: folder), free < needed {
       mergeError = ModelMerge.MergeError.notEnoughSpace(needed: needed, free: free).localizedDescription

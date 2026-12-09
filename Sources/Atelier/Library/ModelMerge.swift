@@ -806,13 +806,45 @@ nonisolated enum ModelMerge {
 
   // MARK: - Naming and metadata
 
-  /// "<base> + <LoRA>", "<base> + <LoRA> + <LoRA>", or "<base> + 3 LoRAs" past two.
-  static func defaultName(base: String, loras: [String]) -> String {
-    switch loras.count {
-    case 0: base
-    case 1, 2: ([base] + loras).joined(separator: " + ")
-    default: "\(base) + \(loras.count) LoRAs"
+  /// "<base> + <LoRA> + <LoRA>…". A LoRA's name ending in its family, " (<family>)" as LoRA
+  /// imports name them, drops it: every LoRA in a merge is the base's family.
+  static func defaultName(base: String, loras: [String], family: String? = nil) -> String {
+    let suffix = family.map { " (\($0))" }
+    let names = loras.map { name in
+      guard let suffix, name.hasSuffix(suffix), name.count > suffix.count else { return name }
+      return String(name.dropLast(suffix.count))
     }
+    return ([base] + names).joined(separator: " + ")
+  }
+
+  /// Trailing name parts that say how a file is stored, or that it's a LoRA, not what it is.
+  private static let storageParts: Set<String> = [
+    "f16", "bf16", "f32", "fp16", "fp32", "fp8", "q8p", "q6p", "q5p", "q4p", "i8x", "i4x", "i6xh", "i8xh", "8bit",
+  ]
+  private static let loraParts: Set<String> = ["lora", "lokr", "loha", "lycoris"]
+
+  /// Longest stem `fileStem` writes before it shortens it, which leaves room for `fileName`'s
+  /// numbering and suffix within the 255 bytes a file name can have.
+  static let maxStemLength = 96
+
+  /// A merge's file stem from its inputs' files: the base's stem, then each LoRA's, without their
+  /// extensions and trailing storage parts (`_bf16_f16`, `_lora_f16`), lowercased, with single
+  /// underscores. Past `maxStemLength` it's cut and ends in a hash of the whole stem, so merges
+  /// of different LoRAs still get different files.
+  static func fileStem(base: String, loras: [String]) -> String {
+    func parts(_ file: String, dropping: Set<String>) -> [String] {
+      var parts = (file as NSString).deletingPathExtension.lowercased()
+        .split { !($0.isASCII && ($0.isLetter || $0.isNumber)) }.map(String.init)
+      while parts.count > 1, let last = parts.last, dropping.contains(last) { parts.removeLast() }
+      return parts
+    }
+    let stem = (parts(base, dropping: storageParts) + loras.flatMap { parts($0, dropping: storageParts.union(loraParts)) })
+      .joined(separator: "_")
+    guard stem.count > maxStemLength else { return stem }
+    let hash = stem.utf8.reduce(UInt32(2_166_136_261)) { ($0 ^ UInt32($1)) &* 16_777_619 }
+    var kept = stem.prefix(maxStemLength - 9)
+    while kept.last == "_" { kept.removeLast() }
+    return kept + "_" + String(format: "%08x", hash)
   }
 
   /// `<stem>_<suffix>`, numbered (`<stem>_2_<suffix>`) while `taken` says the file is there.

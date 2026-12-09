@@ -273,7 +273,8 @@
 
         // The merge, as the sheet starts it.
         let name = ModelMerge.defaultName(
-          base: base.name, loras: loras.map { lora in library.loras.first { $0.file == lora.file }?.name ?? lora.file })
+          base: base.name, loras: loras.map { lora in library.loras.first { $0.file == lora.file }?.name ?? lora.file },
+          family: ModelZoo.humanReadableNameForVersion(version))
         let mergeStarted = Date()
         let footprintBefore = footprint().now
         var peak: UInt64 = 0

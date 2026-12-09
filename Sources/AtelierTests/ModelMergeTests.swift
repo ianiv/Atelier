@@ -474,7 +474,31 @@ struct ModelMergeNamingTests {
   @Test func defaultNames() {
     #expect(ModelMerge.defaultName(base: "Z-Image", loras: ["Lenovo"]) == "Z-Image + Lenovo")
     #expect(ModelMerge.defaultName(base: "Z-Image", loras: ["A", "B"]) == "Z-Image + A + B")
-    #expect(ModelMerge.defaultName(base: "Z-Image", loras: ["A", "B", "C"]) == "Z-Image + 3 LoRAs")
+    #expect(ModelMerge.defaultName(base: "Z-Image", loras: ["A", "B", "C"]) == "Z-Image + A + B + C")
+    #expect(
+      ModelMerge.defaultName(
+        base: "MiniMax H3 Image", loras: ["h3-image-lira-v01_000001360 (MiniMax H3 Image)", "Other (FLUX.1)"],
+        family: "MiniMax H3 Image") == "MiniMax H3 Image + h3-image-lira-v01_000001360 + Other (FLUX.1)")
+    #expect(ModelMerge.defaultName(base: "Z", loras: [" (Z Image)"], family: "Z Image") == "Z +  (Z Image)")
+  }
+
+  @Test func fileStemsComeFromTheInputsFiles() {
+    #expect(
+      ModelMerge.fileStem(base: "minimax_h3_image_pruned_bf16_f16.ckpt", loras: ["h3_image_lira_v01_000001360_lora_f16.ckpt"])
+        == "minimax_h3_image_pruned_h3_image_lira_v01_000001360")
+    #expect(ModelMerge.fileStem(base: "moodypromix_zitv13_f16.ckpt", loras: ["lenovo_z_lora_f16.ckpt"]) == "moodypromix_zitv13_lenovo_z")
+    #expect(
+      ModelMerge.fileStem(base: "My Model__v2 (Final)_f16.ckpt", loras: ["Détail--LoKr_q8p.safetensors", "a_lora_f16.ckpt"])
+        == "my_model_v2_final_d_tail_a")
+    #expect(ModelMerge.fileStem(base: "f16.ckpt", loras: ["lora_f16.ckpt"]) == "f16_lora")
+    let long = ModelMerge.fileStem(base: "base_f16.ckpt", loras: (1...12).map { "a_long_lora_name_\($0)_lora_f16.ckpt" })
+    let other = ModelMerge.fileStem(base: "base_f16.ckpt", loras: (1...12).map { "a_long_lora_name_\($0 + 1)_lora_f16.ckpt" })
+    #expect(long.count <= ModelMerge.maxStemLength && other.count <= ModelMerge.maxStemLength)
+    #expect(long != other && long.hasPrefix("base_a_long_lora_name_1_a_long"))
+    #expect(!long.contains("__") && long == ModelMerge.fileStem(base: "base_f16.ckpt", loras: (1...12).map { "a_long_lora_name_\($0)_lora_f16.ckpt" }))
+    #expect(
+      ModelLibrary.eightBitFile(for: ModelMerge.fileName(stem: "minimax_h3_image_pruned_h3_image_lira_v01_000001360") { _ in false }, .rowwise8BitHadamard)
+        == "minimax_h3_image_pruned_h3_image_lira_v01_000001360_i8xh.ckpt")
   }
 
   @Test func fileNamesAreNumberedWhenTaken() {

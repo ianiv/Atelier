@@ -197,8 +197,8 @@ struct ModelMergeSheet: View {
   private var outputSection: some View {
     Section("New Model") {
       TextField("Name", text: Binding(get: { name }, set: { name = $0; nameEdited = true }))
-      if let preflight {
-        LabeledContent("File", value: library.mergeFileName(name))
+      if preflight != nil, let model {
+        LabeledContent("File", value: library.mergeFileName(base: model.file, loras: loras.map(\.file)))
       }
       Picker("Folder", selection: $folder) {
         ForEach(library.directories, id: \.self) { Text(library.folderName($0)).tag(URL?.some($0)) }
@@ -318,7 +318,8 @@ struct ModelMergeSheet: View {
   private func updateName() {
     guard !nameEdited, let model else { return }
     name = ModelMerge.defaultName(
-      base: model.name, loras: loras.map { lora in library.loras.first { $0.file == lora.file }?.name ?? lora.file })
+      base: model.name, loras: loras.map { lora in library.loras.first { $0.file == lora.file }?.name ?? lora.file },
+      family: ModelZoo.specificationForModel(model.file).map { ModelZoo.humanReadableNameForVersion($0.version) })
   }
 
   private func precisionNote(_ preflight: ModelMerge.Preflight) -> String {
