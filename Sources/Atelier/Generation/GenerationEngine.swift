@@ -371,11 +371,9 @@ actor GenerationEngine {
     let isIdeogram46 = Ideogram46.isIdeogram46(request.model)
     pipeline.configuration = request.configuration.base
     pipeline.configuration.seed = request.seed
-    // The engine's expansion writes the text-to-image JSON; an Ideogram 4.6 edit's prompt has its
-    // own (`instruction_caption`), so a run with references keeps the prompt as written.
-    if Self.sendsReferences(request), Ideogram46.isIdeogram46(request.model) {
-      pipeline.configuration.expandPromptToJson = false
-    }
+    // The engine links no prompt expander, so the prompt always goes in as written, whatever a
+    // preset, a project or an agent asks for.
+    pipeline.configuration.expandPromptToJson = false
     // Sol attention lives with the app's settings; MGK passes it on, and the engine uses it only
     // for MiniMax H3 Image here (`LocalImageGenerator.sampler`; H3 video runs `generateVideo`).
     pipeline.configuration.usesSolAttention = request.configuration.usesSolAttention

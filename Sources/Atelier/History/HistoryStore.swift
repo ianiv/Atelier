@@ -2175,6 +2175,8 @@ nonisolated enum JSONValue: Codable, Hashable, Sendable {
       fields["useClipSound"] = .bool(configuration.useClipSound)
       fields["keepUnchangedPixels"] = .bool(configuration.keepUnchangedPixels)
       fields["autoencoder"] = configuration.autoencoder.map(JSONValue.string) ?? .null
+      // Not a setting: the engine links no prompt expander (`GenerationEngine.generateInTurn`).
+      fields["expandPromptToJson"] = nil
       return fields
     }
     var fields: [String: JSONValue] = [:]

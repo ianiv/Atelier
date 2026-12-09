@@ -281,7 +281,6 @@ struct Ideogram46Tests {
     #expect(!setting.applies(traits))
     traits.isIdeogram46 = true
     #expect(setting.applies(traits) && setting.hasNoEffect(traits))
-    traits.sendsReferences = true
     traits.sendsCanvas = true
     #expect(!setting.hasNoEffect(traits))
     #expect(InspectorLayout.standard.isShown("keepUnchangedPixels"))
@@ -307,5 +306,22 @@ struct Ideogram46Tests {
     let node = ProjectMapping.node(for: step, settings: ["keepUnchangedPixels": .bool(false)])
     #expect(ProjectMapping.Profile(node.profileData)?.keepUnchangedPixels == nil)
     #expect(ProjectMapping.dump(of: node)["keepUnchangedPixels"] == nil)
+  }
+
+  /// There's no Expand Prompt to JSON (the engine links no expander): settings dumps and steps
+  /// that name it still load, and it's never written into a step or read back from one.
+  @MainActor @Test func expandPromptToJsonIsIgnored() async throws {
+    let file = Self.ideogram46File()
+    var configuration = try await RemoteBackend.blankConfiguration(for: file)
+    configuration.keepUnchangedPixels = true
+    SettingsRegistry.apply(dump: ["expandPromptToJson": .bool(true), "keepUnchangedPixels": .bool(false)], to: &configuration)
+    #expect(!configuration.keepUnchangedPixels)
+    #expect(JSONValue.fields(of: configuration)["expandPromptToJson"] == nil)
+    let step = ProjectMapping.Step(
+      lineage: 2, logicalTime: 3, model: file, prompt: "p", negativePrompt: "n", seed: 7, tensorId: 100, previewId: 200,
+      wallClock: 300, generationTime: 1.5, reason: .generate)
+    let node = ProjectMapping.node(for: step, settings: ["expandPromptToJson": .bool(true)])
+    #expect(!node.expandPromptToJson)
+    #expect(ProjectMapping.dump(of: node)["expandPromptToJson"] == nil)
   }
 }

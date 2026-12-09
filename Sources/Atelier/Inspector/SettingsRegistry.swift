@@ -68,13 +68,9 @@ nonisolated struct ModelTraits: Equatable {
   /// skips Resolution-Dependent Shift (`Ideogram46.usesOwnSchedule`).
   var runsIdeogram46Schedule: Bool { isIdeogram46 && Ideogram46.usesOwnSchedule(sampler: sampler, scheduler: scheduler) }
 
-  /// Whether the run would send reference images: the canvas in Edit or moodboard images, to a
-  /// model that reads them (`CreateModel.sendsReferences`). Filled in only for Ideogram 4.6 dev,
-  /// the one model whose settings depend on it; false for every other.
-  var sendsReferences = false
-
   /// Whether the run would send the canvas as a reference (Edit, with an image on the canvas).
-  /// Filled in only for Ideogram 4.6 dev, as `sendsReferences`.
+  /// Filled in only for Ideogram 4.6 dev, the one model whose settings depend on it; false for
+  /// every other.
   var sendsCanvas = false
 
   init(_ model: MediaGenerationResolvedModel?, sampler: SamplerType? = nil, teaCache: Bool = false) {
@@ -305,9 +301,6 @@ struct SettingDescriptor: Identifiable {
     }
     if id == "keepUnchangedPixels" {
       return "Used only when editing the canvas: the pixels are put back from the canvas image."
-    }
-    if id == "expandPromptToJson", traits.isIdeogram46 {
-      return "Not used when editing: the expansion is for text to image, and an edit's prompt has a JSON form of its own."
     }
     return "Has no effect on \(modelName ?? "this model")."
   }
@@ -636,11 +629,6 @@ enum SettingsRegistry {
       toggle(
         "zeroNegativePrompt", \.zeroNegativePrompt, "Zero Negative Prompt", .sampling,
         "Use a zeroed embedding when the negative prompt is empty.", applies: sdxl),
-      toggle(
-        "expandPromptToJson", \.expandPromptToJson, "Expand Prompt to JSON", .sampling,
-        "Let the model expand the prompt into its structured JSON form.",
-        applies: { $0.version == "Ideogram 4" }
-      ).withoutEffect { $0.isIdeogram46 && $0.sendsReferences },
 
       // Hires fix
       toggle(

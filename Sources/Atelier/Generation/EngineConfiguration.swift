@@ -116,7 +116,8 @@ nonisolated extension MediaGenerationPipeline.Configuration {
     options.compressionArtifacts = compressionArtifactsName
     options.compressionArtifactsQuality = compressionArtifactsQuality
     options.colorCalibration = colorCalibrationName
-    options.expandPromptToJson = expandPromptToJson
+    // As `GenerationEngine.generateInTurn`: the engine links no prompt expander.
+    options.expandPromptToJson = false
     return options
   }
 

@@ -1316,18 +1316,9 @@ final class CreateModel {
     if let file = selectedModel, Ideogram46.isIdeogram46(file) {
       traits.isIdeogram46 = true
       traits.scheduler = settings?.scheduler ?? .samplerDefault
-      traits.sendsReferences = sendsReferences
       traits.sendsCanvas = usesReferences && sendsCanvas
     }
     return traits
-  }
-
-  /// Whether Generate would send reference images: the canvas in Edit, or moodboard images, to a
-  /// model that reads them (`usesReferences`), as `screenRequest` builds the run.
-  var sendsReferences: Bool {
-    guard usesReferences else { return false }
-    if sendsCanvas { return true }
-    return moodboard.items.contains { $0.isImage && $0.weight > 0 }
   }
 
   /// Whether Generate would send the canvas: Edit, with an image (not a clip) on the canvas.
