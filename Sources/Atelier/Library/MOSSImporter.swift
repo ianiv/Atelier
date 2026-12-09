@@ -317,7 +317,8 @@ nonisolated enum MOSSImporter {
   /// The codec `quantize` writes an Ideogram 4 tensor with (see `quantize`'s `ideogram4`); empty
   /// keeps it FP16.
   static func ideogram4Codec(key: String, shape: TensorShape, format: EightBit) -> DynamicGraph.Store.Codec {
-    let keepsFP16 = ["input_proj", "ref", "final_linear", "embedding", "llm_cond_norm"].contains { key.contains($0) }
+    let keepsFP16 = ["input_proj", "ref_latent_proj", "final_linear", "indicator_embedding", "t_embedding_mlp_", "llm_cond_norm"]
+      .contains { key.contains($0) }
     if keepsFP16 { return [] }
     guard shape.filter({ $0 > 1 }).count > 1 else { return .ezm7 }
     return key.contains("ada_ln") ? [.q8p, .ezm7] : format.matrixCodec

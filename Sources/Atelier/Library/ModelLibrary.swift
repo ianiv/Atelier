@@ -1027,9 +1027,9 @@ final class ModelLibrary {
   /// MiniMax H3 (video or Image), LongCat-Video Avatar or Ideogram 4 model without that copy yet.
   /// MiniMax H3 and LongCat only get 8-bit S, the format Draw Things' own files of them use, and
   /// MiniMax H3 Image 4-bit S, 6-bit SH and 8-bit SH too, for its install. Ideogram 4 (4.0 and
-  /// 4.6 dev) gets 8-bit, 8-bit S, 6-bit SH and 8-bit SH. A copy left
-  /// unfinished (its partial file, or from before those, its file unregistered) was interrupted,
-  /// and making it again resumes it.
+  /// 4.6 dev) gets 8-bit, 8-bit S, 6-bit SH and 8-bit SH. A copy left unfinished (its partial
+  /// file, or from before those, its file unregistered) was interrupted, and making it again
+  /// resumes it.
   func canMake8BitCopy(_ model: MediaGenerationResolvedModel, _ format: MOSSImporter.EightBit)
     -> Bool
   {

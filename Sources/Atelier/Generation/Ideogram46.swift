@@ -9,6 +9,9 @@ import Foundation
 /// here follow Ideogram's reference pipeline (github.com/ideogram-oss/ideogram4.6,
 /// `src/ideogram4/pipeline_ideogram4_6.py` and `scheduler.py`).
 nonisolated enum Ideogram46 {
+  /// The engine itself picks 4.6's graph and schedule by probing the file for `ref_latent_proj`
+  /// (`Ideogram4HasReferenceConditioning`); the fork's importer writes that tensor and `.kontext`
+  /// together, so the modifier says the same.
   static func isIdeogram46(version: ModelVersion, modifier: SamplerModifier) -> Bool {
     version == .ideogram4 && modifier == .kontext
   }

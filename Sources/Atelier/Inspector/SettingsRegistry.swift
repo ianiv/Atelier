@@ -58,7 +58,8 @@ nonisolated struct ModelTraits: Equatable {
   var isIdeogram46 = false
 
   /// Whether the run would send reference images: the canvas in Edit or moodboard images, to a
-  /// model that reads them (`CreateModel.sendsReferences`).
+  /// model that reads them (`CreateModel.sendsReferences`). Filled in only for Ideogram 4.6 dev,
+  /// the one model whose settings depend on it; false for every other.
   var sendsReferences = false
 
   init(_ model: MediaGenerationResolvedModel?, sampler: SamplerType? = nil, teaCache: Bool = false) {
@@ -569,8 +570,8 @@ enum SettingsRegistry {
       toggle(
         "resolutionDependentShift", \.resolutionDependentShift, "Resolution-Dependent Shift",
         .sampling, "Scale the shift with image size. Off uses Shift as is.",
-        applies: { flow($0) && !$0.isIdeogram46 }
-      ).withoutEffect { $0.isMiniMaxH3Image },
+        applies: flow
+      ).withoutEffect { $0.isMiniMaxH3Image || $0.isIdeogram46 },
       float(
         "shiftForAudio", \.shiftForAudio, "Audio Shift", .sampling,
         "Shifts the soundtrack's noise schedule, as Shift does the video's.", range: 0...12,
