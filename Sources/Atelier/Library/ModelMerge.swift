@@ -25,7 +25,9 @@ import SQLite3
 ///
 /// Only full-precision bases are merged into (`isFullPrecision`): rounding `dequant(W) + ΔW` back
 /// onto a quantized base's grid, where `dequant(W)` already lies, would round most of each delta
-/// away. A smaller merged model is the full-precision merge's 8-bit copy, made afterwards.
+/// away. A smaller merged model is the full-precision merge's 8-bit copy, made afterwards. Rows
+/// in s4nnc's float codecs (`floatCodecs`) count as full precision: they decode to the float
+/// type the row declares, and the merged row is written in that type.
 nonisolated enum ModelMerge {
   enum LoRAKind: String, Codable, Sendable {
     case lora, loha, lokr
@@ -426,11 +428,20 @@ nonisolated enum ModelMerge {
     return codecs
   }
 
+  /// s4nnc's codecs that store a float row as floats: zip and fpzip losslessly, ezm7 with FP16's
+  /// exponent and 7 of its mantissa bits, BF16's precision. None rounds onto a quantization grid.
+  static let floatCodecs: DynamicGraph.Store.Codec = [.zip, .fpzip, .ezm7]
+  /// `floatCodecs`' identifiers in a row's `type` column (`zipEncode`, `fpzipEncode`, `ezm7Encode`).
+  private static let floatCodecIdentifiers: Set<Int64> = [0x217, 0xF7217, 0x511]
+  /// What a base row is read with: `-tensordata`, and `floatCodecs` decoded.
+  static let readCodec = floatCodecs.union(.externalData)
+
   /// Whether a weight whose row has this codec identifier (`StoredRow.codecIdentifier`) is full
-  /// precision: no bit set but `-tensordata`'s marker (0x1000_0000). Any other bit, one this build
-  /// doesn't know included, is a quantized or compressed format.
+  /// precision: none, or one of `floatCodecs`, besides `-tensordata`'s marker (0x1000_0000). Any
+  /// other identifier, one this build doesn't know included, is a quantized format.
   static func isFullPrecision(codecIdentifier: Int64) -> Bool {
-    codecIdentifier & 0xEFFF_FFFF == 0
+    let identifier = codecIdentifier & 0xEFFF_FFFF
+    return identifier == 0 || floatCodecIdentifiers.contains(identifier)
   }
 
   /// How `keys` of a base with `rows` are stored: full precision when every one is
@@ -450,17 +461,19 @@ nonisolated enum ModelMerge {
     return precision(codec: [], dataType: entries.first?.row.dataType ?? .Float16)
   }
 
-  /// How the base at `path` stores its weights (`precision(of:keys:codec:)` over all of them),
-  /// which decides whether LoRAs can be merged into it at all.
+  /// How the base at `path` stores its weights, which decides whether LoRAs can be merged into it
+  /// at all: `precision(of:keys:codec:)` over the rows of two or more dimensions, the matrices and
+  /// convolutions LoRAs change, as a preflight judges the ones they do.
   static func basePrecision(path: String) throws -> Precision {
     let rows = try storedRows(path: path)
-    guard !rows.isEmpty else { throw MergeError.baseUnreadable((path as NSString).lastPathComponent) }
-    guard rows.values.contains(where: { !isFullPrecision(codecIdentifier: $0.codecIdentifier) }) else {
-      return precision(of: rows, keys: rows.keys) { _ in nil }
+    let keys = rows.filter { $0.value.dimensions.count >= 2 }.keys
+    guard !keys.isEmpty else { throw MergeError.baseUnreadable((path as NSString).lastPathComponent) }
+    guard keys.contains(where: { !isFullPrecision(codecIdentifier: rows[$0]?.codecIdentifier ?? 0) }) else {
+      return precision(of: rows, keys: keys) { _ in nil }
     }
     var precision = Precision.quantized("compressed")
     _ = DynamicGraph().openStore(path, flags: .readOnly) { store in
-      precision = Self.precision(of: rows, keys: rows.keys) { store.codec(for: $0) }
+      precision = Self.precision(of: rows, keys: keys) { store.codec(for: $0) }
     }
     return precision
   }
@@ -472,7 +485,7 @@ nonisolated enum ModelMerge {
 
   /// The format a row's codec stores it in, as the Models screen names the copies.
   static func precision(codec: DynamicGraph.Store.Codec, dataType: DataType) -> Precision {
-    let codec = codec.subtracting([.externalData, .externalOnDemand, .jit])
+    let codec = codec.subtracting(floatCodecs.union([.externalData, .externalOnDemand, .jit]))
     if codec.isEmpty {
       return .full(dataType == .Float32 ? "FP32" : dataType == .BFloat16 ? "BF16" : "FP16")
     }
@@ -484,7 +497,6 @@ nonisolated enum ModelMerge {
     case .q6p: return .quantized("6-bit")
     case .q5p: return .quantized("5-bit")
     case .q4p: return .quantized("4-bit")
-    case .ezm7: return .quantized("compressed")
     default: return .quantized(codec.contains(.i8x) ? "quantized" : "compressed")
     }
   }
@@ -748,7 +760,7 @@ nonisolated enum ModelMerge {
 
   /// A base row as the engine reads it, decoded to FP32 in the row's shape.
   private static func read(_ row: Row, from store: DynamicGraph.Store) -> Tensor<Float>? {
-    store.read(row.key, kind: .CPU, codec: .externalData).map {
+    store.read(row.key, kind: .CPU, codec: readCodec).map {
       Tensor<Float>(from: $0).reshaped(format: .NCHW, shape: TensorShape(row.shape))
     }
   }

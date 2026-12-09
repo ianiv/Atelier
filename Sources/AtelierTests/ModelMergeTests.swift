@@ -93,7 +93,7 @@ final class ModelMergeTests {
   private static func decoded(_ path: String, _ key: String) -> [Double] {
     var values = [Double]()
     DynamicGraph().openStore(path, flags: .readOnly, externalStore: TensorData.externalStore(filePath: path)) { store in
-      guard let tensor = store.read(key, kind: .CPU, codec: [.q6p, .q8p, .ezm7, .externalData]) else { return }
+      guard let tensor = store.read(key, kind: .CPU, codec: ModelMerge.readCodec.union([.q6p, .q8p])) else { return }
       let floats = Tensor<Float>(from: tensor)
       values = floats.withUnsafeBytes { Array($0.bindMemory(to: Float.self)).map(Double.init) }
     }
@@ -104,7 +104,7 @@ final class ModelMergeTests {
   private static func decodedBytes(_ path: String, _ key: String) -> Data? {
     var data: Data?
     DynamicGraph().openStore(path, flags: .readOnly, externalStore: TensorData.externalStore(filePath: path)) { store in
-      guard let tensor = store.read(key, kind: .CPU, codec: [.q6p, .q8p, .ezm7, .externalData]) else { return }
+      guard let tensor = store.read(key, kind: .CPU, codec: ModelMerge.readCodec.union([.q6p, .q8p])) else { return }
       switch tensor.dataType {
       case .Float32: data = Tensor<Float>(tensor).withUnsafeBytes { Data($0) }
       case .BFloat16: data = Tensor<BFloat16>(tensor).withUnsafeBytes { Data($0) }
@@ -431,6 +431,65 @@ final class ModelMergeTests {
   /// A base whose changed weights are quantized (8-bit SH, and 8-bit palettized in `-tensordata`
   /// as JIT Weights Loading leaves one) is refused, by the preflight, the whole-file check and the
   /// merge, which writes nothing.
+  /// A base whose weights are stored with a float codec (zip, fpzip, ezm7) is full precision: its
+  /// rows decode exactly, and the merged ones are their sums, written uncompressed in the row's
+  /// own type.
+  @Test func aBaseInAFloatCodecIsMerged() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ModelMergeTests-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let w = 256
+    let graph = DynamicGraph()
+    let base = folder.appendingPathComponent("packed_f16.ckpt").path
+    let lora = folder.appendingPathComponent("p_lora_f16.ckpt").path
+    let codecs: [(name: String, codec: DynamicGraph.Store.Codec)] = [
+      ("z", .zip), ("f", .fpzip), ("e", .ezm7), ("ze", [.zip, .externalData]),
+    ]
+    graph.openStore(base, externalStore: TensorData.externalStore(filePath: base)) { store in
+      for (name, codec) in codecs {
+        // Steps of 1/256, few enough values for zip and fpzip to make smaller, or they store it plain.
+        let matrix = random(w, w, scale: 0.1)
+        let stepped = Matrix(rows: w, columns: w, values: matrix.values.map { ($0 * 256).rounded() / 256 })
+        // fpzip makes FP16 smaller only when it's smooth, so its row is FP32, which it does.
+        let tensor: AnyTensor = codec.contains(.fpzip) ? Tensor<Float>(from: Self.tensor(stepped)) : Self.tensor(stepped)
+        store.write(Self.key(name), tensor: tensor, codec: codec)
+      }
+      store.write(Self.key("norm"), tensor: Tensor<Float16>((0..<w).map { Float16(Float($0) / Float(w)) }, .CPU, .C(w)), codec: .ezm7)
+    }
+    for (name, codec) in codecs {
+      #expect(Self.codec(base, Self.key(name)) == codec, "\(name) is stored with its codec")
+    }
+    var deltas = [String: Matrix]()
+    graph.openStore(lora) { store in
+      for (name, _) in codecs {
+        let a = random(w, 4, scale: 0.3), b = random(4, w, scale: 0.3)
+        store.write(Self.key(name) + "__up__", tensor: Self.tensor(a))
+        store.write(Self.key(name) + "__down__", tensor: Self.tensor(b))
+        deltas[Self.key(name)] = Self.rounded(a) * Self.rounded(b)
+      }
+    }
+    #expect(try ModelMerge.basePrecision(path: base) == .full("FP32"))
+    let inputs = [ModelMerge.LoRAInput(path: lora, weight: 0.8, isLoHa: false)]
+    let preflight = try ModelMerge.preflight(base: base, loras: inputs, version: .minimaxH3Image)
+    #expect(preflight.isFullPrecision && preflight.precision == .full("FP32"))
+    #expect(Set(preflight.rows.map(\.key)) == Set(codecs.map { Self.key($0.name) }))
+    let output = folder.appendingPathComponent("merged_f16.ckpt").path
+    try ModelMerge.merge(base: base, loras: inputs, preflight: preflight, version: .minimaxH3Image, to: output)
+    for row in preflight.rows {
+      let before = Self.decoded(base, row.key)
+      let delta = try #require(deltas[row.key])
+      let expected = before.indices.map { before[$0] + 0.8 * delta.values[$0] }
+      let actual = Self.decoded(output, row.key)
+      #expect(actual.count == expected.count, "\(row.key)")
+      let error = zip(actual, expected).reduce(0) { $0 + ($1.0 - $1.1) * ($1.0 - $1.1) }
+      let change = zip(before, expected).reduce(0) { $0 + ($1.0 - $1.1) * ($1.0 - $1.1) }
+      #expect(change > 0 && (error / change).squareRoot() < 0.01, "\(row.key): \((error / change).squareRoot())")
+      #expect(Self.codec(output, row.key) == (row.isExternal ? .externalData : []), "\(row.key) is written uncompressed")
+      #expect(row.outputDataType == (row.key == Self.key("f") ? .Float32 : .Float16), "\(row.key)")
+    }
+    #expect(Self.decodedBytes(output, Self.key("norm")) == Self.decodedBytes(base, Self.key("norm")))
+  }
+
   @Test func aQuantizedBaseIsRefused() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ModelMergeTests-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -543,16 +602,21 @@ struct ModelMergeNamingTests {
     #expect(ModelMerge.precision(codec: [.i8x, .externalData], dataType: .Float16) == .quantized("8-bit S"))
     #expect(ModelMerge.precision(codec: .i8x([.q6k, .hadamard256]), dataType: .Float16) == .quantized("6-bit SH"))
     #expect(ModelMerge.precision(codec: .q8p, dataType: .Float16) == .quantized("8-bit"))
+    #expect(ModelMerge.precision(codec: .ezm7, dataType: .Float16) == .full("FP16"))
+    #expect(ModelMerge.precision(codec: [.zip, .externalData], dataType: .BFloat16) == .full("BF16"))
+    #expect(ModelMerge.precision(codec: .fpzip, dataType: .Float32) == .full("FP32"))
+    #expect(ModelMerge.precision(codec: [.q8p, .ezm7], dataType: .Float16) == .quantized("8-bit"))
   }
 
-  /// s4nnc's codec identifiers (`Store.codec(for:)`): only none, or `-tensordata`'s marker alone,
-  /// is full precision.
-  @Test func fullPrecisionIsNoCodecButTensorData() {
-    for identifier: Int64 in [0, 0x1000_0000] {
+  /// s4nnc's codec identifiers (`Store.codec(for:)`): none, or a float codec, with or without
+  /// `-tensordata`'s marker, is full precision.
+  @Test func fullPrecisionIsNoCodecOrAFloatCodec() {
+    // None, ezm7, zip, fpzip, each also in `-tensordata`.
+    for identifier: Int64 in [0, 0x511, 0x217, 0xF7217, 0x1000_0000, 0x1000_0511, 0x1000_0217, 0x100F_7217] {
       #expect(ModelMerge.isFullPrecision(codecIdentifier: identifier), "\(identifier)")
     }
-    // q8p, q4p, 8-bit S, 8-bit SH (H256 flag), 8-bit S in `-tensordata`, ezm7, zip, fpzip, an unknown bit.
-    for identifier: Int64 in [0x8A1E8B, 0x8A1E4B, 0x8A1E9B, 0x018A_1E9B, 0x108A_1E9B, 0x511, 0x217, 0xF7217, 0x2000_0000] {
+    // q8p, q4p, 8-bit S, 8-bit SH (H256 flag), 8-bit S in `-tensordata`, an unknown bit, ezm7 with one.
+    for identifier: Int64 in [0x8A1E8B, 0x8A1E4B, 0x8A1E9B, 0x018A_1E9B, 0x108A_1E9B, 0x2000_0000, 0x2000_0511] {
       #expect(!ModelMerge.isFullPrecision(codecIdentifier: identifier), "\(identifier)")
     }
   }

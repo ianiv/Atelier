@@ -252,6 +252,8 @@ final class ModelLibrary {
   /// How each model read so far stores its weights, by file (`readMergeBasePrecisions`): Merge
   /// LoRAs… is turned off for quantized ones.
   var mergeBasePrecisions: [String: ModelMerge.Precision] = [:]
+  /// The file each of `mergeBasePrecisions` was read from, so a file replaced since is read again.
+  @ObservationIgnored var mergeBaseStamps: [String: MergeBaseStamp] = [:]
   /// How the last move or batch of moves ended.
   var lastMoveOutcome: MoveOutcome?
   /// The Hugging Face token, for link imports (`HuggingFaceAuth.swift`).

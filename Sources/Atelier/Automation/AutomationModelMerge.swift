@@ -579,7 +579,7 @@
     }
 
     private nonisolated static func floats(_ store: DynamicGraph.Store, _ key: String) -> [Float]? {
-      store.read(key, kind: .CPU, codec: .externalData).map { Tensor<Float>(from: $0) }.map { tensor in
+      store.read(key, kind: .CPU, codec: ModelMerge.readCodec).map { Tensor<Float>(from: $0) }.map { tensor in
         tensor.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
       }
     }

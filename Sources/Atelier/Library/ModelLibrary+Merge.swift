@@ -77,12 +77,37 @@ extension ModelLibrary {
     return inputs
   }
 
-  /// Reads how each of `models` not read yet stores its weights (`ModelMerge.basePrecision`), off
-  /// the main actor, one file at a time. A file that can't be read stays unknown.
+  /// Reads how each of `models` stores its weights (`ModelMerge.basePrecision`), off the main
+  /// actor, one file at a time: those not read yet, and those whose file is another, or was
+  /// changed, since (`MergeBaseStamp`). A file that can't be read, or is gone, is unknown.
   func readMergeBasePrecisions(_ models: [MediaGenerationResolvedModel]) async {
-    for model in models where model.isDownloaded && mergeBasePrecisions[model.file] == nil {
-      guard ModelZoo.specificationForModel(model.file) != nil, let url = Self.files(of: model.file, in: directories).first else { continue }
-      if let precision = await Self.readBasePrecision(url.path) { mergeBasePrecisions[model.file] = precision }
+    for model in models where model.isDownloaded {
+      guard ModelZoo.specificationForModel(model.file) != nil, let url = Self.files(of: model.file, in: directories).first,
+            let stamp = MergeBaseStamp(url)
+      else {
+        mergeBasePrecisions[model.file] = nil
+        mergeBaseStamps[model.file] = nil
+        continue
+      }
+      guard mergeBaseStamps[model.file] != stamp || mergeBasePrecisions[model.file] == nil else { continue }
+      mergeBaseStamps[model.file] = stamp
+      mergeBasePrecisions[model.file] = await Self.readBasePrecision(url.path)
+    }
+  }
+
+  /// A model file as `readMergeBasePrecisions` read it: where, how large and when it was changed.
+  struct MergeBaseStamp: Equatable {
+    var path: String
+    var size: Int64
+    var modified: Date
+
+    init?(_ url: URL) {
+      guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+            let size = (attributes[.size] as? NSNumber)?.int64Value, let modified = attributes[.modificationDate] as? Date
+      else { return nil }
+      self.path = url.path
+      self.size = size
+      self.modified = modified
     }
   }
 
