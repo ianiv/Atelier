@@ -2,6 +2,7 @@
 import Diffusion
 import Foundation
 import ModelZoo
+import Synchronization
 
 /// App-side defaults for models the community config catalog doesn't cover yet.
 ///
@@ -10,6 +11,9 @@ import ModelZoo
 /// `replacesCatalog` applies even when MGK found an entry, for models whose catalog entry only
 /// matches some of their files.
 nonisolated enum ModelDefaults {
+  /// Each merged model's base, by file (`ModelMerge.Record`), set whenever the model lists are.
+  static let mergeBases = Mutex<[String: String]>([:])
+
   struct Fallback {
     var prefix: String
     var steps: Int
@@ -264,9 +268,11 @@ nonisolated enum ModelDefaults {
     // Every model starts on its sampler's own schedule.
     settings.scheduler = .samplerDefault
     let version = ModelZoo.specificationForModel(model)?.version
+    // A merged model is named by the person, so a fallback matched by file name follows its base.
+    let named = mergeBases.withLock { $0[model] } ?? model
     guard
       let fallback = fallbacks.first(where: {
-        $0.version.map { $0 == version } ?? model.hasPrefix($0.prefix)
+        $0.version.map { $0 == version } ?? named.hasPrefix($0.prefix)
       }),
       fallback.replacesCatalog || isGenericTemplate(configuration)
     else {

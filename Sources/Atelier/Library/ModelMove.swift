@@ -114,7 +114,7 @@ extension ModelLibrary {
 
   /// Whether anything that writes to the models folders is running: a move waits for none of them.
   private var isWritingModels: Bool {
-    moving != nil || !downloads.isEmpty || importTask != nil || modelImportTask != nil || !quantizing.isEmpty
+    moving != nil || merging != nil || !downloads.isEmpty || importTask != nil || modelImportTask != nil || !quantizing.isEmpty
   }
 
   func canMove(_ model: MediaGenerationResolvedModel) -> Bool {

@@ -120,6 +120,7 @@
 		345E41078DB5FFFA7E96D421 /* H3VideoVAEImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C54A6BB4AEBC76EF3DB8C55 /* H3VideoVAEImporter.swift */; };
 		D374E98DE1264641ACBE970C /* VAEsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EAAE692B81B5E7F5F64AFF6 /* VAEsSheet.swift */; };
 		4DF19700149F2826143D2A54 /* ModelLibrary+VAEs.swift in Sources */ = {isa = PBXBuildFile; fileRef = B35C491F196F2DBDC8292523 /* ModelLibrary+VAEs.swift */; };
+		75167315FD073DB8A96761C5 /* ModelLibrary+Merge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6584EC44860888C24064263 /* ModelLibrary+Merge.swift */; };
 		2921F1A5B46AA7F6FFDBE4A2 /* VAEImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3435C9B9927008DB631F4FB9 /* VAEImporter.swift */; };
 		F1B0E2C3D4A5968778695A4B /* Fibo2TextEncoderImporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2B0E2C3D4A5968778695A4C /* Fibo2TextEncoderImporter.swift */; };
 		A7E1C0DE00000000000000A1 /* HelpLinks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7E1C0DE00000000000000A2 /* HelpLinks.swift */; };
@@ -189,6 +190,7 @@
 		E22A431DA0308444CBDE96D1 /* script_session_generated.swift in Sources */ = {isa = PBXBuildFile; fileRef = 703D619A6F074D5BFFC42B4F /* script_session_generated.swift */; };
 		E3AB991AFD18E780D8F68994 /* thumbnail_history_mutating_generated.swift in Sources */ = {isa = PBXBuildFile; fileRef = 206772509F6023806027971F /* thumbnail_history_mutating_generated.swift */; };
 		E5ABFC205D6903135AC06DCE /* ModelsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4CBE9BE880BD55127FC9066 /* ModelsView.swift */; };
+		61A8833D32AC435C1417C6DF /* ModelMergeSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E5E3407773BF908E842A8468 /* ModelMergeSheet.swift */; };
 		E6F1C502227D967EC9445327 /* ProjectFormat.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = DD43DCCB3E94379CFC8DFC0A /* ProjectFormat.framework */; };
 		E8B5571167A18E376AB7677B /* InspectorLayouts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D911C73F104A10DFC689CA8 /* InspectorLayouts.swift */; };
 		E963577B874C666B52965C34 /* tensor_history_generated.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19CEE9846E073058B4D28395 /* tensor_history_generated.swift */; };
@@ -591,6 +593,7 @@
 		0C54A6BB4AEBC76EF3DB8C55 /* H3VideoVAEImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = H3VideoVAEImporter.swift; sourceTree = "<group>"; };
 		7EAAE692B81B5E7F5F64AFF6 /* VAEsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VAEsSheet.swift; sourceTree = "<group>"; };
 		B35C491F196F2DBDC8292523 /* ModelLibrary+VAEs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ModelLibrary+VAEs.swift"; sourceTree = "<group>"; };
+		A6584EC44860888C24064263 /* ModelLibrary+Merge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ModelLibrary+Merge.swift"; sourceTree = "<group>"; };
 		3435C9B9927008DB631F4FB9 /* VAEImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VAEImporter.swift; sourceTree = "<group>"; };
 		F2B0E2C3D4A5968778695A4C /* Fibo2TextEncoderImporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Fibo2TextEncoderImporter.swift; sourceTree = "<group>"; };
 		2986E6F53F78B9F10639ADE3 /* tensor_moodboard_data_data_model_generated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = tensor_moodboard_data_data_model_generated.swift; sourceTree = "<group>"; };
@@ -656,6 +659,7 @@
 		B6F6FE94CFB438E8A05AE929 /* tensor_history_mutating_generated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = tensor_history_mutating_generated.swift; sourceTree = "<group>"; };
 		BAAFE7D929C462B504088504 /* Project.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Project.swift; sourceTree = "<group>"; };
 		C4CBE9BE880BD55127FC9066 /* ModelsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelsView.swift; sourceTree = "<group>"; };
+		E5E3407773BF908E842A8468 /* ModelMergeSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelMergeSheet.swift; sourceTree = "<group>"; };
 		D1E6E972BC621F63B7C5E4E0 /* thumbnail_history_data_model_generated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = thumbnail_history_data_model_generated.swift; sourceTree = "<group>"; };
 		DD43DCCB3E94379CFC8DFC0A /* ProjectFormat.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework.static; includeInIndex = 0; path = ProjectFormat.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		E1353E7B4836513F26BF2C88 /* script_session_query_generated.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = script_session_query_generated.swift; sourceTree = "<group>"; };
@@ -1188,9 +1192,11 @@
 				0C54A6BB4AEBC76EF3DB8C55 /* H3VideoVAEImporter.swift */,
 				7EAAE692B81B5E7F5F64AFF6 /* VAEsSheet.swift */,
 				B35C491F196F2DBDC8292523 /* ModelLibrary+VAEs.swift */,
+				A6584EC44860888C24064263 /* ModelLibrary+Merge.swift */,
 				3435C9B9927008DB631F4FB9 /* VAEImporter.swift */,
 				F2B0E2C3D4A5968778695A4C /* Fibo2TextEncoderImporter.swift */,
 				C4CBE9BE880BD55127FC9066 /* ModelsView.swift */,
+				E5E3407773BF908E842A8468 /* ModelMergeSheet.swift */,
 			);
 			path = Library;
 			sourceTree = "<group>";
@@ -1870,6 +1876,7 @@
 				E8B5571167A18E376AB7677B /* InspectorLayouts.swift in Sources */,
 				5388E27993E9EF8D03383B06 /* InspectorView.swift in Sources */,
 				E5ABFC205D6903135AC06DCE /* ModelsView.swift in Sources */,
+				61A8833D32AC435C1417C6DF /* ModelMergeSheet.swift in Sources */,
 				5684CBB37AB771B0294C16AD /* ModelDefaults.swift in Sources */,
 				D70A11000000000000000001 /* CommunityCatalog.swift in Sources */,
 				D70A11000000000000000003 /* DrawThingsImport.swift in Sources */,
@@ -1889,6 +1896,7 @@
 				345E41078DB5FFFA7E96D421 /* H3VideoVAEImporter.swift in Sources */,
 				D374E98DE1264641ACBE970C /* VAEsSheet.swift in Sources */,
 				4DF19700149F2826143D2A54 /* ModelLibrary+VAEs.swift in Sources */,
+				75167315FD073DB8A96761C5 /* ModelLibrary+Merge.swift in Sources */,
 				2921F1A5B46AA7F6FFDBE4A2 /* VAEImporter.swift in Sources */,
 				F1B0E2C3D4A5968778695A4B /* Fibo2TextEncoderImporter.swift in Sources */,
 				D42B1F3B6CDD906D20BB8275 /* Project.swift in Sources */,

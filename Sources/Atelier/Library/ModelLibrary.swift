@@ -240,6 +240,15 @@ final class ModelLibrary {
   private(set) var freeSpace: Int64?
   /// The move to another models folder running now (see `ModelMove.swift`); one at a time.
   var moving: MoveProgress?
+  /// The LoRA merge running now (`ModelLibrary+Merge.swift`); one at a time.
+  var merging: MergeRun?
+  var mergeTask: Task<Void, Never>?
+  /// Why the last merge failed, for its sheet.
+  var mergeError: String?
+  /// The file of the last merge that finished.
+  var lastMergedFile: String?
+  /// The merge sheet is showing, so a merge's error goes there rather than to the alert.
+  var mergeSheetIsOpen = false
   /// How the last move or batch of moves ended.
   var lastMoveOutcome: MoveOutcome?
   /// The Hugging Face token, for link imports (`HuggingFaceAuth.swift`).
@@ -285,10 +294,10 @@ final class ModelLibrary {
   }
 
   /// Whether model files are being written now: an import, an 8-bit copy, a download, a link
-  /// download, a move or the H3 Image install (`GenerationEngine.writingModelFiles`).
+  /// download, a move, a merge or the H3 Image install (`GenerationEngine.writingModelFiles`).
   var isWritingModelFiles: Bool {
     importTask != nil || modelImportTask != nil || !quantizing.isEmpty || !downloads.isEmpty
-      || !linkDownloadTasks.isEmpty || moving != nil || h3ImageInstall.isRunning
+      || !linkDownloadTasks.isEmpty || moving != nil || merging != nil || h3ImageInstall.isRunning
   }
 
   /// `refresh()` has been called: the catalog is wanted, so folder reloads keep it current.
@@ -533,10 +542,10 @@ final class ModelLibrary {
   }
 
   /// Whether `model` can be deleted now: downloaded (or imported, whose entry can go even when
-  /// its file is missing), and not a model a queued or running job uses.
+  /// its file is missing), and not a model a queued or running job or a merge uses.
   func canDelete(_ model: MediaGenerationResolvedModel) -> Bool {
     (model.isDownloaded || isCustom(model)) && downloads[model.file] == nil && moving == nil
-      && !create.queue.uses(model.file)
+      && !isMerging(model.file) && !create.queue.uses(model.file)
       && !(create.isLoadingModel && create.selectedModel == model.file)
   }
 
@@ -1023,24 +1032,23 @@ final class ModelLibrary {
         || ((version == .minimaxH3 || version == .minimaxH3Image || version == .longcatVideoAvatar1_5) && format == .rowwise)
         || (version == .minimaxH3Image && (format == .rowwise4Bit || format == .rowwise6BitHadamard || format == .rowwise8BitHadamard))
     return isCustom(model) && model.isDownloaded && model.file.hasSuffix("_f16.ckpt") && supported
-      && quantizing[output] == nil && moving == nil && ModelZoo.specificationForModel(output) == nil
+      && quantizing[output] == nil && moving == nil && !isMerging(model.file) && ModelZoo.specificationForModel(output) == nil
   }
 
   /// The formats the MiniMax H3 Image install makes, in the order its sheet offers them.
   static let h3ImageFormats: [MOSSImporter.EightBit] = [.rowwise8BitHadamard, .rowwise, .rowwise6BitHadamard, .rowwise4Bit]
 
-  /// Whether `model` is an installed MiniMax H3 Image copy (an import, as only its install makes one).
+  /// Whether `model` is an installed MiniMax H3 Image copy (an import, as only its install makes
+  /// one, merged models aside).
   func isInstalledH3Image(_ model: MediaGenerationResolvedModel) -> Bool {
     isCustom(model) && ModelZoo.specificationForModel(model.file)?.version == .minimaxH3Image
+      && mergeRecord(of: model.file) == nil
   }
 
   /// The MiniMax H3 Image copies installed, by format. Each install makes one, so a second
   /// install from the same download adds another beside it.
   var installedH3ImageFormats: Set<MOSSImporter.EightBit> {
-    let files = catalog.filter {
-      $0.isDownloaded && isCustom($0)
-        && ModelZoo.specificationForModel($0.file)?.version == .minimaxH3Image
-    }.map(\.file)
+    let files = catalog.filter { $0.isDownloaded && isInstalledH3Image($0) }.map(\.file)
     return Set(Self.h3ImageFormats.filter { format in files.contains { $0.hasSuffix("_" + format.fileSuffix) } })
   }
 
@@ -2259,6 +2267,9 @@ final class ModelLibrary {
       LoRAZoo.builtinSpecifications.filter { !loraFiles.contains($0.file) } + loras
     LoRAZoo.fallbackMapping = Dictionary(loras.map { ($0.file, $0) }) { first, _ in first }
     LoRAVersions.load(listed)
+    ModelDefaults.mergeBases.withLock { bases in
+      bases = Dictionary(merged.models.compactMap { model in ModelMerge.Record(entry: model.raw).map { (model.specification.file, $0.base) } }) { first, _ in first }
+    }
   }
 
   /// The list entries `applyRegistries` put in `ModelZoo.overrideMapping`, so one that leaves the

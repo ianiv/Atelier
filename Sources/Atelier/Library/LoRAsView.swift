@@ -280,7 +280,7 @@ struct LoRAsView: View {
           }
           Divider()
           Button("Move to Trash", role: .destructive) { pendingTrash = library.planTrash(loras) }
-            .disabled(loras.allSatisfy { library.moving?.files.contains($0.file) == true })
+            .disabled(loras.allSatisfy { library.moving?.files.contains($0.file) == true || library.isMerging($0.file) })
         } else if let file = files.first, let lora = library.loras.first(where: { $0.file == file }) {
           Button(Finder.revealTitle) { library.reveal(lora.file) }
             .disabled(!lora.isDownloaded)
@@ -289,7 +289,7 @@ struct LoRAsView: View {
           }
           Divider()
           Button("Move to Trash", role: .destructive) { pendingTrash = library.planTrash([lora]) }
-            .disabled(library.moving?.files.contains(lora.file) == true)
+            .disabled(library.moving?.files.contains(lora.file) == true || library.isMerging(lora.file))
         }
       }
     }
@@ -350,7 +350,7 @@ struct LoRADetail: View {
             .disabled(!lora.isDownloaded)
           MoveToFolderMenu(library: library, file: lora.file, folder: lora.folder, enabled: library.canMove(lora), choose: move)
           Button("Move to Trash", role: .destructive, action: delete)
-            .disabled(library.moving?.files.contains(lora.file) == true)
+            .disabled(library.moving?.files.contains(lora.file) == true || library.isMerging(lora.file))
         }
         MoveProgressRow(file: lora.file)
       }

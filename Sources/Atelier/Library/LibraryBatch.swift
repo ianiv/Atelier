@@ -132,9 +132,12 @@ extension ModelLibrary {
   }
 
   /// Why a model can't go to the Trash now, or nil if it can.
-  nonisolated static func trashSkipReason(downloading: Bool, moving: Bool, queued: Bool, loading: Bool) -> String? {
+  nonisolated static func trashSkipReason(
+    downloading: Bool, moving: Bool, merging: Bool = false, queued: Bool, loading: Bool
+  ) -> String? {
     if downloading { return "downloading" }
     if moving { return "a move is running" }
+    if merging { return "used by a merge" }
     if queued { return "used by a queued job" }
     if loading { return "loading in Create" }
     return nil
@@ -262,7 +265,8 @@ extension ModelLibrary {
     var skipped: [BatchSkip] = []
     for model in models where model.isDownloaded || isCustom(model) {
       if let reason = Self.trashSkipReason(
-        downloading: downloads[model.file] != nil, moving: moving != nil, queued: create.queue.uses(model.file),
+        downloading: downloads[model.file] != nil, moving: moving != nil, merging: isMerging(model.file),
+        queued: create.queue.uses(model.file),
         loading: create.isLoadingModel && create.selectedModel == model.file)
       {
         skipped.append(BatchSkip(name: model.name, file: model.file, reason: reason))
@@ -295,6 +299,10 @@ extension ModelLibrary {
     for lora in loras {
       if moving?.files.contains(lora.file) == true {
         skipped.append(BatchSkip(name: lora.name, file: lora.file, reason: "moving"))
+        continue
+      }
+      if isMerging(lora.file) {
+        skipped.append(BatchSkip(name: lora.name, file: lora.file, reason: "used by a merge"))
         continue
       }
       items.append(
@@ -369,7 +377,7 @@ extension ModelLibrary {
     errorMessage = nil
     var result = TrashResult()
     for item in batch.items {
-      guard moving?.files.contains(item.file) != true else { continue }
+      guard moving?.files.contains(item.file) != true, !isMerging(item.file) else { continue }
       do {
         for url in Self.files(of: item.file, in: directories) {
           result.trashedURLs.append(try Self.moveToTrash(url))

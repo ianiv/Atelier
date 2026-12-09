@@ -66,6 +66,9 @@ Sources/Atelier/Library/H3ImageVAEImporter.swift | H3ImageVAEImporterTests,H3Vid
 Sources/Atelier/Library/H3VideoVAEImporter.swift | H3VideoVAEImporterTests,VAEImporterTests | --vae-check
 Sources/Atelier/Library/LinkDownload.swift | HuggingFaceLinkTests,VAEImporterTests | --hf-link-check
 Sources/Atelier/Library/ModelMerge.swift | ModelMergeTests,ModelMergeNamingTests,MOSSImportTests,ModelRegistryTests |
+Sources/Atelier/Library/ModelMerge.swift | ModelMergeTests,ModelMergeNamingTests,MOSSImportTests,ModelRegistryTests |
+Sources/Atelier/Library/ModelLibrary+Merge.swift | ModelMergeTests,ModelMergeNamingTests,ModelRegistryTests | --library-check
+Sources/Atelier/Library/ModelMergeSheet.swift | ModelMergeTests,ModelMergeNamingTests |
 Sources/Atelier/Library/ModelRegistry.swift | ModelRegistryTests,ModelRegistryMigrationTests,DrawThingsListsTests,VAEArchitectureTests | --registry-check,--vae-check
 Sources/Atelier/Library/     | Hadamard8Tests,CommunityCatalogTests,H3ImageVAEImporterTests,EightBitSHRepairTests,ModelFileChecksTests,DrawThingsImportTests,LoRACopiesTests,H3VideoVariantTests,MOSSImportTests,ModelMoveTests,LibraryBatchTests,ModelFolderTests,OrphanTests,HuggingFaceLinkTests,SafetensorsMergeTests,LoRAVersionsTests,ModelMergeTests | --library-check,--model-folders-check,--model-move-check,--library-batch-check,--add-folder-check,--catalog-retry-check,--hf-link-check,--registry-check
 Sources/Atelier/Projects/    | ProjectMappingTests,AgentJobLookupTests,MediaTests,MediaReferenceTests,MediaRecordTests,ProjectCompactionTests,ProjectFilesTests,EditProjectDataTests,ClipDeleteTests,InputEntryTests,EntryTreeFuzzTests,MaskMemoryTests,HistoryGraphTests | --project-check,--delete-project-check,--input-entries-check,--compact-check,--project-pin-check

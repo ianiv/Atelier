@@ -930,6 +930,17 @@ actor GenerationEngine {
     }
   }
 
+  /// Runs `work`, which writes a model with LoRAs merged into it (`ModelMerge.merge`), in turn with
+  /// generations on the engine's queue after dropping the engine's cached models, as FlashVSR+
+  /// does: it runs graphs of its own, and ccv's Metal kernel cache isn't safe to fill from two
+  /// threads at once. `work` checks `shouldContinue`, which turns false when the task is cancelled.
+  func mergingModel(_ work: @escaping @Sendable (_ shouldContinue: @escaping () -> Bool) throws -> Void) async throws {
+    await waitForTurn()
+    defer { endTurn() }
+    try Task.checkCancellation()
+    try await onEngineQueue(work)
+  }
+
   /// Runs `work` in the engine's turn, so it never runs alongside a generation.
   private func inTurn<T: Sendable>(_ work: @concurrent @Sendable () async throws -> T) async throws -> T {
     await waitForTurn()

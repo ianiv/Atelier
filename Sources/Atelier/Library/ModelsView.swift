@@ -1,4 +1,5 @@
 @preconcurrency import _MediaGenerationKit
+@preconcurrency import ModelZoo
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -35,6 +36,7 @@ struct ModelsView: View {
   @State private var showingH3ImageInstall = false
   @State private var showingVAEs = false
   @State private var linkRequest: LinkSheetRequest?
+  @State private var mergeRequest: ModelMergeRequest?
 
   private var filtered: [MediaGenerationResolvedModel] {
     let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -216,7 +218,8 @@ struct ModelsView: View {
             ModelDetail(
               model: selected, delete: { pendingTrash = library.planTrash([selected]) },
               move: { pendingMove = library.planMoves([selected], to: $0) },
-              installH3Image: { showingH3ImageInstall = true })
+              installH3Image: { showingH3ImageInstall = true },
+              mergeLoRAs: { mergeRequest = ModelMergeRequest(base: selected.file) })
           } else if visible.count > 1 {
             LibrarySelectionSummary(
               models: selectedModels, includesH3Image: visible.contains(ModelRow.h3ImageID),
@@ -247,6 +250,7 @@ struct ModelsView: View {
       .sheet(isPresented: $showingVAEs) {
         VAEsSheet()
       }
+      .sheet(item: $mergeRequest) { ModelMergeSheet(base: $0.base) }
       .debugPresents("vaes", $showingVAEs)
       .debugPresents("h3ImageInstall", $showingH3ImageInstall)
       #if DEBUG
@@ -363,6 +367,8 @@ struct ModelsView: View {
             MoveToFolderMenu(library: library, file: model.file, folder: library.folders[model.file], enabled: library.canMove(model)) {
               pendingMove = library.planMoves([model], to: $0)
             }
+            Button("Merge LoRAs…") { mergeRequest = ModelMergeRequest(base: model.file) }
+              .disabled(library.mergeUnavailableReason(model) != nil)
             Divider()
             Button("Move to Trash", role: .destructive) { pendingTrash = library.planTrash([model]) }
               .disabled(!library.canDelete(model))
@@ -408,7 +414,9 @@ struct ModelsView: View {
     ) {
       pendingMove = library.planMoves(models, to: $0)
     }
-    // The MiniMax H3 Image install is a guided sheet, for that row alone.
+    // The MiniMax H3 Image install is a guided sheet, for that row alone, and a merge starts from
+    // one model.
+    Button("Merge LoRAs…") {}.disabled(true)
     Button("Install…") {}.disabled(true)
     Divider()
     Button("Move to Trash", role: .destructive) { pendingTrash = library.planTrash(models) }
@@ -598,6 +606,8 @@ struct ModelDetail: View {
   let move: (URL) -> Void
   /// Opens the MiniMax H3 Image install, to add a copy in another format.
   var installH3Image: () -> Void = {}
+  /// Opens Merge LoRAs into a Model on this model.
+  var mergeLoRAs: () -> Void = {}
   @Environment(ModelLibrary.self) private var library
   @Environment(FileDialogs.self) private var fileDialogs
 
@@ -628,6 +638,11 @@ struct ModelDetail: View {
               .disabled(!library.canDelete(model))
           }
           MoveProgressRow(file: model.file)
+          let mergeReason = library.mergeUnavailableReason(model)
+          Button("Merge LoRAs…", action: mergeLoRAs)
+            .disabled(mergeReason != nil)
+            .help(mergeReason ?? "Writes a new model with LoRAs merged into its weights.")
+          MergeProgressRow(file: model.file)
           // Always there for a model with a hidden refiner, enabled while that file is missing.
           if let companion = ModelLibrary.hiddenCompanions(of: model.file).first {
             let missing = library.missingHiddenRefiner(of: model) != nil
@@ -636,8 +651,9 @@ struct ModelDetail: View {
             Text(missing ? "Its refiner file, \(companion), isn't downloaded." : "Its refiner file, \(companion), is downloaded.")
               .font(.caption).foregroundStyle(.secondary)
           }
-          // 4-bit S is only made by the MiniMax H3 Image install.
-          ForEach([MOSSImporter.EightBit.palettized, .rowwise], id: \.self) { format in
+          // 4-bit S is only made by the MiniMax H3 Image install, and 8-bit SH by it and for a
+          // full-precision merged H3 Image.
+          ForEach(eightBitFormats, id: \.self) { format in
             let output = ModelLibrary.eightBitFile(for: model.file, format)
             if let progress = library.quantizing[output] {
               VStack(alignment: .leading) {
@@ -650,6 +666,8 @@ struct ModelDetail: View {
                 .help(
                   format == .palettized
                     ? "Writes an 8-bit version, about half the size, like Draw Things' \"8-bit\" models. Slow to write."
+                    : format == .rowwise8BitHadamard
+                    ? "Writes an 8-bit SH version, about half the size, the format MiniMax H3 Image installs in."
                     : "Writes an 8-bit S version, about half the size, like Draw Things' \"8-bit S\" models."
                 )
             }
@@ -675,6 +693,21 @@ struct ModelDetail: View {
           Link("Hugging Face page", destination: url)
         }
       }
+      if let record = library.mergeRecord(of: model.file) {
+        Section("Merged From") {
+          LabeledContent("Model", value: record.baseName)
+          ForEach(Array(record.loras.enumerated()), id: \.offset) { _, lora in
+            LabeledContent(lora.name) {
+              Text("\(lora.kind == .lora ? "" : lora.kind.title + ", ")\(lora.weight.formatted(.number.precision(.fractionLength(2))))")
+            }
+          }
+          Text(
+            record.output == .mixed
+              ? "The weights the LoRAs change are full precision; the rest are as in \(record.baseName)."
+              : "Full precision, as \(record.baseName) is.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+      }
       if !model.description.isEmpty {
         Section("Description") {
           Text(model.description).textSelection(.enabled)
@@ -682,6 +715,39 @@ struct ModelDetail: View {
       }
     }
     .formStyle(.grouped)
+  }
+
+  /// The 8-bit copies offered here: 8-bit SH too for a full-precision merged MiniMax H3 Image,
+  /// which the install can't make.
+  private var eightBitFormats: [MOSSImporter.EightBit] {
+    let mergedH3Image = library.mergeRecord(of: model.file)?.output == .full
+      && ModelZoo.specificationForModel(model.file)?.version == .minimaxH3Image
+    return [.palettized, .rowwise] + (mergedH3Image ? [.rowwise8BitHadamard] : [])
+  }
+}
+
+/// The progress of a merge whose base or output is `file`, while there is one.
+struct MergeProgressRow: View {
+  let file: String
+  @Environment(ModelLibrary.self) private var library
+
+  var body: some View {
+    if let merging = library.merging, merging.base == file || merging.output == file {
+      HStack(spacing: 6) {
+        VStack(alignment: .leading) {
+          ProgressView(value: merging.progress?.fraction ?? 0)
+          Text("\(merging.name): \(merging.stageText)").font(.caption).foregroundStyle(.secondary)
+        }
+        Button {
+          library.cancelMerge()
+        } label: {
+          Image(systemName: "xmark.circle.fill")
+        }
+        .buttonStyle(.borderless)
+        .help("Cancel merge")
+        .accessibilityLabel("Cancel merge")
+      }
+    }
   }
 }
 
