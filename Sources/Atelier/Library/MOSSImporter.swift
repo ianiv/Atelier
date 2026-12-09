@@ -189,9 +189,17 @@ nonisolated enum MOSSImporter {
   /// layer as they are, and vectors ezm7. The importer writes some of LongCat's tensors in BF16
   /// (the attention projections and FFN, and their biases), and Draw Things' file keeps them BF16:
   /// those keep their type, quantized as BF16, and BF16 vectors stay uncompressed.
+  ///
+  /// `ideogram4` writes Ideogram 4 checkpoints (4.0 and 4.6 dev), whose tensors are named after
+  /// the engine's `Ideogram4` and `Ideogram4Fixed` (SwiftDiffusion/Sources/Models/Ideogram4.swift):
+  /// the attention, feed-forward, text-projection and AdaLN-projection matrices in `format`, the
+  /// AdaLN matrices (`ada_ln_<i>` per block, `final_ada_ln`) palettized as in MOSS, and in FP16 the
+  /// input and reference projections (`input_proj`, 4.6's `ref_latent_proj`), the final linear
+  /// layer, the indicator embeddings (4.6 adds `reference_indicator_embedding`), the timestep MLP
+  /// (`t_embedding_mlp_*`) and the text-projection norm (`llm_cond_norm`). Vectors are ezm7.
   static func quantize(
     _ path: String, to output: String, format: EightBit, miniMaxH3: Bool = false,
-    longCat: Bool = false, progress: (Float) -> Void
+    longCat: Bool = false, ideogram4: Bool = false, progress: (Float) -> Void
   ) throws {
     let fileManager = FileManager.default
     let partial = partialPath(for: output)
@@ -267,6 +275,10 @@ nonisolated enum MOSSImporter {
             }
             continue
           }
+          if ideogram4 {
+            try write(key, fp16, ideogram4Codec(key: key, shape: fp16.shape, format: format))
+            continue
+          }
           if key.contains("embedder") || key.contains("final_linear") {
             try write(key, fp16)
           } else if fp16.shape.filter({ $0 > 1 }).count > 1 {
@@ -300,6 +312,15 @@ nonisolated enum MOSSImporter {
       throw QuantizeError.writeFailed("", "the copy's journal is still open")
     }
     try moveStore(from: partial, to: output)
+  }
+
+  /// The codec `quantize` writes an Ideogram 4 tensor with (see `quantize`'s `ideogram4`); empty
+  /// keeps it FP16.
+  static func ideogram4Codec(key: String, shape: TensorShape, format: EightBit) -> DynamicGraph.Store.Codec {
+    let keepsFP16 = ["input_proj", "ref", "final_linear", "embedding", "llm_cond_norm"].contains { key.contains($0) }
+    if keepsFP16 { return [] }
+    guard shape.filter({ $0 > 1 }).count > 1 else { return .ezm7 }
+    return key.contains("ada_ln") ? [.q8p, .ezm7] : format.matrixCodec
   }
 
   /// Where `quantize` writes a copy until it's whole: not a checkpoint name, so neither the

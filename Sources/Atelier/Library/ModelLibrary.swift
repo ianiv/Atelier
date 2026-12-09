@@ -1024,8 +1024,10 @@ final class ModelLibrary {
   }
 
   /// Whether `model` can get an 8-bit copy in `format`: an imported full-precision MOSS,
-  /// MiniMax H3 (video or Image) or LongCat-Video Avatar model without that copy yet. MiniMax H3
-  /// and LongCat only get 8-bit S, the format Draw Things' own files of them use, and MiniMax H3 Image 4-bit S, 6-bit SH and 8-bit SH too, for its install. A copy left
+  /// MiniMax H3 (video or Image), LongCat-Video Avatar or Ideogram 4 model without that copy yet.
+  /// MiniMax H3 and LongCat only get 8-bit S, the format Draw Things' own files of them use, and
+  /// MiniMax H3 Image 4-bit S, 6-bit SH and 8-bit SH too, for its install. Ideogram 4 (4.0 and
+  /// 4.6 dev) gets 8-bit, 8-bit S, 6-bit SH and 8-bit SH. A copy left
   /// unfinished (its partial file, or from before those, its file unregistered) was interrupted,
   /// and making it again resumes it.
   func canMake8BitCopy(_ model: MediaGenerationResolvedModel, _ format: MOSSImporter.EightBit)
@@ -1042,13 +1044,18 @@ final class ModelLibrary {
     version == .mossImage
       || ((version == .minimaxH3 || version == .minimaxH3Image || version == .longcatVideoAvatar1_5) && format == .rowwise)
       || (version == .minimaxH3Image && (format == .rowwise4Bit || format == .rowwise6BitHadamard || format == .rowwise8BitHadamard))
+      || (version == .ideogram4 && format != .rowwise4Bit)
   }
 
   /// The copies a model's details offer to make, for a model of `version`: 8-bit and 8-bit S
-  /// where `quantizes` writes them, and 8-bit SH for a merged MiniMax H3 Image, which its
-  /// install can't make. 4-bit S and 6-bit SH are made only by the install.
+  /// where `quantizes` writes them, 8-bit SH for a merged MiniMax H3 Image, which its install
+  /// can't make (4-bit S and 6-bit SH are made only by the install), and 6-bit SH and 8-bit SH for
+  /// Ideogram 4, which has no install.
   nonisolated static func offeredEightBitFormats(_ version: ModelVersion?, merged: Bool) -> [MOSSImporter.EightBit] {
-    let formats: [MOSSImporter.EightBit] = [.palettized, .rowwise] + (merged && version == .minimaxH3Image ? [.rowwise8BitHadamard] : [])
+    let rotated: [MOSSImporter.EightBit] =
+      version == .ideogram4 ? [.rowwise6BitHadamard, .rowwise8BitHadamard]
+        : merged && version == .minimaxH3Image ? [.rowwise8BitHadamard] : []
+    let formats: [MOSSImporter.EightBit] = [.palettized, .rowwise] + rotated
     return formats.filter { quantizes(version, to: $0) }
   }
 
@@ -1075,12 +1082,12 @@ final class ModelLibrary {
 
   @concurrent private nonisolated static func quantize(
     _ source: String, to destination: String, format: MOSSImporter.EightBit, miniMaxH3: Bool,
-    longCat: Bool = false, progress: @escaping @Sendable (Float) -> Void
+    longCat: Bool = false, ideogram4: Bool = false, progress: @escaping @Sendable (Float) -> Void
   ) async -> MOSSImporter.QuantizeError? {
     do {
       try MOSSImporter.quantize(
         source, to: destination, format: format, miniMaxH3: miniMaxH3, longCat: longCat,
-        progress: progress)
+        ideogram4: ideogram4, progress: progress)
       return nil
     } catch let error as MOSSImporter.QuantizeError {
       return error
@@ -1117,7 +1124,8 @@ final class ModelLibrary {
       let failure = await Self.quantize(
         source, to: destination, format: format,
         miniMaxH3: specification.version == .minimaxH3 || specification.version == .minimaxH3Image,
-        longCat: specification.version == .longcatVideoAvatar1_5, progress: progress)
+        longCat: specification.version == .longcatVideoAvatar1_5, ideogram4: specification.version == .ideogram4,
+        progress: progress)
       if let failure {
         Log.library.error("\(format.title, privacy: .public) copy of \(model.file, privacy: .public) failed: \(String(describing: failure), privacy: .public)")
         errorMessage = "Couldn't write the \(format.title) copy of \(model.name). \(failure.localizedDescription)"

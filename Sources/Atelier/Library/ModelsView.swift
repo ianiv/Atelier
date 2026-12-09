@@ -664,13 +664,7 @@ struct ModelDetail: View {
               }
             } else if library.canMake8BitCopy(model, format) {
               Button("Make \(format.title) Copy") { library.make8BitCopy(model, format) }
-                .help(
-                  format == .palettized
-                    ? "Writes an 8-bit version, about half the size, like Draw Things' \"8-bit\" models. Slow to write."
-                    : format == .rowwise8BitHadamard
-                    ? "Writes an 8-bit SH version, about half the size, the format MiniMax H3 Image installs in."
-                    : "Writes an 8-bit S version, about half the size, like Draw Things' \"8-bit S\" models."
-                )
+                .help(Self.copyHelp(format))
             }
           }
           // The install is the only way to make the 6-bit SH and 4-bit S copies, and it can add
@@ -711,6 +705,16 @@ struct ModelDetail: View {
       }
     }
     .formStyle(.grouped)
+  }
+
+  private static func copyHelp(_ format: MOSSImporter.EightBit) -> String {
+    switch format {
+    case .palettized: "Writes an 8-bit version, about half the size, like Draw Things' \"8-bit\" models. Slow to write."
+    case .rowwise8BitHadamard: "Writes an 8-bit SH version, about half the size, rotated to stay closer to full precision than 8-bit S."
+    case .rowwise6BitHadamard: "Writes a 6-bit SH version, about 40% of the size, rotated to stay close to full precision."
+    case .rowwise4Bit: "Writes a 4-bit S version, about a quarter of the size."
+    case .rowwise: "Writes an 8-bit S version, about half the size, like Draw Things' \"8-bit S\" models."
+    }
   }
 
   private var eightBitFormats: [MOSSImporter.EightBit] {
