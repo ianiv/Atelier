@@ -71,7 +71,8 @@ struct Ideogram46Tests {
     let karras = try #require(StrengthSteps.start(
       parameterization: .rf(.init()), objective: .u(conditionScale: 1000), version: .ideogram4, sampler: .dDIMTrailing,
       sampling: Sampling(steps: 12, shift: 1), strength: 0.5, ideogram46Size: size, scheduler: .karras))
-    #expect(karras.startStep != start.startStep)
+    // Karras from 1 to 0.001 (rho 7, then 0): 0.5 falls between 0.6630 (step 1) and 0.4284 (step 2).
+    #expect(abs(karras.startStep - 1.6949) < 0.01, "\(karras.startStep)")
   }
 
   /// `_snap_reference_size`: down to 4,096² pixels when larger, sides floored to 32, at least 32.
