@@ -48,7 +48,8 @@ Sources/Atelier/Automation/AutomationLibraryBatch.swift | LibraryBatchTests,Mode
 Sources/Atelier/Automation/AutomationRegistry.swift | ModelRegistryTests,ModelRegistryMigrationTests,DrawThingsListsTests | --registry-check
 Sources/Atelier/Automation/AutomationMedia.swift | MediaTests,MediaReferenceTests | --reference-video-check,--reference-video-run
 Sources/Atelier/Automation/AutomationTestCertificate.swift | AgentAccessTests | --agent-net-check
-Sources/Atelier/Automation/AutomationVAE.swift | VAEArchitectureTests,VAEChoicesTests,VAEImporterTests | --vae-check
+Sources/Atelier/Automation/AutomationVAE.swift | VAEArchitectureTests,VAEChoicesTests,VAEImporterTests | --vae-check,--merge-lora-check
+Sources/Atelier/Automation/AutomationModelMerge.swift | ModelMergeTests,ModelMergeNamingTests | --merge-lora-check
 Sources/Atelier/Automation/AutomationStyles.swift | StyleTests | --styles-check,--use-settings-style-check
 Sources/Atelier/Create/      | CanvasDropTests,CanvasPaintTests,CanvasRefineTests,ColorMatchTests,MaskMemoryTests,CanvasUndoTests,MoodboardWriterTests,MoodboardTests,SizePresetTests,MaskMorphologyTests,FrameSelectionTests,FaceFinderTests,CanvasEditTests,TriggerWordsTests,DepthMapTests,MoodboardPasteTests | --edit-input-check,--refine-check,--paint-check,--color-match-check,--depth-check,--create-delete-check,--canvas-clip-check,--reference-video-check,--project-pin-check,--input-entries-check,--use-settings-style-check
 Sources/Atelier/Create/AutoMask/ | AutoMaskTests,MaskMemoryTests,SAMFolderTests,FaceFinderTests | --automask-check
@@ -65,10 +66,9 @@ Sources/Atelier/Library/ModelLibrary+VAEs.swift | VAEImporterTests,VAEArchitectu
 Sources/Atelier/Library/H3ImageVAEImporter.swift | H3ImageVAEImporterTests,H3VideoVAEImporterTests,VAEImporterTests | --vae-check,--library-check
 Sources/Atelier/Library/H3VideoVAEImporter.swift | H3VideoVAEImporterTests,VAEImporterTests | --vae-check
 Sources/Atelier/Library/LinkDownload.swift | HuggingFaceLinkTests,VAEImporterTests | --hf-link-check
-Sources/Atelier/Library/ModelMerge.swift | ModelMergeTests,ModelMergeNamingTests,MOSSImportTests,ModelRegistryTests |
-Sources/Atelier/Library/ModelMerge.swift | ModelMergeTests,ModelMergeNamingTests,MOSSImportTests,ModelRegistryTests |
-Sources/Atelier/Library/ModelLibrary+Merge.swift | ModelMergeTests,ModelMergeNamingTests,ModelRegistryTests | --library-check
-Sources/Atelier/Library/ModelMergeSheet.swift | ModelMergeTests,ModelMergeNamingTests |
+Sources/Atelier/Library/ModelMerge.swift | ModelMergeTests,ModelMergeNamingTests,MOSSImportTests,ModelRegistryTests | --merge-lora-check
+Sources/Atelier/Library/ModelLibrary+Merge.swift | ModelMergeTests,ModelMergeNamingTests,ModelRegistryTests | --merge-lora-check,--library-check
+Sources/Atelier/Library/ModelMergeSheet.swift | ModelMergeTests,ModelMergeNamingTests | --merge-lora-check
 Sources/Atelier/Library/ModelRegistry.swift | ModelRegistryTests,ModelRegistryMigrationTests,DrawThingsListsTests,VAEArchitectureTests | --registry-check,--vae-check
 Sources/Atelier/Library/     | Hadamard8Tests,CommunityCatalogTests,H3ImageVAEImporterTests,EightBitSHRepairTests,ModelFileChecksTests,DrawThingsImportTests,LoRACopiesTests,H3VideoVariantTests,MOSSImportTests,ModelMoveTests,LibraryBatchTests,ModelFolderTests,OrphanTests,HuggingFaceLinkTests,SafetensorsMergeTests,LoRAVersionsTests,ModelMergeTests | --library-check,--model-folders-check,--model-move-check,--library-batch-check,--add-folder-check,--catalog-retry-check,--hf-link-check,--registry-check
 Sources/Atelier/Projects/    | ProjectMappingTests,AgentJobLookupTests,MediaTests,MediaReferenceTests,MediaRecordTests,ProjectCompactionTests,ProjectFilesTests,EditProjectDataTests,ClipDeleteTests,InputEntryTests,EntryTreeFuzzTests,MaskMemoryTests,HistoryGraphTests | --project-check,--delete-project-check,--input-entries-check,--compact-check,--project-pin-check

@@ -392,12 +392,12 @@
     }
 
     /// Selects `file` and waits for its settings.
-    @MainActor private static func select(_ file: String, in model: CreateModel) async {
+    @MainActor static func select(_ file: String, in model: CreateModel) async {
       model.selectedModel = file
       await waitForSettings(model)
     }
 
-    @MainActor private static func waitForSettings(_ model: CreateModel) async {
+    @MainActor static func waitForSettings(_ model: CreateModel) async {
       try? await Task.sleep(for: .milliseconds(200))
       while model.isBusy || model.isLoadingModel { try? await Task.sleep(for: .milliseconds(100)) }
     }
@@ -446,7 +446,7 @@
     }
 
     /// A file's size, modification date and the SHA-256 of its first megabyte.
-    private nonisolated static func fingerprint(_ path: String) -> String {
+    nonisolated static func fingerprint(_ path: String) -> String {
       let attributes = try? FileManager.default.attributesOfItem(atPath: path)
       let size = (attributes?[.size] as? NSNumber)?.int64Value ?? -1
       let date = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? -1
@@ -586,7 +586,7 @@
 
     /// The peak signal-to-noise ratio of two images of one size, in dB, over their RGB channels;
     /// nil for images of different sizes, infinity for identical ones.
-    private static func peakSignalToNoise(_ a: CGImage, _ b: CGImage) -> Double? {
+    static func peakSignalToNoise(_ a: CGImage, _ b: CGImage) -> Double? {
       guard a.width == b.width, a.height == b.height else { return nil }
       func pixels(_ image: CGImage) -> [UInt8]? {
         var bytes = [UInt8](repeating: 0, count: image.width * image.height * 4)
