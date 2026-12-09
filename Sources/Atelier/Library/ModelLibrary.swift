@@ -249,6 +249,9 @@ final class ModelLibrary {
   var lastMergedFile: String?
   /// The merge sheet is showing, so a merge's error goes there rather than to the alert.
   var mergeSheetIsOpen = false
+  /// How each model read so far stores its weights, by file (`readMergeBasePrecisions`): Merge
+  /// LoRAs… is turned off for quantized ones.
+  var mergeBasePrecisions: [String: ModelMerge.Precision] = [:]
   /// How the last move or batch of moves ended.
   var lastMoveOutcome: MoveOutcome?
   /// The Hugging Face token, for link imports (`HuggingFaceAuth.swift`).
@@ -1027,13 +1030,24 @@ final class ModelLibrary {
     -> Bool
   {
     let output = Self.eightBitFile(for: model.file, format)
-    let version = ModelZoo.specificationForModel(model.file)?.version
-    let supported =
-      version == .mossImage
-        || ((version == .minimaxH3 || version == .minimaxH3Image || version == .longcatVideoAvatar1_5) && format == .rowwise)
-        || (version == .minimaxH3Image && (format == .rowwise4Bit || format == .rowwise6BitHadamard || format == .rowwise8BitHadamard))
+    let supported = Self.quantizes(ModelZoo.specificationForModel(model.file)?.version, to: format)
     return isCustom(model) && model.isDownloaded && model.file.hasSuffix("_f16.ckpt") && supported
       && quantizing[output] == nil && moving == nil && !isMerging(model.file) && ModelZoo.specificationForModel(output) == nil
+  }
+
+  /// Whether `MOSSImporter.quantize` writes `format` for a model of `version`.
+  nonisolated static func quantizes(_ version: ModelVersion?, to format: MOSSImporter.EightBit) -> Bool {
+    version == .mossImage
+      || ((version == .minimaxH3 || version == .minimaxH3Image || version == .longcatVideoAvatar1_5) && format == .rowwise)
+      || (version == .minimaxH3Image && (format == .rowwise4Bit || format == .rowwise6BitHadamard || format == .rowwise8BitHadamard))
+  }
+
+  /// The copies a model's details offer to make, for a model of `version`: 8-bit and 8-bit S
+  /// where `quantizes` writes them, and 8-bit SH for a merged MiniMax H3 Image, which its
+  /// install can't make. 4-bit S and 6-bit SH are made only by the install.
+  nonisolated static func offeredEightBitFormats(_ version: ModelVersion?, merged: Bool) -> [MOSSImporter.EightBit] {
+    let formats: [MOSSImporter.EightBit] = [.palettized, .rowwise] + (merged && version == .minimaxH3Image ? [.rowwise8BitHadamard] : [])
+    return formats.filter { quantizes(version, to: $0) }
   }
 
   /// The formats the MiniMax H3 Image install makes, in the order its sheet offers them.

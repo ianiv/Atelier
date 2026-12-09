@@ -152,6 +152,8 @@ An imported MOSS, MiniMax H3 (such as HyperFlow H3 Flash) or LongCat-Video Avata
 
 MiniMax H3 and LongCat models only offer **Make 8-bit S Copy**, the format Draw Things' own files of them use. The copy is faster too: each step reads half as much from memory, and it leaves more room for the text encoder.
 
+A model made by [Merge LoRAs into a Model](#merge-loras-into-a-model) from one of these families gets the same buttons, and a merged MiniMax H3 Image also offers **Make 8-bit SH Copy**, the format its install makes by default. The copy keeps the merged model's **Merged From** recipe.
+
 The copy is saved in the folder chosen in **Add To** and listed as "<name> (8-bit)" or "<name> (8-bit S)" with the same settings. Pick it in Create like any other model. Once a copy exists, its button goes away. You can keep the full-precision model or move it to the Trash.
 
 While it's being written the copy has a `.partial` name, so it isn't listed or picked before it's finished. If it stops part way (a quit, a full drive), make it again: it picks up where it was. If a tensor of the full-precision model can't be read, the copy stops with an error and isn't listed.
@@ -159,6 +161,13 @@ While it's being written the copy has a `.partial` name, so it isn't listed or p
 ### Merge LoRAs into a Model
 
 **Merge LoRAs…** (in the model's details, or its right-click menu) writes a new model with one or more LoRAs built into its weights, at the weights you choose. The new model runs without the LoRAs, so you don't need to add them each time, and it doesn't pay their cost at every step. The model and the LoRAs stay as they are.
+
+Merging works only on full-precision models (FP16, BF16 or FP32 weights). For an 8-bit or other quantized model, **Merge LoRAs…** is turned off, and the model is listed but turned off in the sheet, with the reason. A LoRA's changes to a weight are small, much smaller than the steps between the values an 8-bit model can store, so writing them back in 8 bits would round most of each change away. To get a small model with a LoRA built in:
+
+1. Merge the LoRAs into the full-precision model (for MiniMax H3 Image, the full-precision file its install converts first; turn off **Move the full-precision copy to the Trash afterwards** to keep it).
+2. Select the new model and use [Make 8-bit Copy](#make-8-bit-copy-moss-minimax-h3-and-longcat-models) on it: **Make 8-bit SH Copy** (or 8-bit S) for MiniMax H3 Image, **Make 8-bit Copy** or **Make 8-bit S Copy** for MOSS Image, **Make 8-bit S Copy** for MiniMax H3 and LongCat-Video Avatar. The copy is quantized from the merged weights, so it keeps the LoRA as well as an 8-bit copy of the model keeps the model, and its details show the same **Merged From** recipe. Other families have no 8-bit copy in Atelier; their merged model stays full size.
+
+To merge:
 
 1. Check the **Model**. The sheet says how its weights are stored.
 2. Click **Add LoRA…** and pick a LoRA. Only downloaded LoRAs made for the model's family are offered. Set its weight with the slider or type it (1 is the LoRA as trained). Add more the same way; the minus button removes one. Under each LoRA the sheet says how many of its layers fit the model. A LoRA that doesn't fit has to be removed before you can merge.
@@ -168,11 +177,10 @@ While it's being written the copy has a `.partial` name, so it isn't listed or p
 When it's done, the sheet closes (if it's still open) and selects the new model. It's offered in Create, with the model's settings, family, text encoder and VAE. Its details show **Merged From**: the model and each LoRA with its weight. If a LoRA has trigger words, they're kept in the new model's description; type them in the prompt yourself.
 
 - LoRA, LoHa and LoKr files can be merged. Only the model's own weights change: a LoRA's text-encoder parts (some SDXL and FLUX.1 LoRAs have them) aren't merged, and the sheet says so.
-- **Full-precision models** (FP16, BF16): the new model is the same kind of file, the same size. To get a smaller one, merge first, then use [Make 8-bit Copy](#make-8-bit-copy-moss-minimax-h3-and-longcat-models) on the new model; for MiniMax H3 Image that offers **Make 8-bit SH Copy** too. This is the way to get a small merged model that keeps the LoRA as it is.
-- **8-bit and other compressed models**: the weights the LoRAs change are written in 16 bits, because rounding them back to 8 bits would lose much of a LoRA's small changes. The rest stay as they are, so the new file is larger than the model: for MiniMax H3 Image 8-bit SH, about twice its size. Its file name ends in `_f16mix.ckpt`.
+- The new model is the same kind of file as the model, about the same size, and its file name ends in `_f16.ckpt`.
 - On the same drive, the new file shares the unchanged weights with the model's file (an APFS clone), so it takes only the space of what changed until either file is changed or deleted. On another drive it's a full copy. A model that keeps its weights in a separate `-tensordata` file (as [JIT Weights Loading](settings.md) leaves it) shares nothing that way: its weights are all written into the new model's own `-tensordata`.
 - A merge with every LoRA at weight 0 gives back the model's weights unchanged.
-- Some downloaded models keep their weights in a form that can't be written into (`krea_2_turbo_i8x.ckpt`, for one). **Merge** is turned off for them and the sheet says why; merge into the full-precision model instead.
+- A few model files are stored in a form that can't be written into. **Merge** is turned off for them and the sheet says why.
 
 ## LoRAs
 

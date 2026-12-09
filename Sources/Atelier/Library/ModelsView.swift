@@ -251,6 +251,9 @@ struct ModelsView: View {
         VAEsSheet()
       }
       .sheet(item: $mergeRequest) { ModelMergeSheet(base: $0.base) }
+      .task(id: library.catalog.filter(\.isDownloaded).map(\.file)) {
+        await library.readMergeBasePrecisions(library.catalog)
+      }
       .debugPresents("vaes", $showingVAEs)
       .debugPresents("h3ImageInstall", $showingH3ImageInstall)
       #if DEBUG
@@ -651,8 +654,6 @@ struct ModelDetail: View {
             Text(missing ? "Its refiner file, \(companion), isn't downloaded." : "Its refiner file, \(companion), is downloaded.")
               .font(.caption).foregroundStyle(.secondary)
           }
-          // 4-bit S is only made by the MiniMax H3 Image install, and 8-bit SH by it and for a
-          // full-precision merged H3 Image.
           ForEach(eightBitFormats, id: \.self) { format in
             let output = ModelLibrary.eightBitFile(for: model.file, format)
             if let progress = library.quantizing[output] {
@@ -701,11 +702,6 @@ struct ModelDetail: View {
               Text("\(lora.kind == .lora ? "" : lora.kind.title + ", ")\(lora.weight.formatted(.number.precision(.fractionLength(2))))")
             }
           }
-          Text(
-            record.output == .mixed
-              ? "The weights the LoRAs change are full precision; the rest are as in \(record.baseName)."
-              : "Full precision, as \(record.baseName) is.")
-            .font(.caption).foregroundStyle(.secondary)
         }
       }
       if !model.description.isEmpty {
@@ -717,12 +713,9 @@ struct ModelDetail: View {
     .formStyle(.grouped)
   }
 
-  /// The 8-bit copies offered here: 8-bit SH too for a full-precision merged MiniMax H3 Image,
-  /// which the install can't make.
   private var eightBitFormats: [MOSSImporter.EightBit] {
-    let mergedH3Image = library.mergeRecord(of: model.file)?.output == .full
-      && ModelZoo.specificationForModel(model.file)?.version == .minimaxH3Image
-    return [.palettized, .rowwise] + (mergedH3Image ? [.rowwise8BitHadamard] : [])
+    ModelLibrary.offeredEightBitFormats(
+      ModelZoo.specificationForModel(model.file)?.version, merged: library.mergeRecord(of: model.file) != nil)
   }
 }
 

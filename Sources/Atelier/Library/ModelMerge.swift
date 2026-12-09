@@ -21,9 +21,11 @@ import SQLite3
 /// truncated (`_Store.writeBytes`), so a merge can't add to a clone of the base's. Its untouched
 /// weights are copied into it as their encoded payload, as the engine's
 /// `TensorData.makeExternalData` moves them. Touched weights are written uncompressed in the
-/// type the base row declares (FP16, BF16 or FP32), computed in FP32. A quantized base's touched
-/// weights so come out full precision ("mixed"): rounding `dequant(W) + ΔW` back onto the base's grid,
-/// where `dequant(W)` already lies, would round most of each delta away.
+/// type the base row declares (FP16, BF16 or FP32), computed in FP32.
+///
+/// Only full-precision bases are merged into (`isFullPrecision`): rounding `dequant(W) + ΔW` back
+/// onto a quantized base's grid, where `dequant(W)` already lies, would round most of each delta
+/// away. A smaller merged model is the full-precision merge's 8-bit copy, made afterwards.
 nonisolated enum ModelMerge {
   enum LoRAKind: String, Codable, Sendable {
     case lora, loha, lokr
@@ -37,21 +39,9 @@ nonisolated enum ModelMerge {
     }
   }
 
-  /// What the touched weights are written as.
-  enum Output: String, Codable, Sendable {
-    /// A full-precision base: the base's own types throughout.
-    case full
-    /// A quantized base: touched weights full precision, the rest as in the base.
-    case mixed
-
-    /// What the file name ends with, after the model's name and `_`.
-    var fileSuffix: String {
-      switch self {
-      case .full: "f16.ckpt"
-      case .mixed: "f16mix.ckpt"
-      }
-    }
-  }
+  /// What a merged model's file name ends with, after its name and `_`: the 8-bit copies of a
+  /// model are named from an `_f16.ckpt` file (`ModelLibrary.eightBitFile`).
+  static let fileSuffix = "f16.ckpt"
 
   /// One LoRA to merge.
   struct LoRAInput: Sendable, Hashable {
@@ -160,7 +150,8 @@ nonisolated enum ModelMerge {
     /// in place.
     var isTrailerStore: Bool
 
-    var output: Output { precision.isQuantized ? .mixed : .full }
+    /// Every weight the merge changes is stored full precision in the base.
+    var isFullPrecision: Bool { !precision.isQuantized }
 
     /// The merged file's size, with its `-tensordata`.
     var outputBytes: Int64 {
@@ -185,6 +176,7 @@ nonisolated enum ModelMerge {
 
   enum MergeError: LocalizedError, Equatable {
     case baseUnreadable(String)
+    case quantizedBase(String, String)
     case loraUnreadable(String)
     case trailerStore(String)
     case nothingToMerge
@@ -203,6 +195,7 @@ nonisolated enum ModelMerge {
       case .baseUnreadable(let name): "\(name) couldn't be read. Check that its drive is connected and try again."
       case .loraUnreadable(let name): "The LoRA \(name) couldn't be read. Check that its drive is connected and try again."
       case .trailerStore(let name): "\(name) is stored in a format that can't be merged into."
+      case .quantizedBase(_, let format): ModelMerge.quantizedReason(format)
       case .nothingToMerge: "None of the LoRAs fit this model, so there's nothing to merge."
       case .modifierConflict(let a, let b): "\(a) and \(b) are for different kinds of model (their modifiers differ), so they can't be merged into one."
       case .outputExists(let name): "\(name) is already there. Choose another name."
@@ -341,12 +334,7 @@ nonisolated enum ModelMerge {
         key: key, shape: shape, dataType: row.dataType, storedBytes: row.payloadBytes,
         isExternal: codecs[key]?.contains(.externalData) ?? false, hasLoKr: touched[key] ?? false)
     }
-    // Named for the largest weight the merge changes, a quantized one first: a quantized model
-    // keeps some weights (embeddings, norms) in full precision, and its largest matrix may be one.
-    let precisions = merged.map { (row: $0, precision: Self.precision(codec: codecs[$0.key] ?? [], dataType: $0.dataType)) }
-    let largest = precisions.filter(\.precision.isQuantized).max { $0.row.outputBytes < $1.row.outputBytes }
-      ?? precisions.max { $0.row.outputBytes < $1.row.outputBytes }
-    let precision = largest?.precision ?? .full("FP16")
+    let precision = Self.precision(of: rows, keys: touched.keys) { codecs[$0] }
     let kept = rows.reduce(Int64(0)) { total, entry in
       guard let bytes = entry.value.externalBytes, touched[entry.key] == nil else { return total }
       return total + externalChunk(bytes)
@@ -364,6 +352,8 @@ nonisolated enum ModelMerge {
     var payloadBytes: Int64
     /// Its payload's length in `-tensordata`, for a row kept there.
     var externalBytes: Int64?
+    /// s4nnc's codec identifier: the high 32 bits of the row's `type` (`Store.codec(for:)`).
+    var codecIdentifier: Int64 = 0
   }
 
   /// Every tensor of the store at `path`, read from its SQLite tables (ccv_nnc_tensor_io.c:
@@ -394,7 +384,8 @@ nonisolated enum ModelMerge {
     // little-endian), after the offset (`encodeWithExternalStore` and the codecs' variants).
     let sql = """
     SELECT name, datatype, dim, length(data),
-      CASE WHEN ((type >> 32) & 268435456) != 0 AND length(data) >= 16 THEN substr(data, length(data) - 7, 8) END
+      CASE WHEN ((type >> 32) & 268435456) != 0 AND length(data) >= 16 THEN substr(data, length(data) - 7, 8) END,
+      (type >> 32) & 4294967295
     FROM tensors
     """
     let read = query(sql) { statement in
@@ -420,7 +411,7 @@ nonisolated enum ModelMerge {
       }
       rows[key] = StoredRow(
         dimensions: dimensions, dataType: dataType, payloadBytes: sqlite3_column_int64(statement, 3) + (splits[key] ?? 0),
-        externalBytes: externalBytes)
+        externalBytes: externalBytes, codecIdentifier: sqlite3_column_int64(statement, 5))
     }
     guard read else { throw MergeError.baseUnreadable((path as NSString).lastPathComponent) }
     return rows
@@ -433,6 +424,50 @@ nonisolated enum ModelMerge {
     }
     if case .failure = opened { throw MergeError.baseUnreadable((path as NSString).lastPathComponent) }
     return codecs
+  }
+
+  /// Whether a weight whose row has this codec identifier (`StoredRow.codecIdentifier`) is full
+  /// precision: no bit set but `-tensordata`'s marker (0x1000_0000). Any other bit, one this build
+  /// doesn't know included, is a quantized or compressed format.
+  static func isFullPrecision(codecIdentifier: Int64) -> Bool {
+    codecIdentifier & 0xEFFF_FFFF == 0
+  }
+
+  /// How `keys` of a base with `rows` are stored: full precision when every one is
+  /// (`isFullPrecision`), else named for the largest one that isn't (`codec` reads its codec). A
+  /// quantized model keeps some weights (norms, embeddings) full precision, so a single
+  /// quantized weight makes the base a quantized one.
+  static func precision(
+    of rows: [String: StoredRow], keys: some Sequence<String>, codec: (String) -> DynamicGraph.Store.Codec?
+  ) -> Precision {
+    func bytes(_ row: StoredRow) -> Int { row.dimensions.reduce(1, *) * (row.dataType == .Float32 ? 4 : 2) }
+    let entries = keys.compactMap { key in rows[key].map { (key: key, row: $0) } }
+      .sorted { (bytes($0.row), $1.key) > (bytes($1.row), $0.key) }
+    if let quantized = entries.first(where: { !isFullPrecision(codecIdentifier: $0.row.codecIdentifier) }) {
+      let named = precision(codec: codec(quantized.key) ?? [], dataType: quantized.row.dataType)
+      return named.isQuantized ? named : .quantized("compressed")
+    }
+    return precision(codec: [], dataType: entries.first?.row.dataType ?? .Float16)
+  }
+
+  /// How the base at `path` stores its weights (`precision(of:keys:codec:)` over all of them),
+  /// which decides whether LoRAs can be merged into it at all.
+  static func basePrecision(path: String) throws -> Precision {
+    let rows = try storedRows(path: path)
+    guard !rows.isEmpty else { throw MergeError.baseUnreadable((path as NSString).lastPathComponent) }
+    guard rows.values.contains(where: { !isFullPrecision(codecIdentifier: $0.codecIdentifier) }) else {
+      return precision(of: rows, keys: rows.keys) { _ in nil }
+    }
+    var precision = Precision.quantized("compressed")
+    _ = DynamicGraph().openStore(path, flags: .readOnly) { store in
+      precision = Self.precision(of: rows, keys: rows.keys) { store.codec(for: $0) }
+    }
+    return precision
+  }
+
+  /// Why a base stored as `format` can't be merged into, in one line.
+  static func quantizedReason(_ format: String) -> String {
+    "This model is \(format), which can't keep a LoRA's small changes: merge into the full-precision model, then make an 8-bit copy."
   }
 
   /// The format a row's codec stores it in, as the Models screen names the copies.
@@ -472,11 +507,6 @@ nonisolated enum ModelMerge {
     var fraction: Double { total > 0 ? Double(done) / Double(total) : 0 }
   }
 
-  /// Writes a merged weight some other way than in its row's own type: given the base row as
-  /// read (FP32) and the merged value, the tensor and codec to write. Only the scripted precision
-  /// report (`--merge-lora-check --precision-report`) uses one, to write re-quantized copies.
-  typealias Encoder = (_ row: Row, _ original: Tensor<Float>, _ merged: Tensor<Float>) -> (AnyTensor, DynamicGraph.Store.Codec)
-
   /// Writes the merged model to `output`: a clone (or copy) of `base` at `partialPath(for:)`,
   /// whose `preflight.rows` are then rewritten one at a time, each write its own transaction,
   /// checked and renamed to `output` once whole. Cancelled (`isCancelled`, checked between
@@ -484,11 +514,14 @@ nonisolated enum ModelMerge {
   /// since it may come from another recipe. `version` only fills `LoRAConfiguration`.
   static func merge(
     base: String, loras: [LoRAInput], preflight: Preflight, version: ModelVersion, to output: String,
-    encoder: Encoder? = nil, progress: (Progress) -> Void = { _ in }, isCancelled: () -> Bool = { Task.isCancelled }
+    progress: (Progress) -> Void = { _ in }, isCancelled: () -> Bool = { Task.isCancelled }
   ) throws {
     let fileManager = FileManager.default
     let outputName = (output as NSString).lastPathComponent
     guard !preflight.isTrailerStore else { throw MergeError.trailerStore((base as NSString).lastPathComponent) }
+    guard preflight.isFullPrecision else {
+      throw MergeError.quantizedBase((base as NSString).lastPathComponent, preflight.precision.title)
+    }
     guard preflight.touchesAnything else { throw MergeError.nothingToMerge }
     guard !fileManager.fileExists(atPath: output), !fileManager.fileExists(atPath: TensorData.externalStore(filePath: output)) else {
       throw MergeError.outputExists(outputName)
@@ -498,10 +531,10 @@ nonisolated enum ModelMerge {
     do {
       try cloneOrCopy(base, to: partial, progress: progress, isCancelled: isCancelled)
       try mergeRows(
-        base: base, loras: loras, rows: preflight.rows, version: version, into: partial, encoder: encoder, progress: progress,
+        base: base, loras: loras, rows: preflight.rows, version: version, into: partial, progress: progress,
         isCancelled: isCancelled)
       progress(Progress(stage: .checking, done: 0, total: 1))
-      try verify(partial, against: base, rows: preflight.rows, checksTypes: encoder == nil)
+      try verify(partial, against: base, rows: preflight.rows)
       // A rollback journal left beside it would belong to the partial name.
       guard !fileManager.fileExists(atPath: partial + "-journal") else {
         throw MergeError.writeFailed("", "the merged file's journal is still open")
@@ -592,7 +625,7 @@ nonisolated enum ModelMerge {
   }
 
   private static func mergeRows(
-    base: String, loras: [LoRAInput], rows: [Row], version: ModelVersion, into partial: String, encoder: Encoder?,
+    base: String, loras: [LoRAInput], rows: [Row], version: ModelVersion, into partial: String,
     progress: (Progress) -> Void, isCancelled: () -> Bool
   ) throws {
     var failure: Error?
@@ -603,13 +636,9 @@ nonisolated enum ModelMerge {
     let outOpened = graph.openStore(partial, externalStore: TensorData.externalStore(filePath: partial)) { out in
       do {
         try eachMergedRow(base: base, loras: loras, rows: rows, version: version, graph: graph, isCancelled: isCancelled) {
-          index, row, original, merged in
-          var tensor = converted(merged, to: row.outputDataType)
+          index, row, merged in
+          let tensor = converted(merged, to: row.outputDataType)
           var codec: DynamicGraph.Store.Codec = []
-          if let encoder {
-            guard let original = original() else { throw MergeError.baseUnreadable(row.key) }
-            (tensor, codec) = encoder(row, original, merged)
-          }
           // A row the base keeps in `-tensordata` goes there too: written into the SQLite file, the
           // file could outgrow its `-tensordata`, and JIT Weights Loading then rewrites the whole
           // model (`TensorData.externalStoreExists`, `makeExternalData`).
@@ -677,12 +706,11 @@ nonisolated enum ModelMerge {
   }
 
   /// Calls `body` with each of `rows` of `base` merged with `loras`, in FP32, a layer at a time, skipping
-  /// any no LoRA changes; `original` reads the base row (FP32, decoded). One row at a time on
-  /// the GPU, collected every few rows. Throws `cancelled` when `isCancelled` turns true.
+  /// any no LoRA changes. One row at a time on the GPU, collected every few rows. Throws `cancelled` when `isCancelled` turns true.
   static func eachMergedRow(
     base: String, loras: [LoRAInput], rows: [Row], version: ModelVersion, graph: DynamicGraph = DynamicGraph(),
     isCancelled: () -> Bool = { false },
-    _ body: (_ index: Int, _ row: Row, _ original: () -> Tensor<Float>?, _ merged: Tensor<Float>) throws -> Void
+    _ body: (_ index: Int, _ row: Row, _ merged: Tensor<Float>) throws -> Void
   ) throws {
     // A layer's weights together, so `products` forms a fused LoKr layer's product once for all.
     let rows = rows.sorted { (layer(of: $0.key), $0.key) < (layer(of: $1.key), $1.key) }
@@ -702,7 +730,7 @@ nonisolated enum ModelMerge {
             do {
               try autoreleasepool {
                 if let value = merged(row, graph: graph, base: baseStore, loader: loader, products: products) {
-                  try body(index, row, { read(row, from: baseStore) }, value)
+                  try body(index, row, value)
                 }
               }
             } catch {
@@ -720,7 +748,7 @@ nonisolated enum ModelMerge {
 
   /// A base row as the engine reads it, decoded to FP32 in the row's shape.
   private static func read(_ row: Row, from store: DynamicGraph.Store) -> Tensor<Float>? {
-    store.read(row.key, kind: .CPU, codec: [.q6p, .q8p, .ezm7, .externalData]).map {
+    store.read(row.key, kind: .CPU, codec: .externalData).map {
       Tensor<Float>(from: $0).reshaped(format: .NCHW, shape: TensorShape(row.shape))
     }
   }
@@ -758,9 +786,8 @@ nonisolated enum ModelMerge {
   }
 
   /// Every base key is in the merged file, every row the base keeps in `-tensordata` is there
-  /// too, and every merged weight has its shape (and, unless written through an `Encoder`, its
-  /// type).
-  private static func verify(_ partial: String, against base: String, rows: [Row], checksTypes: Bool) throws {
+  /// too, and every merged weight has its shape and type.
+  private static func verify(_ partial: String, against base: String, rows: [Row]) throws {
     let baseRows = try storedRows(path: base)
     let written = try storedRows(path: partial)
     if let missing = Set(baseRows.keys).subtracting(written.keys).sorted().first { throw MergeError.incomplete(missing) }
@@ -771,7 +798,7 @@ nonisolated enum ModelMerge {
       guard let copied = written[key]?.externalBytes, copied > 0, copied <= externalBytes else { throw MergeError.incomplete(key) }
     }
     for row in rows {
-      guard let stored = written[row.key], stored.dimensions == row.shape, !checksTypes || stored.dataType == row.outputDataType else {
+      guard let stored = written[row.key], stored.dimensions == row.shape, stored.dataType == row.outputDataType else {
         throw MergeError.incomplete(row.key)
       }
     }
@@ -789,15 +816,15 @@ nonisolated enum ModelMerge {
   }
 
   /// `<stem>_<suffix>`, numbered (`<stem>_2_<suffix>`) while `taken` says the file is there.
-  static func fileName(stem: String, output: Output, taken: (String) -> Bool) -> String {
+  static func fileName(stem: String, taken: (String) -> Bool) -> String {
     let stem = stem.isEmpty ? "merged" : stem
     var candidate = stem
     var counter = 2
-    while taken("\(candidate)_\(output.fileSuffix)") {
+    while taken("\(candidate)_\(fileSuffix)") {
       candidate = "\(stem)_\(counter)"
       counter += 1
     }
-    return "\(candidate)_\(output.fileSuffix)"
+    return "\(candidate)_\(fileSuffix)"
   }
 
   /// The recipe, kept on the merged model's entry (`Record.key`) for its details.
@@ -815,11 +842,10 @@ nonisolated enum ModelMerge {
     var base: String
     var baseName: String
     var loras: [LoRA]
-    var output: Output
     var date: String
 
     enum CodingKeys: String, CodingKey {
-      case base, baseName = "base_name", loras, output, date
+      case base, baseName = "base_name", loras, date
     }
 
     func json() throws -> JSONValue {
@@ -834,11 +860,10 @@ nonisolated enum ModelMerge {
       self = record
     }
 
-    init(base: String, baseName: String, loras: [LoRA], output: Output, date: Date = Date()) {
+    init(base: String, baseName: String, loras: [LoRA], date: Date = Date()) {
       self.base = base
       self.baseName = baseName
       self.loras = loras
-      self.output = output
       self.date = ISO8601DateFormatter().string(from: date)
     }
   }
@@ -848,7 +873,6 @@ nonisolated enum ModelMerge {
   static func note(_ record: Record) -> String {
     let parts = record.loras.map { "\($0.name) at \($0.weight.formatted(.number.precision(.fractionLength(2))))" }
     var note = "Merged from \(record.baseName) with \(ListFormatter.localizedString(byJoining: parts))."
-    if record.output == .mixed { note += " Changed weights are full precision." }
     let triggers = record.loras.compactMap(\.trigger).filter { !$0.isEmpty }
     if !triggers.isEmpty { note += " Trigger words: \(triggers.joined(separator: ", "))." }
     return note

@@ -49,10 +49,13 @@ extension ModelLibrary {
     return loras.filter { $0.isDownloaded && $0.fits(families) }
   }
 
-  /// Why Merge LoRAs… can't start for `model` now, or nil when it can.
+  /// Why Merge LoRAs… can't start for `model` now, or nil when it can. A quantized model is
+  /// known as one once `readMergeBasePrecisions` has read it; the sheet's preflight checks the
+  /// weights the LoRAs change again.
   func mergeUnavailableReason(_ model: MediaGenerationResolvedModel) -> String? {
     guard model.isDownloaded else { return "Download the model first." }
     guard ModelZoo.specificationForModel(model.file) != nil else { return "Atelier doesn't know this model's details." }
+    if case .quantized(let format)? = mergeBasePrecisions[model.file] { return ModelMerge.quantizedReason(format) }
     guard !mergeableLoRAs(for: model).isEmpty else {
       return "There are no downloaded LoRAs for \(model.version ?? "this model")."
     }
@@ -74,6 +77,19 @@ extension ModelLibrary {
     return inputs
   }
 
+  /// Reads how each of `models` not read yet stores its weights (`ModelMerge.basePrecision`), off
+  /// the main actor, one file at a time. A file that can't be read stays unknown.
+  func readMergeBasePrecisions(_ models: [MediaGenerationResolvedModel]) async {
+    for model in models where model.isDownloaded && mergeBasePrecisions[model.file] == nil {
+      guard ModelZoo.specificationForModel(model.file) != nil, let url = Self.files(of: model.file, in: directories).first else { continue }
+      if let precision = await Self.readBasePrecision(url.path) { mergeBasePrecisions[model.file] = precision }
+    }
+  }
+
+  @concurrent private nonisolated static func readBasePrecision(_ path: String) async -> ModelMerge.Precision? {
+    try? ModelMerge.basePrecision(path: path)
+  }
+
   /// Reads what merging `loras` into `model` would do (`ModelMerge.preflight`), off the main actor.
   func preflightMerge(_ model: MediaGenerationResolvedModel, loras: [MergeLoRA]) async -> Result<ModelMerge.Preflight, Error> {
     guard let base = Self.files(of: model.file, in: directories).first else {
@@ -92,11 +108,11 @@ extension ModelLibrary {
     Result { try ModelMerge.preflight(base: base, loras: loras, version: version) }
   }
 
-  /// The file a merge named `name` would write for `output`: the cleaned name with the output's
-  /// suffix, numbered when any models folder has the file, or a list or the engine names it.
-  func mergeFileName(_ name: String, output: ModelMerge.Output) -> String {
+  /// The file a merge named `name` would write: the cleaned name with `ModelMerge.fileSuffix`,
+  /// numbered when any models folder has the file, or a list or the engine names it.
+  func mergeFileName(_ name: String) -> String {
     let reserved = reservedFileNames()
-    return ModelMerge.fileName(stem: Importer.cleanup(filename: name.trimmingCharacters(in: .whitespaces)), output: output) { file in
+    return ModelMerge.fileName(stem: Importer.cleanup(filename: name.trimmingCharacters(in: .whitespaces))) { file in
       reserved.contains(file) || !Self.files(of: file, in: directories).isEmpty
     }
   }
@@ -131,8 +147,13 @@ extension ModelLibrary {
   ) {
     mergeError = nil
     lastMergedFile = nil
-    guard mergeUnavailableReason(model) == nil,
-          var specification = ModelZoo.specificationForModel(model.file),
+    if let reason = mergeUnavailableReason(model)
+      ?? (preflight.isFullPrecision ? nil : ModelMerge.quantizedReason(preflight.precision.title))
+    {
+      mergeError = reason
+      return
+    }
+    guard var specification = ModelZoo.specificationForModel(model.file),
           let base = Self.files(of: model.file, in: directories).first,
           let inputs = mergeInputs(loras)
     else {
@@ -140,7 +161,7 @@ extension ModelLibrary {
       return
     }
     let name = name.trimmingCharacters(in: .whitespaces)
-    let output = mergeFileName(name, output: preflight.output)
+    let output = mergeFileName(name)
     let needed = preflight.neededBytes(cloning: mergeCanClone(model, into: folder))
     if let free = Self.freeBytes(in: folder), free < needed {
       mergeError = ModelMerge.MergeError.notEnoughSpace(needed: needed, free: free).localizedDescription
@@ -153,8 +174,7 @@ extension ModelLibrary {
         ModelMerge.Record.LoRA(
           file: lora.file, name: entry.0?.name ?? lora.file, weight: lora.weight, kind: entry.1.kind,
           trigger: entry.0.map(\.prefix).flatMap { $0.isEmpty ? nil : $0 })
-      },
-      output: preflight.output)
+      })
     do {
       specification = try ModelMerge.specification(
         base: specification, file: output, name: name,
@@ -242,7 +262,6 @@ extension ModelLibrary {
     }
   }
 
-  /// The recipe of a merged model, from its entry in a models folder's Atelier file.
   /// Lists a merged model, or a copy of one, in `folder` with its recipe.
   func registerMerged(_ specification: ModelZoo.Specification, record: ModelMerge.Record, in folder: URL) throws {
     var entry = try ModelRegistry.entry(specification)
@@ -253,6 +272,7 @@ extension ModelLibrary {
     try Self.editRegistry(in: folder) { $0.upsert(entry, .model, origin: "imported") }
   }
 
+  /// The recipe of a merged model or a copy of one, from its entry in a models folder's Atelier file.
   func mergeRecord(of file: String) -> ModelMerge.Record? {
     Self.registry.merged.models.first { $0.specification.file == file && $0.source.isAtelier }
       .flatMap { ModelMerge.Record(entry: $0.raw) }

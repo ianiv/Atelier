@@ -1,4 +1,5 @@
 @preconcurrency import _MediaGenerationKit
+@preconcurrency import ModelZoo
 import SwiftUI
 
 /// Which model the Merge LoRAs sheet opens on.
@@ -73,6 +74,7 @@ struct ModelMergeSheet: View {
     }
     .onDisappear { library.mergeSheetIsOpen = false }
     .task(id: preflightKey) { await readPreflight() }
+    .task { await library.readMergeBasePrecisions(bases) }
     .onChange(of: library.merging) { old, new in
       guard let started, old?.output == started, new == nil else { return }
       if library.mergeError == nil, library.lastMergedFile == started {
@@ -86,8 +88,12 @@ struct ModelMergeSheet: View {
 
   private var modelSection: some View {
     Section("Model") {
+      // Quantized models stay listed, turned off: the reason shows when one is the model.
       Picker("Model", selection: $base) {
-        ForEach(bases, id: \.file) { Text($0.name).tag($0.file) }
+        ForEach(bases, id: \.file) { base in
+          Text(base.name).tag(base.file)
+            .disabled(library.mergeBasePrecisions[base.file]?.isQuantized == true && base.file != self.base)
+        }
       }
       .onChange(of: base) {
         let mergeable = model.map { Set(library.mergeableLoRAs(for: $0).map(\.file)) } ?? []
@@ -97,7 +103,7 @@ struct ModelMergeSheet: View {
       if let model {
         LabeledContent("Family", value: model.version ?? "Unknown")
       }
-      if let preflight {
+      if let preflight, preflight.isFullPrecision {
         LabeledContent("Stored as", value: preflight.precision.title)
         Text(precisionNote(preflight))
           .font(.caption).foregroundStyle(.secondary)
@@ -192,7 +198,7 @@ struct ModelMergeSheet: View {
     Section("New Model") {
       TextField("Name", text: Binding(get: { name }, set: { name = $0; nameEdited = true }))
       if let preflight {
-        LabeledContent("File", value: library.mergeFileName(name, output: preflight.output))
+        LabeledContent("File", value: library.mergeFileName(name))
       }
       Picker("Folder", selection: $folder) {
         ForEach(library.directories, id: \.self) { Text(library.folderName($0)).tag(URL?.some($0)) }
@@ -264,6 +270,7 @@ struct ModelMergeSheet: View {
     if loras.isEmpty { return "Add a LoRA to merge." }
     guard let preflight, currentPreflightKey == preflightKey else { return "Reading the LoRAs…" }
     if preflight.isTrailerStore { return "This model's file is stored in a format that can't be merged into." }
+    if !preflight.isFullPrecision { return ModelMerge.quantizedReason(preflight.precision.title) }
     if let index = preflight.reports.firstIndex(where: { !$0.fits }) {
       let name = library.loras.first { $0.file == loras[index].file }?.name ?? loras[index].file
       return "\(name) doesn't fit this model. Remove it to merge the rest."
@@ -315,13 +322,10 @@ struct ModelMergeSheet: View {
   }
 
   private func precisionNote(_ preflight: ModelMerge.Preflight) -> String {
-    let size = ModelsView.bytes(preflight.outputBytes)
-    switch preflight.precision {
-    case .full:
-      return "The merged model is the same kind of file, about \(size). Make an 8-bit copy of it afterwards for a smaller one."
-    case .quantized(let format):
-      return "\(format): merged weights are written at full precision, so the new model is about \(size). For a model the size of this one, merge into the full-precision copy, then make an \(format) copy of the result."
-    }
+    let note = "The merged model is the same kind of file, about \(ModelsView.bytes(preflight.outputBytes))."
+    let version = model.flatMap { ModelZoo.specificationForModel($0.file)?.version }
+    guard let format = ModelLibrary.offeredEightBitFormats(version, merged: true).last else { return note }
+    return note + " Make an \(format.title) copy of it afterwards in Models for a smaller one."
   }
 
   private var sizeNote: String? {
