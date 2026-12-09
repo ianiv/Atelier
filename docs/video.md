@@ -90,7 +90,7 @@ The model reads its references in one order, which is what the prompt's labels c
 
 ## Videos from outside
 
-Drop a video file on the Create canvas, or choose **Open Video…** or **Open Video from Photos…** (in the File menu and the canvas's menu), and it joins the project: the status bar says **Copying video…** while it's copied in, then it's the current step and plays on the canvas. With MiniMax H3 Ref2VA selected the canvas switches to **Edit**, so the video is the [reference video](#reference-video-minimax-h3-ref2va). Bringing in another video, or switching projects, while one is still copying stops that one; nothing of it is left behind.
+Drop a video file on the Create canvas, or choose **Open Video…** (⌥⌘O) or **Open Video from Photos…** (⌥⇧⌘O) (in the Image menu and the canvas's menu), and it joins the project: the status bar says **Copying video…** while it's copied in, then it's the current step and plays on the canvas. With MiniMax H3 Ref2VA selected the canvas switches to **Edit**, so the video is the [reference video](#reference-video-minimax-h3-ref2va). Bringing in another video, or switching projects, while one is still copying stops that one; nothing of it is left behind.
 
 - History and the strip mark it **Imported**. Its first frame is its image, and it has no model or settings, so **Use Settings** is off.
 - The file is kept as it is in the project's media folder, beside the project file (see [Projects](history.md#projects)). On the same drive it's a clone, which takes no extra space until one of the two copies changes. Deleting the video from History removes the file too.

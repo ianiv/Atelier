@@ -133,7 +133,9 @@ struct AtelierApp: App {
       CommandGroup(after: .sidebar) {
         Button(inspectorShown ? "Hide Inspector" : "Show Inspector") { inspectorShown.toggle() }
           .keyboardShortcut("i", modifiers: [.command, .option])
+        // Not ⌥⌘M, which the Window menu's Minimize All takes.
         Button(moodboardShown ? "Hide Moodboard" : "Show Moodboard") { moodboardShown.toggle() }
+          .keyboardShortcut("b", modifiers: [.command, .option])
         Divider()
         if navigation.section == .videoEditor {
           TimelineZoomMenuItems(store: create.timelines, history: history)
@@ -179,14 +181,17 @@ struct AtelierApp: App {
           navigation.section = .create
           create.photosImport = .canvas
         }
+        .keyboardShortcut("o", modifiers: [.command, .shift])
         Button("Open Video…") {
           navigation.section = .create
           create.videoOpen = true
         }
+        .keyboardShortcut("o", modifiers: [.command, .option])
         Button("Open Video from Photos…") {
           navigation.section = .create
           create.videoPhotosOpen = true
         }
+        .keyboardShortcut("o", modifiers: [.command, .option, .shift])
         Button("Paste Image") {
           navigation.section = .create
           create.pasteImage()
@@ -196,10 +201,12 @@ struct AtelierApp: App {
           navigation.section = .create
           create.newSketch()
         }
+        .keyboardShortcut("n", modifiers: [.command, .shift])
         Button("Load Settings from Image") {
           navigation.section = .create
           create.loadCanvasImageSettings(undoManager: undoManager)
         }
+        .keyboardShortcut("l", modifiers: [.command, .option])
         .disabled(create.canvasImageSettings == nil)
         Button("Show Image Full Size") {
           if navigation.section == .history { showHistoryImageFullSize?() } else { create.viewingCanvasImage = true }
@@ -210,6 +217,7 @@ struct AtelierApp: App {
             ? showHistoryImageFullSize == nil
             : navigation.section != .create || create.image == nil || create.canvasClip != nil)
         Button("Clear Canvas") { create.clearCanvas() }
+          .keyboardShortcut(.delete, modifiers: [.command, .shift])
           .disabled(navigation.section != .create)
         Divider()
         MaskCopyItems(model: create, undoManager: undoManager, enabled: navigation.section == .create)

@@ -30,7 +30,13 @@ The iPad version works the same way, with a few differences noted under "On iPad
 | ⌘R | Roll a new seed |
 | ⌘↑ / ⌘↓ | Previous / next recent prompt |
 | ⌘O | Open an image onto the canvas |
+| ⇧⌘O | Open an image from Photos onto the canvas |
+| ⌥⌘O / ⌥⇧⌘O | Open a video from a file / from Photos |
 | ⇧⌘V | Paste an image onto the canvas |
+| ⇧⌘N | New sketch |
+| ⌥⌘L | Load settings from the canvas image |
+| ⇧⌘⌫ | Clear the canvas |
+| ⌥⌘C / ⌥⌘V | Copy / paste the canvas mask |
 | ⌘+ / ⌘− | Zoom the canvas (or the Video Editor's track) in / out |
 | ⌘9 | Zoom to fit |
 | ⌘F | Zoom to fill |
@@ -38,6 +44,7 @@ The iPad version works the same way, with a few differences noted under "On iPad
 | ⌘B | Video Editor: split the clip at the playhead |
 | ⌘0 | Actual size |
 | ⌥⌘I | Show or hide the inspector |
+| ⌥⌘B | Show or hide the moodboard |
 | ⌘, | Settings |
 | ⌘? | Open this guide |
 

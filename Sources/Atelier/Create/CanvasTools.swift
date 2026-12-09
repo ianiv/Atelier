@@ -452,8 +452,10 @@ struct MaskCopyItems: View {
 
   var body: some View {
     Button("Copy Mask") { model.copyMask() }
+      .keyboardShortcut("c", modifiers: [.command, .option])
       .disabled(!enabled || !model.canCopyMask)
     Button("Paste Mask") { model.pasteMask(undoManager: undoManager) }
+      .keyboardShortcut("v", modifiers: [.command, .option])
       .disabled(!enabled || !model.canPasteMask)
   }
 }
