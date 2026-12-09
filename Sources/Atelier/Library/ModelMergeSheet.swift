@@ -268,7 +268,9 @@ struct ModelMergeSheet: View {
       let name = library.loras.first { $0.file == loras[index].file }?.name ?? loras[index].file
       return "\(name) doesn't fit this model. Remove it to merge the rest."
     }
-    if !preflight.touchesAnything { return "None of the LoRAs change this model's weights." }
+    if !preflight.touchesAnything {
+      return loras.allSatisfy { $0.weight == 0 } ? "Every LoRA is at weight 0." : "None of the LoRAs change this model's weights."
+    }
     if name.trimmingCharacters(in: .whitespaces).isEmpty { return "Name the new model." }
     if let folder, let free = ModelLibrary.freeBytes(in: folder),
        free < preflight.neededBytes(cloning: library.mergeCanClone(model, into: folder))

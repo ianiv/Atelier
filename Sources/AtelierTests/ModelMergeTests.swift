@@ -167,12 +167,12 @@ final class ModelMergeTests {
       store.write(Self.key("x_big"), tensor: Self.tensor(big), codec: [.i8x(.hadamard256), .ezm7])
     }
     var deltas = [String: [String: Matrix]]()
-    // LoRA: low-rank q, x_hq (8-bit SH) and o (BF16), a full delta for k, a layer the base doesn't
-    // have and a text-encoder layer.
+    // LoRA: low-rank q, x_hq (8-bit SH), o (BF16) and x_ext (in `-tensordata`), a full delta for
+    // k, a layer the base doesn't have and a text-encoder layer.
     let loraDown = random(4, w, scale: 0.3)
     graph.openStore(lora) { store in
-      for name in ["q", "x_hq", "o", "missing"] {
-        let a = random(name == "missing" ? 32 : w, 4, scale: 0.3)
+      for name in ["q", "x_hq", "o", "x_ext", "missing"] {
+        let a = random(name == "missing" || name == "x_ext" ? 32 : w, 4, scale: 0.3)
         let b = name == "q" ? loraDown : random(4, w, scale: 0.3)
         store.write(Self.key(name) + "__up__", tensor: Self.tensor(a))
         store.write(Self.key(name) + "__down__", tensor: Self.tensor(b))
@@ -217,7 +217,7 @@ final class ModelMergeTests {
     }
     return Fixture(
       folder: folder, base: base, lora: lora, loHa: loHa, loKr: loKr, deltas: deltas,
-      untouched: [Self.key("norm"), Self.key("x_q8"), Self.key("x_ext"), Self.key("x_big")])
+      untouched: [Self.key("norm"), Self.key("x_q8"), Self.key("x_big")])
   }
 
   private static func rounded(_ matrix: Matrix) -> Matrix {
@@ -228,7 +228,8 @@ final class ModelMergeTests {
     let fixture = try fixture()
     defer { try? FileManager.default.removeItem(at: fixture.folder) }
     let preflight = try ModelMerge.preflight(base: fixture.base, loras: fixture.inputs((0.7, -0.5, 0.7)), version: .minimaxH3Image)
-    #expect(Set(preflight.rows.map(\.key)) == Set(["q", "k", "v", "up", "gate", "o", "x_hq"].map { Self.key($0) }))
+    #expect(Set(preflight.rows.map(\.key)) == Set(["q", "k", "v", "up", "gate", "o", "x_hq", "x_ext"].map { Self.key($0) }))
+    #expect(preflight.rows.filter(\.isExternal).map(\.key) == [Self.key("x_ext")])
     #expect(preflight.rows.filter(\.hasLoKr).map(\.key).sorted() == ["gate", "k", "q", "up", "v"].map { Self.key($0) })
     #expect(preflight.rows.first { $0.key == Self.key("o") }?.dataType == .BFloat16)
     #expect(preflight.rows.first { $0.key == Self.key("x_hq") }?.dataType == .Float16)
@@ -237,8 +238,8 @@ final class ModelMergeTests {
     #expect(preflight.baseKeyCount == 11)
     let reports = preflight.reports
     #expect(reports.map(\.kind) == [.lora, .loha, .lokr])
-    #expect(reports[0].layers == 5 && reports[0].fitting == 4 && reports[0].textEncoder == 1)
-    #expect(reports[0].caption == "4 of 5 layers fit; 1 text-encoder weight isn't merged")
+    #expect(reports[0].layers == 6 && reports[0].fitting == 5 && reports[0].textEncoder == 1)
+    #expect(reports[0].caption == "5 of 6 layers fit; 1 text-encoder weight isn't merged")
     #expect(reports[1].layers == 1 && reports[1].fitting == 1)
     #expect(reports[2].layers == 5 && reports[2].fitting == 5)
     // A LoHa read as a plain LoRA has nothing the engine would merge.
@@ -265,7 +266,7 @@ final class ModelMergeTests {
     #expect(stages == [.copying, .merging, .checking])
     #expect(FileManager.default.fileExists(atPath: output))
     #expect(FileManager.default.fileExists(atPath: TensorData.externalStore(filePath: output)))
-    #expect(!FileManager.default.fileExists(atPath: MOSSImporter.partialPath(for: output)))
+    #expect(!FileManager.default.fileExists(atPath: ModelMerge.partialPath(for: output)))
     let weightOf = [fixture.lora: weights.0, fixture.loHa: weights.1, fixture.loKr: weights.2]
     for row in preflight.rows {
       let base = Self.decoded(fixture.base, row.key)
@@ -282,7 +283,7 @@ final class ModelMergeTests {
       // FP16 (BF16 for o) rounding of the merged weight, against the size of the change.
       let tolerance = row.dataType == .BFloat16 ? 0.05 : 0.01
       #expect((error / change).squareRoot() < tolerance, "\(row.key): \((error / change).squareRoot())")
-      #expect(Self.codec(output, row.key) == [], "\(row.key) is written uncompressed")
+      #expect(Self.codec(output, row.key) == (row.isExternal ? .externalData : []), "\(row.key) is written uncompressed, where the base kept it")
     }
     for key in fixture.untouched {
       #expect(Self.codec(output, key) == Self.codec(fixture.base, key), "\(key)")
@@ -294,7 +295,10 @@ final class ModelMergeTests {
     let fixture = try fixture()
     defer { try? FileManager.default.removeItem(at: fixture.folder) }
     let inputs = fixture.inputs((0, 0, 0))
-    let preflight = try ModelMerge.preflight(base: fixture.base, loras: inputs, version: .minimaxH3Image)
+    // Preflight drops LoRAs at weight 0, so the rows to rewrite come from the LoRAs at weight 1.
+    let zeroPreflight = try ModelMerge.preflight(base: fixture.base, loras: inputs, version: .minimaxH3Image)
+    #expect(!zeroPreflight.touchesAnything && zeroPreflight.reports.allSatisfy(\.fits))
+    let preflight = try ModelMerge.preflight(base: fixture.base, loras: fixture.inputs((1, 1, 1)), version: .minimaxH3Image)
     let output = fixture.folder.appendingPathComponent("zero_f16mix.ckpt").path
     try ModelMerge.merge(base: fixture.base, loras: inputs, preflight: preflight, version: .minimaxH3Image, to: output)
     for key in try ModelMerge.storedRows(path: fixture.base).keys {
@@ -322,7 +326,7 @@ final class ModelMergeTests {
     }
     #expect(leftovers().isEmpty)
     // The partial file turns read-only once copied, so the first strict write fails.
-    let partial = MOSSImporter.partialPath(for: output)
+    let partial = ModelMerge.partialPath(for: output)
     #expect(throws: (any Error).self) {
       try ModelMerge.merge(
         base: fixture.base, loras: inputs, preflight: preflight, version: .minimaxH3Image, to: output,
@@ -384,6 +388,34 @@ struct ModelMergeNamingTests {
     #expect(ModelMerge.fileName(stem: "mine", output: .full, taken: taken.contains) == "mine_2_f16.ckpt")
     #expect(ModelMerge.fileName(stem: "other", output: .full, taken: taken.contains) == "other_f16.ckpt")
     #expect(ModelMerge.fileName(stem: "", output: .full, taken: { _ in false }) == "merged_f16.ckpt")
+  }
+
+  @Test func stalePartialsAreRemovedAndNothingElse() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ModelMergePartials-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let old = Date(timeIntervalSinceNow: -3_600)
+    let names = [
+      "a_f16mix.ckpt.merging", "a_f16mix.ckpt.merging-tensordata", "a_f16mix.ckpt.merging-journal", "b_i8x.ckpt.partial",
+      "c_f16.ckpt", "c_f16.ckpt-tensordata", "d.ckpt.merging.txt", "e_f16.ckpt.merging",
+    ]
+    for name in names {
+      let path = folder.appendingPathComponent(name).path
+      FileManager.default.createFile(atPath: path, contents: Data([1]))
+      if !name.hasPrefix("e_") { try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: path) }
+    }
+    let removed = ModelMerge.removeStalePartials(in: [folder])
+    #expect(Set(removed) == ["a_f16mix.ckpt.merging", "a_f16mix.ckpt.merging-tensordata", "a_f16mix.ckpt.merging-journal"])
+    let left = try Set(FileManager.default.contentsOfDirectory(atPath: folder.path))
+    #expect(left == ["b_i8x.ckpt.partial", "c_f16.ckpt", "c_f16.ckpt-tensordata", "d.ckpt.merging.txt", "e_f16.ckpt.merging"])
+  }
+
+  @Test func weightsAreGroupedByLayer() {
+    #expect(ModelMerge.layer(of: "__dit__[t-q-12-0]") == "__dit-12-0")
+    #expect(ModelMerge.layer(of: "__dit__[t-refiner_k-3-1]") == "__dit-3-1")
+    #expect(ModelMerge.layer(of: "__dit__[t-q-12-0]") == ModelMerge.layer(of: "__dit__[t-v-12-0]"))
+    #expect(ModelMerge.layer(of: "__dit__[t-q-12-0]") != ModelMerge.layer(of: "__dit__[t-q-13-0]"))
+    #expect(ModelMerge.layer(of: "plain") == "plain")
   }
 
   @Test func precisionNamesTheCopies() {

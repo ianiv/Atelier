@@ -323,6 +323,7 @@ final class ModelLibrary {
   /// `fetchingCatalog` fetches the community list now, however recently it was tried: both are
   /// the Refresh button.
   func refresh(rereadingModelLists: Bool = false, fetchingCatalog: Bool = false) async {
+    if !catalogRequested, merging == nil { await removeStaleMergePartials() }
     catalogRequested = true
     let refresh = refreshRuns.begin()
     isLoadingCatalog = true
@@ -1085,6 +1086,8 @@ final class ModelLibrary {
       ?? directory.appendingPathComponent(model.file)).path
     let folder = addFolder
     let destination = folder.appendingPathComponent(output).path
+    // A copy of a merged model is one too: it keeps the recipe, and isn't taken for an install.
+    let record = mergeRecord(of: model.file)
     quantizing[output] = 0
     let progress: @Sendable (Float) -> Void = { [weak self] value in
       Task { @MainActor [weak self] in
@@ -1106,7 +1109,11 @@ final class ModelLibrary {
         specification.file = output
         specification.name = "\(model.name) (\(format.title))"
         do {
-          try registerImported(specification, in: folder)
+          if let record {
+            try registerMerged(specification, record: record, in: folder)
+          } else {
+            try registerImported(specification, in: folder)
+          }
         } catch {
           errorMessage = "Couldn't list the \(format.title) copy of \(model.name): \(error.localizedDescription)"
         }

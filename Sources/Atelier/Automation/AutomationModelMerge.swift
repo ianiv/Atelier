@@ -6,6 +6,7 @@
   import ImageIO
   @preconcurrency import ModelZoo
   @preconcurrency import NNC
+  import Synchronization
 
   /// `--merge-lora-check --model FILE (--lora FILE[:W] | --lora-source FILE[:W])… --project NAME [--steps N]
   /// [--width 512 --height 512] [--expect-db 30] [--prompt TEXT] [--precision-report] [--snapshot-dir D] [--quit]`
@@ -20,8 +21,7 @@
   /// within 5% of the estimate, listed with its `atelier_merge` recipe and the base's family, and
   /// offered in Create; from the model's default settings (`--steps` overrides its steps) at one
   /// seed, the merged model without LoRAs makes nearly the same image as the base with them (PSNR
-  /// at least `--expect-db`, 30 by default) and is closer to it than the base alone is (for a
-  /// quantized base, whose merged rows compute differently, the images are only logged); a merge
+  /// at least `--expect-db`, 30 by default) and is closer to it than the base alone is; a merge
   /// cancelled partway leaves no file; a merge at weight 0 of a sample
   /// of the weights gives them back as they were. `-performance.merge_lora 1` makes the
   /// runtime side merge its LoRAs at load, for comparing the two merges.
@@ -172,19 +172,27 @@
         model.prompt =
           value("--prompt") ?? (triggers + ["a woman reading on a park bench in the afternoon, natural light, deep focus, sharp detail"]).joined(separator: " ")
         log("Merge LoRA setting: \(PerformanceSetting.mergeLoRA.value.map { $0 == 0 ? "off" : "on" } ?? "Automatic")")
+        // Every run uses the settings of the first, the base's defaults (with its default preset),
+        // changing only the model and the LoRAs: a merged file has no default preset of its own.
+        var shared: PipelineConfiguration?
         @MainActor func run(_ label: String, file: String, loras: [ModelLibrary.MergeLoRA]) async -> CGImage? {
           await select(file, in: model)
-          model.resetToModelDefaults(undoManager: nil)
-          await waitForSettings(model)
-          guard var settings = model.settings, model.selectedModel == file else {
+          if shared == nil {
+            model.resetToModelDefaults(undoManager: nil)
+            await waitForSettings(model)
+          }
+          guard var settings = shared ?? model.settings, model.selectedModel == file else {
             log("\(label): \(file) didn't load")
             return nil
           }
+          if shared == nil {
+            if let steps { settings.steps = steps }
+            settings.width = width
+            settings.height = height
+            settings.strength = 1
+            shared = settings
+          }
           settings.loras = loras.map { LoRA(file: $0.file, weight: Float($0.weight), mode: .all) }
-          if let steps { settings.steps = steps }
-          settings.width = width
-          settings.height = height
-          settings.strength = 1
           model.settings = settings
           model.clearCanvas()
           model.canvasMode = .generate
@@ -266,7 +274,7 @@
           estimateError <= 0.05,
           String(format: "the file is %@, within 5%% of the estimate %@ (%.1f%%)", ModelsView.bytes(size), ModelsView.bytes(preflight.outputBytes), estimateError * 100))
         expect(output.hasSuffix(preflight.output == .mixed ? "_f16mix.ckpt" : "_f16.ckpt"), "it's named for its precision (\(output))")
-        expect(!FileManager.default.fileExists(atPath: MOSSImporter.partialPath(for: outputPath)), "no partial file is left")
+        expect(!FileManager.default.fileExists(atPath: ModelMerge.partialPath(for: outputPath)), "no partial file is left")
 
         let entry = ((try? ModelRegistry.read(folder: folder)) ?? nil)?.models.first { $0.file == output }
         let record = entry.flatMap(ModelMerge.Record.init(entry:))
@@ -286,20 +294,25 @@
         expect(model.models.contains { $0.file == output }, "Create offers the merged model")
         expect(!library.isInstalledH3Image(library.catalog.first { $0.file == output } ?? base) || version != .minimaxH3Image, "a merged H3 Image isn't taken for an install")
 
+        // Loading leaves the merged file as written, with JIT Weights Loading too: a base whose
+        // weights are in `-tensordata` gives a merged file that keeps them there
+        // (`TensorData.externalStoreExists`), so a JIT load doesn't rewrite it.
+        let mergedFiles = [outputPath, TensorData.externalStore(filePath: outputPath)]
+        let mergedBefore = mergedFiles.map(fingerprint)
+        let baseIsExternal = TensorData.externalStoreExists(filePath: basePath)
+        expect(
+          !baseIsExternal || TensorData.externalStoreExists(filePath: outputPath),
+          "the merged file keeps its weights in -tensordata as the base does (\(baseIsExternal ? "it does" : "it doesn't"))")
         let mergedImage = await run("merged", file: output, loras: [])
+        if baseIsExternal {
+          expect(mergedFiles.map(fingerprint) == mergedBefore, "loading the merged model leaves its files as they were")
+        } else {
+          log("the base keeps its weights in the SQLite file, so a JIT load may rewrite the merged file as it would the base (\(mergedFiles.map(fingerprint) == mergedBefore ? "unchanged" : "rewritten"))")
+        }
         if let runtime, let mergedImage, let psnr = peakSignalToNoise(runtime, mergedImage) {
-          let alone = plain.flatMap { peakSignalToNoise($0, mergedImage) }
-          if preflight.output == .mixed {
-            // The base's quantized rows run a GEMM that quantizes the activations too (scaled GEMM,
-            // about 1% from the same weights in FP16 per layer with neural accelerators), and the
-            // merged rows run in FP16, so the two drift apart over the steps even at weight 0: the
-            // images are only logged.
-            log(String(format: "merged vs the base with LoRAs: PSNR %.1f dB, vs the base alone: %.1f dB (not compared: a quantized base computes differently from the merged FP16 rows)", psnr, alone ?? .nan))
-          } else {
-            expect(psnr >= expected, String(format: "the merged model makes the base with LoRAs' image (PSNR %.1f dB, at least %.0f expected)", psnr, expected))
-            if let alone {
-              expect(alone < psnr, String(format: "and is closer to it than to the base alone's (%.1f dB)", alone))
-            }
+          expect(psnr >= expected, String(format: "the merged model makes the base with LoRAs' image (PSNR %.1f dB, at least %.0f expected)", psnr, expected))
+          if let plain, let alone = peakSignalToNoise(plain, mergedImage) {
+            expect(alone < psnr, String(format: "and is closer to it than to the base alone's (%.1f dB)", alone))
           }
         } else {
           expect(false, "the base with LoRAs and the merged model both made an image")
@@ -534,7 +547,9 @@
       }
       log("precision report: \(sample.count) sampled weights of \(preflight.rows.count), \(preflight.precision.title) base")
       let scratch = folder.appendingPathComponent("precision-scratch.sqlite3").path
-      let lines: [String] = await Task.detached {
+      // In the engine's turn, as merges run: ccv's Metal kernel cache is filled from one thread.
+      let collected = Mutex<[String]>([])
+      let reported: Result<Void, Error> = await Result { try await engine.mergingModel { _ in
         var lines: [String] = []
         var generator = SystemRandomNumberGenerator()
         var totals: [String: [Survival]] = [:]
@@ -586,9 +601,10 @@
               format: "%@: retention median %.3f (min %.3f), residual median %.3f (max %.3f) over %d weights", label,
               retention[retention.count / 2], retention.first!, residual[residual.count / 2], residual.last!, results.count))
         }
-        return lines
-      }.value
-      for line in lines { log("  " + line) }
+        collected.withLock { $0 = lines }
+      } }
+      if case .failure(let error) = reported { log("precision report: the sampled weights weren't read (\(error))") }
+      for line in collected.withLock({ $0 }) { log("  " + line) }
       MOSSImporter.removeStore(scratch)
 
       // The two re-quantized models whole, and their images.

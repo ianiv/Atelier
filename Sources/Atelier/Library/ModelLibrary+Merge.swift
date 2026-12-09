@@ -117,6 +117,13 @@ extension ModelLibrary {
     return values?.volumeAvailableCapacityForImportantUsage ?? values?.volumeAvailableCapacity.map(Int64.init)
   }
 
+  /// Removes what merges stopped by a quit or a crash left in the models folders.
+  func removeStaleMergePartials() async {
+    let folders = directories
+    let removed = await Task.detached { ModelMerge.removeStalePartials(in: folders) }.value
+    if !removed.isEmpty { Log.library.info("Removed unfinished merges: \(removed.joined(separator: ", "), privacy: .public)") }
+  }
+
   /// Starts the merge, written to `folder` and listed there as `name`. `preflight` is what the
   /// sheet read for these LoRAs; the space is checked again here. Errors go to `mergeError`.
   func startMerge(
@@ -172,6 +179,7 @@ extension ModelLibrary {
       // Keeps a picked folder open while it's written (iPad).
       let access = FolderBookmarks.open(folder.path)
       defer { _ = access }
+      await removeStaleMergePartials()
       let failure = await Self.runMerge(
         base: base.path, loras: inputs, preflight: preflight, version: version, to: destination, engine: create.engine,
         progress: progress)
@@ -184,15 +192,12 @@ extension ModelLibrary {
         }
       } else {
         do {
-          var entry = try ModelRegistry.entry(specification)
-          if case .object(var fields) = entry {
-            fields[ModelMerge.Record.key] = try record.json()
-            entry = .object(fields)
-          }
-          try Self.editRegistry(in: folder) { $0.upsert(entry, .model, origin: "imported") }
+          try registerMerged(specification, record: record, in: folder)
           lastMergedFile = output
         } catch {
-          let message = "Couldn't list the merged model \(name): \(error.localizedDescription)"
+          // Unlisted, the file would only take space: nothing shows it or offers to delete it.
+          MOSSImporter.removeStore(destination)
+          let message = "Couldn't list the merged model \(name), so it was removed: \(error.localizedDescription)"
           mergeError = message
           if !mergeSheetIsOpen { errorMessage = message }
         }
@@ -238,6 +243,16 @@ extension ModelLibrary {
   }
 
   /// The recipe of a merged model, from its entry in a models folder's Atelier file.
+  /// Lists a merged model, or a copy of one, in `folder` with its recipe.
+  func registerMerged(_ specification: ModelZoo.Specification, record: ModelMerge.Record, in folder: URL) throws {
+    var entry = try ModelRegistry.entry(specification)
+    if case .object(var fields) = entry {
+      fields[ModelMerge.Record.key] = try record.json()
+      entry = .object(fields)
+    }
+    try Self.editRegistry(in: folder) { $0.upsert(entry, .model, origin: "imported") }
+  }
+
   func mergeRecord(of file: String) -> ModelMerge.Record? {
     Self.registry.merged.models.first { $0.specification.file == file && $0.source.isAtelier }
       .flatMap { ModelMerge.Record(entry: $0.raw) }

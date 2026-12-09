@@ -223,6 +223,8 @@ nonisolated enum ModelMerge {
       rows[key].map { $0.dimensions.reduce(1, *) }
     }
     for lora in loras {
+      // A LoRA at weight 0 is reported but changes nothing.
+      let changes = lora.weight != 0
       var report = LoRAReport(path: lora.path, kind: lora.isLoHa ? .loha : .lora, layers: 0, fitting: 0, textEncoder: 0)
       var readable = false
       graph.openStore(lora.path, flags: .readOnly) { store in
@@ -254,7 +256,7 @@ nonisolated enum ModelMerge {
                 shapesOfTargets.allSatisfy({ $0?.count == 2 && $0?[1] == n * q }),
                 shapesOfTargets.reduce(0, { $0 + ($1?[0] ?? 0) }) == m * p
           else { continue }
-          for name in names where !skips(name) {
+          for name in names where changes && !skips(name) {
             touched[name] = true
             shapes[name] = rows[name]?.dimensions
           }
@@ -300,6 +302,7 @@ nonisolated enum ModelMerge {
               && product / (row.dimensions[0] * row.dimensions[2] * row.dimensions[3]) < row.dimensions[1])
           guard fits else { continue }
           report.fitting += 1
+          guard changes else { continue }
           if skips(layer) {
             skipped.insert(layer)
             continue
@@ -452,7 +455,7 @@ nonisolated enum ModelMerge {
     guard !fileManager.fileExists(atPath: output), !fileManager.fileExists(atPath: TensorData.externalStore(filePath: output)) else {
       throw MergeError.outputExists(outputName)
     }
-    let partial = MOSSImporter.partialPath(for: output)
+    let partial = partialPath(for: output)
     MOSSImporter.removeStore(partial)
     do {
       try cloneOrCopy(base, to: partial, progress: progress, isCancelled: isCancelled)
@@ -474,6 +477,35 @@ nonisolated enum ModelMerge {
       MOSSImporter.removeStore(partial)
       throw error
     }
+  }
+
+  /// Where `merge` writes until the file is whole: not a checkpoint name, so neither the engine
+  /// nor the Models screen takes it for a model, and not an 8-bit copy's `.partial`, which a new
+  /// copy picks up from.
+  static func partialPath(for output: String) -> String {
+    output + ".merging"
+  }
+
+  /// Removes what merges stopped by a quit or a crash left in `folders`: `partialPath` files and
+  /// their sidecars, unless changed in the last `minimumAge` seconds (another copy of the app may
+  /// be merging into the same folder). Returns the names removed.
+  @discardableResult
+  static func removeStalePartials(in folders: [URL], minimumAge: TimeInterval = 600, now: Date = Date()) -> [String] {
+    let fileManager = FileManager.default
+    var removed = [String]()
+    for folder in folders {
+      let names = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []
+      for name in names {
+        guard let range = name.range(of: ".ckpt.merging"),
+              ["", "-journal", "-wal", "-shm", "-tensordata"].contains(String(name[range.upperBound...]))
+        else { continue }
+        let path = folder.appendingPathComponent(name).path
+        let modified = (try? fileManager.attributesOfItem(atPath: path)[.modificationDate] as? Date) ?? .distantPast
+        guard now.timeIntervalSince(modified) >= minimumAge else { continue }
+        if (try? fileManager.removeItem(atPath: path)) != nil { removed.append(name) }
+      }
+    }
+    return removed
   }
 
   /// Clones `source` and its `-tensordata` (APFS, same volume), else copies them in chunks.
@@ -539,6 +571,10 @@ nonisolated enum ModelMerge {
             guard let original = original() else { throw MergeError.baseUnreadable(row.key) }
             (tensor, codec) = encoder(row, original, merged)
           }
+          // A row the base keeps in `-tensordata` goes there too: written into the SQLite file, the
+          // file could outgrow its `-tensordata`, and JIT Weights Loading then rewrites the whole
+          // model (`TensorData.externalStoreExists`, `makeExternalData`).
+          if row.isExternal { codec.insert(.externalData) }
           do {
             try out.write(row.key, tensor: tensor, strict: true, codec: codec)
           } catch {
@@ -554,7 +590,7 @@ nonisolated enum ModelMerge {
     if case .failure = outOpened { throw MergeError.writeFailed("", "couldn't open the merged file") }
   }
 
-  /// Calls `body` with each of `rows` of `base` merged with `loras`, in FP32, in order, skipping
+  /// Calls `body` with each of `rows` of `base` merged with `loras`, in FP32, a layer at a time, skipping
   /// any no LoRA changes; `original` reads the base row (FP32, decoded). One row at a time on
   /// the GPU, collected every few rows. Throws `cancelled` when `isCancelled` turns true.
   static func eachMergedRow(
@@ -562,6 +598,9 @@ nonisolated enum ModelMerge {
     isCancelled: () -> Bool = { false },
     _ body: (_ index: Int, _ row: Row, _ original: () -> Tensor<Float>?, _ merged: Tensor<Float>) throws -> Void
   ) throws {
+    // A layer's weights together, so `products` forms a fused LoKr layer's product once for all.
+    let rows = rows.sorted { (layer(of: $0.key), $0.key) < (layer(of: $1.key), $1.key) }
+    let products = LoKr.ProductCache()
     let configurations = loras.map {
       LoRAConfiguration(file: $0.path, weight: Float($0.weight), version: version, isLoHa: $0.isLoHa, modifier: .none, mode: .all)
     }
@@ -576,7 +615,7 @@ nonisolated enum ModelMerge {
             }
             do {
               try autoreleasepool {
-                if let value = merged(row, graph: graph, base: baseStore, loader: loader) {
+                if let value = merged(row, graph: graph, base: baseStore, loader: loader, products: products) {
                   try body(index, row, { read(row, from: baseStore) }, value)
                 }
               }
@@ -609,15 +648,23 @@ nonisolated enum ModelMerge {
   }
 
   /// `row` of the base with every LoRA merged in, in FP32; nil when none changes it.
+  /// `__<prefix>__[t-<name>-<layer>-<n>]`'s prefix and layer, or `key` itself for another name.
+  static func layer(of key: String) -> String {
+    guard let open = key.range(of: "__[t-"), key.hasSuffix("]") else { return key }
+    let parts = key[open.upperBound..<key.index(before: key.endIndex)].components(separatedBy: "-")
+    guard parts.count == 3 else { return key }
+    return "\(key[..<open.lowerBound])-\(parts[1])-\(parts[2])"
+  }
+
   private static func merged(
-    _ row: Row, graph: DynamicGraph, base: DynamicGraph.Store, loader: LoRALoader
+    _ row: Row, graph: DynamicGraph, base: DynamicGraph.Store, loader: LoRALoader, products: LoKr.ProductCache
   ) -> Tensor<Float>? {
     let shape = TensorShape(row.shape)
     var sum: DynamicGraph.Tensor<Float>?
     if case .final(let tensor) = loader.mergeLoRA(graph, name: row.key, store: base, dataType: .Float32, shape: shape, of: Float.self) {
       sum = graph.variable(Tensor<Float>(from: tensor).toGPU(0))
     }
-    if row.hasLoKr, let delta = loader.loKrDelta(graph, name: row.key, shape: shape, rows: { base.read(like: $0)?.shape[0] }) {
+    if row.hasLoKr, let delta = loader.loKrDelta(graph, name: row.key, shape: shape, rows: { base.read(like: $0)?.shape[0] }, cache: products) {
       let original = sum ?? read(row, from: base).map { graph.variable($0.toGPU(0)) }
       sum = original.map { Functional.add(left: $0, right: graph.variable(delta.reshaped(format: .NCHW, shape: shape).toGPU(0))) }
     }
