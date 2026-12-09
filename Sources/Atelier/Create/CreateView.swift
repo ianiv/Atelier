@@ -1677,6 +1677,7 @@ struct PromptComposer: View {
             .layoutValue(key: ComposerColumn.FollowsWidth.self, value: true)
           HStack(spacing: 6) {
             if model.layoutFormat != nil {
+              let isInstructionCaption = model.layout == nil && LayoutPrompt.isInstructionCaption(model.prompt)
               Toggle(
                 isOn: Binding(get: { model.layout != nil }, set: { $0 ? model.openLayout() : model.closeLayout() })
               ) {
@@ -1685,9 +1686,9 @@ struct PromptComposer: View {
               .toggleStyle(.button)
               .compactPickerSize()
               .fixedSize()
-              .disabled(model.layout == nil && LayoutPrompt.isInstructionCaption(model.prompt))
+              .disabled(isInstructionCaption)
               .help(
-                model.layout == nil && LayoutPrompt.isInstructionCaption(model.prompt)
+                isInstructionCaption
                   ? "The prompt is an edit's instruction caption, which isn't a layout."
                   : "Draw boxes on the canvas and say what goes in each. The prompt is written in this model's layout format.")
             }

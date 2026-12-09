@@ -105,6 +105,8 @@ struct Ideogram46Tests {
     }
     let message = Ideogram46.SizeProblem.tooManyReferenceTokens(tokens: 20544, images: 3).localizedDescription
     #expect(message == "The 3 reference images need 20,544 tokens, more than the 20,480 Ideogram 4.6 dev takes. Use fewer or smaller reference images.")
+    let canvasMessage = Ideogram46.SizeProblem.tooManyReferenceTokens(tokens: 20544, images: 3, canvas: true).localizedDescription
+    #expect(canvasMessage.hasSuffix("Use fewer or smaller reference images, or a smaller image size: the canvas counts at the output size."))
   }
 
   /// `check_sizes`: output sides multiples of 16; every image 256...8,192 a side, at most 4,096²
@@ -219,7 +221,7 @@ struct Ideogram46Tests {
     // 20,224 with a 1,536 for it, still in.
     #expect(Ideogram46.problem(request) == nil)
     request.moodboard.append(.init(image: Self.image(width: 1024, height: 512), weight: 1))
-    #expect(Ideogram46.problem(request) == .tooManyReferenceTokens(tokens: 20736, images: 4))
+    #expect(Ideogram46.problem(request) == .tooManyReferenceTokens(tokens: 20736, images: 4, canvas: true))
     request.configuration.width = 128
     #expect(Ideogram46.problem(request) == .outputSize(width: 128, height: 4096))
     request.upscale = ClipUpscale(method: .system, scale: 2, sourceTensorId: 1)

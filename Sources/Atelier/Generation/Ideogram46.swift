@@ -90,7 +90,8 @@ nonisolated enum Ideogram46 {
     case outputSize(width: Int, height: Int)
     /// `index` from 1, as the moodboard counts pictures; the size before and after snapping.
     case referenceSize(index: Int, width: Int, height: Int, snapped: Size)
-    case tooManyReferenceTokens(tokens: Int, images: Int)
+    /// `canvas`: the first reference is the canvas, which goes in at the output size.
+    case tooManyReferenceTokens(tokens: Int, images: Int, canvas: Bool = false)
 
     struct Size: Equatable {
       var width: Int
@@ -111,18 +112,21 @@ nonisolated enum Ideogram46 {
       case .referenceSize(let index, let width, let height, let snapped):
         "Reference image \(index) is \(width) × \(height) (\(snapped.width) × \(snapped.height) once fitted to "
           + "the model's grid), outside the sizes Ideogram 4.6 dev takes: \(Self.limits)."
-      case .tooManyReferenceTokens(let tokens, let images):
+      case .tooManyReferenceTokens(let tokens, let images, let canvas):
         "The \(images == 1 ? "reference image needs" : "\(images) reference images need") \(tokens.formatted()) "
           + "tokens, more than the \(maxReferenceTokens.formatted()) Ideogram 4.6 dev takes. Use fewer or "
-          + "smaller reference images."
+          + (canvas
+            ? "smaller reference images, or a smaller image size: the canvas counts at the output size."
+            : "smaller reference images.")
       }
     }
   }
 
   /// Checks a run's output size and its reference images' sizes, in order, as `check_sizes` does
-  /// before loading the model; returns the references' snapped sizes.
+  /// before loading the model; returns the references' snapped sizes. `canvas`: the first
+  /// reference is the canvas, at the output size.
   static func checkSizes(
-    width: Int, height: Int, references: [(width: Int, height: Int)]
+    width: Int, height: Int, references: [(width: Int, height: Int)], canvas: Bool = false
   ) throws(SizeProblem) -> [(width: Int, height: Int)] {
     guard width % outputMultiple == 0, height % outputMultiple == 0 else {
       throw .outputNotMultiple(width: width, height: height)
@@ -137,7 +141,7 @@ nonisolated enum Ideogram46 {
         snapped: SizeProblem.Size(width: size.width, height: size.height))
     }
     let tokens = snapped.reduce(0) { $0 + referenceTokens(width: $1.width, height: $1.height) }
-    guard tokens <= maxReferenceTokens else { throw .tooManyReferenceTokens(tokens: tokens, images: references.count) }
+    guard tokens <= maxReferenceTokens else { throw .tooManyReferenceTokens(tokens: tokens, images: references.count, canvas: canvas) }
     return snapped
   }
 }
@@ -156,13 +160,16 @@ nonisolated extension Ideogram46 {
     let width = request.configuration.width, height = request.configuration.height
     let canvas = request.canvas != nil ? [(width: width, height: height)] : []
     return problem(
-      width: width, height: height, references: canvas + request.moodboard.map { ($0.image.width, $0.image.height) })
+      width: width, height: height, references: canvas + request.moodboard.map { ($0.image.width, $0.image.height) },
+      canvas: !canvas.isEmpty)
   }
 
   /// `checkSizes`' problem, if any.
-  static func problem(width: Int, height: Int, references: [(width: Int, height: Int)]) -> SizeProblem? {
+  static func problem(
+    width: Int, height: Int, references: [(width: Int, height: Int)], canvas: Bool = false
+  ) -> SizeProblem? {
     do {
-      _ = try checkSizes(width: width, height: height, references: references)
+      _ = try checkSizes(width: width, height: height, references: references, canvas: canvas)
       return nil
     } catch {
       return error

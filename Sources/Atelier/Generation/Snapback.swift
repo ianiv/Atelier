@@ -50,35 +50,41 @@ nonisolated enum Snapback {
       alpha = core.map { $0 ? 1 : 0 }
     }
 
-    var kept = output.map(Float.init)
+    // Shade matching moves the output in Lab by the difference of the mean colours over the ring.
+    var shift: SIMD3<Float>?
     if shadeMatch, core.contains(true) {
       let radius = max(Int(feather.rounded(.toNearestOrEven)), 1)
       let ring = self.ring(around: core, width: width, height: height, radius: radius)
       if ring.reduce(0, { $0 + ($1 ? 1 : 0) }) > 50 {
-        var outputLab = lab(output)
-        let referenceLab = lab(reference)
-        var outputSum = [Double](repeating: 0, count: 3), referenceSum = [Double](repeating: 0, count: 3)
+        var outputSum = SIMD3<Double>(), referenceSum = SIMD3<Double>()
         var n = 0.0
         for i in 0..<count where ring[i] {
-          for c in 0..<3 {
-            outputSum[c] += Double(outputLab[i * 3 + c])
-            referenceSum[c] += Double(referenceLab[i * 3 + c])
-          }
+          let o = lab(output[i * 3], output[i * 3 + 1], output[i * 3 + 2])
+          let r = lab(reference[i * 3], reference[i * 3 + 1], reference[i * 3 + 2])
+          outputSum += SIMD3(Double(o.x), Double(o.y), Double(o.z))
+          referenceSum += SIMD3(Double(r.x), Double(r.y), Double(r.z))
           n += 1
         }
-        let shift = (0..<3).map { Float(referenceSum[$0] / n - outputSum[$0] / n) }
-        for i in 0..<count {
-          for c in 0..<3 { outputLab[i * 3 + c] += shift[c] }
-        }
-        kept = rgb(fromLab: outputLab).map(Float.init)
+        let difference = referenceSum / n - outputSum / n
+        shift = SIMD3(Float(difference.x), Float(difference.y), Float(difference.z))
       }
     }
 
     var result = [UInt8](repeating: 0, count: count * 3)
     for i in 0..<count {
       let a = alpha[i]
+      // Where alpha is 0 the blend is the reference exactly, whatever the output.
+      guard a > 0 else {
+        for c in 0..<3 { result[i * 3 + c] = reference[i * 3 + c] }
+        continue
+      }
+      var kept = SIMD3(Float(output[i * 3]), Float(output[i * 3 + 1]), Float(output[i * 3 + 2]))
+      if let shift {
+        let shifted = rgb(fromLab: lab(output[i * 3], output[i * 3 + 1], output[i * 3 + 2]) + shift)
+        kept = SIMD3(Float(shifted.0), Float(shifted.1), Float(shifted.2))
+      }
       for c in 0..<3 {
-        let value = Float(reference[i * 3 + c]) * (1 - a) + kept[i * 3 + c] * a
+        let value = Float(reference[i * 3 + c]) * (1 - a) + kept[c] * a
         // numpy's clip, then astype(uint8), which truncates.
         result[i * 3 + c] = UInt8(min(max(value, 0), 255))
       }
@@ -138,8 +144,9 @@ nonisolated enum Snapback {
   // MARK: Distance and ring
 
   /// `cv2.distanceTransform(1 - core, cv2.DIST_L2, 5)`: each pixel's distance to the nearest core
-  /// pixel on OpenCV's 5 × 5 chamfer (`distanceTransform_5x5`), 0 on the core. With no core every
-  /// distance is about 2³¹ / 2¹⁶, as OpenCV's start value leaves it.
+  /// pixel on OpenCV's 5 × 5 chamfer (`distanceTransform_5x5`), 0 on the core. Distances are
+  /// capped at OpenCV's `DIST_MAX` (`INT_MAX >> 2` in 16.16 fixed point, 8192), which is where
+  /// every pixel is with no core.
   static func distanceToCore(_ core: [Bool], width: Int, height: Int) -> [Float] {
     let shift = 16
     func fixed(_ value: Float) -> UInt32 { UInt32((Double(value) * Double(1 << shift)).rounded()) }
@@ -147,6 +154,7 @@ nonisolated enum Snapback {
     let border = 2
     let rowLength = width + 2 * border
     let far = UInt32(Int32.max)
+    let distanceMax = UInt32(Int32.max >> 2)
     var temp = [UInt32](repeating: far, count: rowLength * (height + 2 * border))
     func at(_ y: Int, _ x: Int) -> Int { (y + border) * rowLength + x + border }
     for y in 0..<height {
@@ -182,7 +190,7 @@ nonisolated enum Snapback {
           t = min(t, temp[at(y, x + 1)] &+ straight)
           temp[at(y, x)] = t
         }
-        distance[y * width + x] = Float(t) * scale
+        distance[y * width + x] = Float(min(t, distanceMax)) * scale
       }
     }
     return distance
@@ -235,50 +243,66 @@ nonisolated enum Snapback {
 
   /// `cv2.cvtColor(rgb / 255, cv2.COLOR_RGB2LAB)` on float pixels: sRGB to D65 Lab, L 0–100.
   static func lab(_ rgb: [UInt8]) -> [Float] {
-    func linear(_ v: Float) -> Float { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
-    func f(_ t: Float) -> Float { t > 0.008856 ? cbrt(t) : 7.787 * t + 16 / 116 }
     var lab = [Float](repeating: 0, count: rgb.count)
     for i in stride(from: 0, to: rgb.count, by: 3) {
-      let r = linear(Float(rgb[i]) / 255), g = linear(Float(rgb[i + 1]) / 255), b = linear(Float(rgb[i + 2]) / 255)
-      let x = (0.412453 * r + 0.357580 * g + 0.180423 * b) / 0.950456
-      let y = 0.212671 * r + 0.715160 * g + 0.072169 * b
-      let z = (0.019334 * r + 0.119193 * g + 0.950227 * b) / 1.088754
-      let fx = f(x), fy = f(y), fz = f(z)
-      lab[i] = y > 0.008856 ? 116 * fy - 16 : 903.3 * y
-      lab[i + 1] = 500 * (fx - fy)
-      lab[i + 2] = 200 * (fy - fz)
+      let pixel = self.lab(rgb[i], rgb[i + 1], rgb[i + 2])
+      lab[i] = pixel.x
+      lab[i + 1] = pixel.y
+      lab[i + 2] = pixel.z
     }
     return lab
+  }
+
+  /// One pixel of `lab(_:)`.
+  static func lab(_ red: UInt8, _ green: UInt8, _ blue: UInt8) -> SIMD3<Float> {
+    func linear(_ v: Float) -> Float { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+    func f(_ t: Float) -> Float { t > 0.008856 ? cbrt(t) : 7.787 * t + 16 / 116 }
+    let r = linear(Float(red) / 255), g = linear(Float(green) / 255), b = linear(Float(blue) / 255)
+    let x = (0.412453 * r + 0.357580 * g + 0.180423 * b) / 0.950456
+    let y = 0.212671 * r + 0.715160 * g + 0.072169 * b
+    let z = (0.019334 * r + 0.119193 * g + 0.950227 * b) / 1.088754
+    let fx = f(x), fy = f(y), fz = f(z)
+    return SIMD3(y > 0.008856 ? 116 * fy - 16 : 903.3 * y, 500 * (fx - fy), 200 * (fy - fz))
   }
 
   /// `cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)` clipped to 0–1, times 255, rounded half to even
   /// (snapback.py's `_from_lab`).
   static func rgb(fromLab lab: [Float]) -> [UInt8] {
+    var rgb = [UInt8](repeating: 0, count: lab.count)
+    for i in stride(from: 0, to: lab.count, by: 3) {
+      let pixel = self.rgb(fromLab: SIMD3(lab[i], lab[i + 1], lab[i + 2]))
+      rgb[i] = pixel.0
+      rgb[i + 1] = pixel.1
+      rgb[i + 2] = pixel.2
+    }
+    return rgb
+  }
+
+  /// One pixel of `rgb(fromLab:)`.
+  static func rgb(fromLab lab: SIMD3<Float>) -> (UInt8, UInt8, UInt8) {
     func gamma(_ v: Float) -> Float { v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055 }
     let lThreshold: Float = 0.008856 * 903.3
     let fThreshold: Float = 7.787 * 0.008856 + 16 / 116
-    var rgb = [UInt8](repeating: 0, count: lab.count)
-    for i in stride(from: 0, to: lab.count, by: 3) {
-      let l = lab[i], a = lab[i + 1], b = lab[i + 2]
-      let y: Float, fy: Float
-      if l <= lThreshold {
-        y = l / 903.3
-        fy = 7.787 * y + 16 / 116
-      } else {
-        fy = (l + 16) / 116
-        y = fy * fy * fy
-      }
-      func inverse(_ t: Float) -> Float { t <= fThreshold ? (t - 16 / 116) / 7.787 : t * t * t }
-      let x = inverse(a / 500 + fy) * 0.950456
-      let z = inverse(fy - b / 200) * 1.088754
-      func byte(_ linear: Float) -> UInt8 {
-        let v = min(max(gamma(min(max(linear, 0), 1)), 0), 1)
-        return UInt8((v * 255).rounded(.toNearestOrEven))
-      }
-      rgb[i] = byte(3.240479 * x - 1.53715 * y - 0.498535 * z)
-      rgb[i + 1] = byte(-0.969256 * x + 1.875991 * y + 0.041556 * z)
-      rgb[i + 2] = byte(0.055648 * x - 0.204043 * y + 1.057311 * z)
+    let l = lab.x, a = lab.y, b = lab.z
+    let y: Float, fy: Float
+    if l <= lThreshold {
+      y = l / 903.3
+      fy = 7.787 * y + 16 / 116
+    } else {
+      fy = (l + 16) / 116
+      y = fy * fy * fy
     }
-    return rgb
+    func inverse(_ t: Float) -> Float { t <= fThreshold ? (t - 16 / 116) / 7.787 : t * t * t }
+    let x = inverse(a / 500 + fy) * 0.950456
+    let z = inverse(fy - b / 200) * 1.088754
+    func byte(_ linear: Float) -> UInt8 {
+      let v = min(max(gamma(min(max(linear, 0), 1)), 0), 1)
+      return UInt8((v * 255).rounded(.toNearestOrEven))
+    }
+    return (
+      byte(3.240479 * x - 1.53715 * y - 0.498535 * z),
+      byte(-0.969256 * x + 1.875991 * y + 0.041556 * z),
+      byte(0.055648 * x - 0.204043 * y + 1.057311 * z)
+    )
   }
 }

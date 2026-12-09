@@ -1083,7 +1083,8 @@ final class CreateModel {
     guard let file = selectedModel, let settings, Ideogram46.isIdeogram46(file) else { return nil }
     let canvas = sendsCanvas ? [(width: settings.width, height: settings.height)] : []
     let board = usesReferences ? moodboard.references.map { (width: $0.image.width, height: $0.image.height) } : []
-    return Ideogram46.problem(width: settings.width, height: settings.height, references: canvas + board)?
+    return Ideogram46.problem(
+      width: settings.width, height: settings.height, references: canvas + board, canvas: !canvas.isEmpty)?
       .localizedDescription
   }
 
@@ -2926,11 +2927,11 @@ final class CreateModel {
     forAgent request: GenerationEngine.Request, target: JobTarget? = nil, detached: Bool = false, project: String? = nil,
     progress: @escaping (GenerationEngine.Progress) -> Void
   ) async throws -> (item: HistoryItem, project: Project) {
+    if let problem = Ideogram46.problem(request) { throw problem }
     // It follows what History has, as Generate's runs do (`recordEntriesBeforeRun`, which an
     // agent's run from the screen has done before taking it).
     // The project and its step as the call found them: a switch while the entries are written
     // mustn't send the job into the project opened meanwhile.
-    if let problem = Ideogram46.problem(request) { throw problem }
     let name = project ?? history.project.name
     var current = history.currentTensorId
     if !detached {

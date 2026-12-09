@@ -39,8 +39,8 @@ struct SnapbackTests {
     for (y, expected) in rows {
       for x in 0..<7 { #expect(abs(distance[y * 7 + x] - expected[x]) < 1e-5, "(\(x), \(y))") }
     }
-    // No core: OpenCV's start value, far beyond any feather.
-    #expect(Snapback.distanceToCore([Bool](repeating: false, count: 4), width: 2, height: 2).allSatisfy { $0 > 30_000 })
+    // No core: OpenCV's DIST_MAX, far beyond any feather.
+    #expect(Snapback.distanceToCore([Bool](repeating: false, count: 4), width: 2, height: 2).allSatisfy { $0 == 8192 })
   }
 
   /// `getStructuringElement(MORPH_ELLIPSE, (7, 7))` and the first rows of the 121 × 121 one

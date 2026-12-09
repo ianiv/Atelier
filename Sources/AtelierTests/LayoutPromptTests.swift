@@ -82,7 +82,7 @@ struct LayoutPromptTests {
 
   /// An edit's instruction caption is never a layout, in either Ideogram format.
   @Test func instructionCaptionsAreNotLayouts() {
-    let instruction = ##"{"instruction_caption":{"high_level_instruction":"Make the fox's fur snow white.","content_change_instructions":"Fur on image 1 white.","content_that_stay_the_same":"Everything else.","style_change_instructions":"None.","style_that_stay_the_same":"All of it."}}"##
+    let instruction = ##"{"instruction_caption":{"high_level_instruction":"Make the fox's fur snow white.","content_change_instructions":[{"type":"object_reference:object_modify","desc":"The fox from image 1, its fur turned snow white."}],"content_that_stay_the_same":[{"type":"background_reference","desc":"The snowy forest of image 1."}],"style_change_instructions":[],"style_that_stay_the_same":[{"type":"style_reference","desc":"The photographic look of image 1."}]}}"##
     #expect(LayoutPrompt.isInstructionCaption(instruction))
     #expect(LayoutPrompt.isInstructionCaption("  \n" + instruction))
     #expect(!LayoutPrompt.isInstructionCaption(Self.caption))
