@@ -308,11 +308,12 @@ nonisolated enum MOSSImporter {
     output + ".partial"
   }
 
-  /// The SQLite files a store can have beside it (s4nnc's stores use the rollback journal).
-  private static let storeSidecars = ["-journal", "-wal", "-shm"]
+  /// The files a store can have beside it: the SQLite files (s4nnc's stores use the rollback
+  /// journal) and the engine's external tensor data (`TensorData.externalStore`).
+  private static let storeSidecars = ["-journal", "-wal", "-shm", "-tensordata"]
 
   /// Renames a store with any sidecar files it has.
-  private static func moveStore(from source: String, to destination: String) throws {
+  static func moveStore(from source: String, to destination: String) throws {
     let fileManager = FileManager.default
     do {
       for suffix in storeSidecars where fileManager.fileExists(atPath: source + suffix) {
@@ -325,7 +326,7 @@ nonisolated enum MOSSImporter {
     }
   }
 
-  private static func removeStore(_ path: String) {
+  static func removeStore(_ path: String) {
     for suffix in [""] + storeSidecars { try? FileManager.default.removeItem(atPath: path + suffix) }
   }
 

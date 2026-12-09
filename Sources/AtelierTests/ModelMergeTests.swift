@@ -1,0 +1,456 @@
+@testable import Atelier
+@preconcurrency import Diffusion
+import Foundation
+@preconcurrency import ModelZoo
+@preconcurrency import NNC
+import Testing
+
+/// Merging LoRAs into a model file (`ModelMerge`): a synthetic base with FP16, BF16 and FP32 rows,
+/// an 8-bit SH row, an 8-bit palettized row and a row in `-tensordata`, merged with a LoRA (low-rank
+/// and full-delta layers), a LoHa and a LoKr (fused q+k+v with the RoPE row order, gate+up), checked
+/// against the same sums made in Swift.
+@Suite(.serialized)
+final class ModelMergeTests {
+  private struct Generator: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+      state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+      return state
+    }
+  }
+
+  /// A row-major matrix.
+  private struct Matrix {
+    var rows: Int
+    var columns: Int
+    var values: [Double]
+
+    subscript(row: Int, column: Int) -> Double { values[row * columns + column] }
+
+    static func * (a: Matrix, b: Matrix) -> Matrix {
+      var values = [Double](repeating: 0, count: a.rows * b.columns)
+      for i in 0..<a.rows {
+        for k in 0..<a.columns {
+          let left = a[i, k]
+          for j in 0..<b.columns { values[i * b.columns + j] += left * b[k, j] }
+        }
+      }
+      return Matrix(rows: a.rows, columns: b.columns, values: values)
+    }
+
+    /// Element by element.
+    static func .* (a: Matrix, b: Matrix) -> Matrix {
+      Matrix(rows: a.rows, columns: a.columns, values: zip(a.values, b.values).map { $0 * $1 })
+    }
+
+    func kron(_ b: Matrix) -> Matrix {
+      var values = [Double](repeating: 0, count: rows * b.rows * columns * b.columns)
+      let width = columns * b.columns
+      for i in 0..<rows {
+        for j in 0..<columns {
+          for k in 0..<b.rows {
+            for l in 0..<b.columns {
+              values[(i * b.rows + k) * width + j * b.columns + l] = self[i, j] * b[k, l]
+            }
+          }
+        }
+      }
+      return Matrix(rows: rows * b.rows, columns: width, values: values)
+    }
+
+    func rows(_ range: Range<Int>) -> Matrix {
+      Matrix(rows: range.count, columns: columns, values: Array(values[(range.lowerBound * columns)..<(range.upperBound * columns)]))
+    }
+
+    /// MiniMax H3's q / k RoPE order: within each 128 rows, row 2j + h is row 48h + j for j < 48.
+    func interleaved() -> Matrix {
+      var result = self
+      for head in 0..<(rows / 128) {
+        for j in 0..<48 {
+          for h in 0..<2 {
+            let to = head * 128 + 2 * j + h
+            let from = head * 128 + 48 * h + j
+            for c in 0..<columns { result.values[to * columns + c] = self[from, c] }
+          }
+        }
+      }
+      return result
+    }
+  }
+
+  private var generator = Generator(state: 7)
+
+  private func random(_ rows: Int, _ columns: Int, scale: Double) -> Matrix {
+    Matrix(rows: rows, columns: columns, values: (0..<(rows * columns)).map { _ in Double.random(in: -scale...scale, using: &generator) })
+  }
+
+  private static func tensor(_ matrix: Matrix) -> Tensor<Float16> {
+    Tensor<Float16>(matrix.values.map { Float16(Float($0)) }, .CPU, .NC(matrix.rows, matrix.columns))
+  }
+
+  /// The values a store gives back for `key`, decoded.
+  private static func decoded(_ path: String, _ key: String) -> [Double] {
+    var values = [Double]()
+    DynamicGraph().openStore(path, flags: .readOnly, externalStore: TensorData.externalStore(filePath: path)) { store in
+      guard let tensor = store.read(key, kind: .CPU, codec: [.q6p, .q8p, .ezm7, .externalData]) else { return }
+      let floats = Tensor<Float>(from: tensor)
+      values = floats.withUnsafeBytes { Array($0.bindMemory(to: Float.self)).map(Double.init) }
+    }
+    return values
+  }
+
+  /// The bytes of the decoded row, to compare untouched rows exactly.
+  private static func decodedBytes(_ path: String, _ key: String) -> Data? {
+    var data: Data?
+    DynamicGraph().openStore(path, flags: .readOnly, externalStore: TensorData.externalStore(filePath: path)) { store in
+      guard let tensor = store.read(key, kind: .CPU, codec: [.q6p, .q8p, .ezm7, .externalData]) else { return }
+      switch tensor.dataType {
+      case .Float32: data = Tensor<Float>(tensor).withUnsafeBytes { Data($0) }
+      case .BFloat16: data = Tensor<BFloat16>(tensor).withUnsafeBytes { Data($0) }
+      default: data = Tensor<Float16>(tensor).withUnsafeBytes { Data($0) }
+      }
+    }
+    return data
+  }
+
+  private static func codec(_ path: String, _ key: String) -> DynamicGraph.Store.Codec? {
+    var codec: DynamicGraph.Store.Codec?
+    DynamicGraph().openStore(path, flags: .readOnly) { codec = $0.codec(for: key) }
+    return codec
+  }
+
+  private static func key(_ name: String, bias: Bool = false) -> String { "__dit__[t-\(name)-0-\(bias ? 1 : 0)]" }
+
+  /// The synthetic models and what merging them should give.
+  private struct Fixture {
+    var folder: URL
+    var base: String
+    var lora: String
+    var loHa: String
+    var loKr: String
+    /// Every key's delta per unit weight, per file: [file: [key: Δ]].
+    var deltas: [String: [String: Matrix]]
+    var untouched: [String]
+
+    func inputs(_ weights: (Double, Double, Double)) -> [ModelMerge.LoRAInput] {
+      [
+        ModelMerge.LoRAInput(path: lora, weight: weights.0, isLoHa: false),
+        ModelMerge.LoRAInput(path: loHa, weight: weights.1, isLoHa: true),
+        ModelMerge.LoRAInput(path: loKr, weight: weights.2, isLoHa: false),
+      ]
+    }
+  }
+
+  private func fixture() throws -> Fixture {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ModelMergeTests-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let base = folder.appendingPathComponent("base_f16.ckpt").path
+    let lora = folder.appendingPathComponent("lora_lora_f16.ckpt").path
+    let loHa = folder.appendingPathComponent("loha_lora_f16.ckpt").path
+    let loKr = folder.appendingPathComponent("lokr_lora_f16.ckpt").path
+    let graph = DynamicGraph()
+    let w = 256
+    // Base.
+    let q = random(w, w, scale: 0.1), k = random(w, w, scale: 0.1), v = random(w, w, scale: 0.1)
+    let up = random(64, w, scale: 0.1), gate = random(64, w, scale: 0.1)
+    let o = random(w, w, scale: 0.1), hadamard = random(w, w, scale: 0.1), palettized = random(64, w, scale: 0.1)
+    let external = random(32, w, scale: 0.1), big = random(512, w, scale: 0.1)
+    graph.openStore(base, externalStore: TensorData.externalStore(filePath: base)) { store in
+      for (name, matrix) in [("q", q), ("k", k), ("v", v), ("up", up), ("gate", gate)] {
+        store.write(Self.key(name), tensor: Self.tensor(matrix))
+      }
+      store.write(Self.key("o"), tensor: Tensor<BFloat16>(from: Tensor<Float>(o.values.map(Float.init), .CPU, .NC(w, w))))
+      store.write(Self.key("norm"), tensor: Tensor<Float>((0..<w).map { Float($0) / 256 }, .CPU, .C(w)))
+      store.write(Self.key("x_hq"), tensor: Self.tensor(hadamard), codec: [.i8x(.hadamard256), .ezm7])
+      store.write(Self.key("x_q8"), tensor: Self.tensor(palettized), codec: [.q8p, .ezm7])
+      store.write(Self.key("x_ext"), tensor: Self.tensor(external), codec: .externalData)
+      store.write(Self.key("x_big"), tensor: Self.tensor(big), codec: [.i8x(.hadamard256), .ezm7])
+    }
+    var deltas = [String: [String: Matrix]]()
+    // LoRA: low-rank q, x_hq (8-bit SH) and o (BF16), a full delta for k, a layer the base doesn't
+    // have and a text-encoder layer.
+    let loraDown = random(4, w, scale: 0.3)
+    graph.openStore(lora) { store in
+      for name in ["q", "x_hq", "o", "missing"] {
+        let a = random(name == "missing" ? 32 : w, 4, scale: 0.3)
+        let b = name == "q" ? loraDown : random(4, w, scale: 0.3)
+        store.write(Self.key(name) + "__up__", tensor: Self.tensor(a))
+        store.write(Self.key(name) + "__down__", tensor: Self.tensor(b))
+        deltas[lora, default: [:]][Self.key(name)] = Self.rounded(a) * Self.rounded(b)
+      }
+      let diff = random(w, w, scale: 0.02)
+      store.write(Self.key("k"), tensor: Self.tensor(diff))
+      deltas[lora, default: [:]][Self.key("k")] = Self.rounded(diff)
+      store.write("__text_model__[t-0-0]__up__", tensor: Self.tensor(random(8, 2, scale: 0.1)))
+      store.write("__text_model__[t-0-0]__down__", tensor: Self.tensor(random(2, 8, scale: 0.1)))
+    }
+    deltas[lora]?[Self.key("missing")] = nil
+    // LoHa on up.
+    graph.openStore(loHa) { store in
+      let factors = [random(64, 2, scale: 0.4), random(2, w, scale: 0.4), random(64, 2, scale: 0.4), random(2, w, scale: 0.4)]
+      for (suffix, factor) in zip(["__w1_a__", "__w1_b__", "__w2_a__", "__w2_b__"], factors) {
+        store.write(Self.key("up") + suffix, tensor: Self.tensor(factor))
+      }
+      let rounded = factors.map(Self.rounded)
+      deltas[loHa] = [Self.key("up"): (rounded[0] * rounded[1]) .* (rounded[2] * rounded[3])]
+    }
+    // LoKr: fused q+k+v (full W1, low-rank W2) and gate+up (low-rank W1, full W2).
+    graph.openStore(loKr) { store in
+      func write(_ targets: [String], _ factor: String, _ matrix: Matrix) {
+        store.write(LoKr.key(modelPrefix: "dit", targets: targets, layer: 0, factor: factor), tensor: Self.tensor(matrix))
+      }
+      let w1 = random(8, 4, scale: 0.3), w2a = random(96, 3, scale: 0.3), w2b = random(3, 64, scale: 0.3)
+      write(["q", "k", "v"], "w1", w1)
+      write(["q", "k", "v"], "w2_a", w2a)
+      write(["q", "k", "v"], "w2_b", w2b)
+      let qkv = Self.rounded(w1).kron(Self.rounded(w2a) * Self.rounded(w2b))
+      deltas[loKr, default: [:]][Self.key("q")] = qkv.rows(0..<256).interleaved()
+      deltas[loKr, default: [:]][Self.key("k")] = qkv.rows(256..<512).interleaved()
+      deltas[loKr, default: [:]][Self.key("v")] = qkv.rows(512..<768)
+      let w1a = random(4, 2, scale: 0.3), w1b = random(2, 2, scale: 0.3), w2 = random(32, 128, scale: 0.3)
+      write(["gate", "up"], "w1_a", w1a)
+      write(["gate", "up"], "w1_b", w1b)
+      write(["gate", "up"], "w2", w2)
+      let gateUp = (Self.rounded(w1a) * Self.rounded(w1b)).kron(Self.rounded(w2))
+      deltas[loKr, default: [:]][Self.key("gate")] = gateUp.rows(0..<64)
+      deltas[loKr, default: [:]][Self.key("up")] = gateUp.rows(64..<128)
+    }
+    return Fixture(
+      folder: folder, base: base, lora: lora, loHa: loHa, loKr: loKr, deltas: deltas,
+      untouched: [Self.key("norm"), Self.key("x_q8"), Self.key("x_ext"), Self.key("x_big")])
+  }
+
+  private static func rounded(_ matrix: Matrix) -> Matrix {
+    Matrix(rows: matrix.rows, columns: matrix.columns, values: matrix.values.map { Double(Float(Float16(Float($0)))) })
+  }
+
+  @Test func preflightFindsWhatEachLoRAChanges() throws {
+    let fixture = try fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.folder) }
+    let preflight = try ModelMerge.preflight(base: fixture.base, loras: fixture.inputs((0.7, -0.5, 0.7)), version: .minimaxH3Image)
+    #expect(Set(preflight.rows.map(\.key)) == Set(["q", "k", "v", "up", "gate", "o", "x_hq"].map { Self.key($0) }))
+    #expect(preflight.rows.filter(\.hasLoKr).map(\.key).sorted() == ["gate", "k", "q", "up", "v"].map { Self.key($0) })
+    #expect(preflight.rows.first { $0.key == Self.key("o") }?.dataType == .BFloat16)
+    #expect(preflight.rows.first { $0.key == Self.key("x_hq") }?.dataType == .Float16)
+    #expect(preflight.precision == .quantized("8-bit SH"))
+    #expect(preflight.output == .mixed)
+    #expect(preflight.baseKeyCount == 11)
+    let reports = preflight.reports
+    #expect(reports.map(\.kind) == [.lora, .loha, .lokr])
+    #expect(reports[0].layers == 5 && reports[0].fitting == 4 && reports[0].textEncoder == 1)
+    #expect(reports[0].caption == "4 of 5 layers fit; 1 text-encoder weight isn't merged")
+    #expect(reports[1].layers == 1 && reports[1].fitting == 1)
+    #expect(reports[2].layers == 5 && reports[2].fitting == 5)
+    // A LoHa read as a plain LoRA has nothing the engine would merge.
+    let asLoRA = try ModelMerge.preflight(
+      base: fixture.base, loras: [ModelMerge.LoRAInput(path: fixture.loHa, weight: 1, isLoHa: false)], version: nil)
+    #expect(asLoRA.reports[0].fits == false && asLoRA.rows.isEmpty)
+    // The 8-bit SH row is 16 bytes per 16-value… far less than FP16; the merged one is FP16.
+    let hadamard = try #require(preflight.rows.first { $0.key == Self.key("x_hq") })
+    #expect(hadamard.outputBytes == 256 * 256 * 2 && hadamard.storedBytes < hadamard.outputBytes)
+    #expect(preflight.outputBytes > preflight.baseBytes)
+  }
+
+  @Test func mergedWeightsMatchTheSumsAndTheRestIsUntouched() throws {
+    let fixture = try fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.folder) }
+    let weights = (0.7, -0.5, 0.7)
+    let inputs = fixture.inputs(weights)
+    let preflight = try ModelMerge.preflight(base: fixture.base, loras: inputs, version: .minimaxH3Image)
+    let output = fixture.folder.appendingPathComponent("merged_f16mix.ckpt").path
+    var stages = [ModelMerge.Progress.Stage]()
+    try ModelMerge.merge(
+      base: fixture.base, loras: inputs, preflight: preflight, version: .minimaxH3Image, to: output,
+      progress: { if stages.last != $0.stage { stages.append($0.stage) } })
+    #expect(stages == [.copying, .merging, .checking])
+    #expect(FileManager.default.fileExists(atPath: output))
+    #expect(FileManager.default.fileExists(atPath: TensorData.externalStore(filePath: output)))
+    #expect(!FileManager.default.fileExists(atPath: MOSSImporter.partialPath(for: output)))
+    let weightOf = [fixture.lora: weights.0, fixture.loHa: weights.1, fixture.loKr: weights.2]
+    for row in preflight.rows {
+      let base = Self.decoded(fixture.base, row.key)
+      var expected = base
+      for (file, deltas) in fixture.deltas {
+        guard let delta = deltas[row.key] else { continue }
+        for i in expected.indices { try expected[i] += #require(weightOf[file]) * delta.values[i] }
+      }
+      let actual = Self.decoded(output, row.key)
+      #expect(actual.count == expected.count, "\(row.key)")
+      let error = zip(actual, expected).reduce(0) { $0 + ($1.0 - $1.1) * ($1.0 - $1.1) }
+      let change = zip(base, expected).reduce(0) { $0 + ($1.0 - $1.1) * ($1.0 - $1.1) }
+      #expect(change > 0, "\(row.key)")
+      // FP16 (BF16 for o) rounding of the merged weight, against the size of the change.
+      let tolerance = row.dataType == .BFloat16 ? 0.05 : 0.01
+      #expect((error / change).squareRoot() < tolerance, "\(row.key): \((error / change).squareRoot())")
+      #expect(Self.codec(output, row.key) == [], "\(row.key) is written uncompressed")
+    }
+    for key in fixture.untouched {
+      #expect(Self.codec(output, key) == Self.codec(fixture.base, key), "\(key)")
+      #expect(Self.decodedBytes(output, key) == Self.decodedBytes(fixture.base, key), "\(key)")
+    }
+  }
+
+  @Test func aZeroWeightLeavesEveryWeightAsItWas() throws {
+    let fixture = try fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.folder) }
+    let inputs = fixture.inputs((0, 0, 0))
+    let preflight = try ModelMerge.preflight(base: fixture.base, loras: inputs, version: .minimaxH3Image)
+    let output = fixture.folder.appendingPathComponent("zero_f16mix.ckpt").path
+    try ModelMerge.merge(base: fixture.base, loras: inputs, preflight: preflight, version: .minimaxH3Image, to: output)
+    for key in try ModelMerge.storedRows(path: fixture.base).keys {
+      #expect(Self.decodedBytes(output, key) == Self.decodedBytes(fixture.base, key), "\(key)")
+    }
+  }
+
+  @Test func cancelOrAFailedWriteLeavesNothing() throws {
+    let fixture = try fixture()
+    defer { try? FileManager.default.removeItem(at: fixture.folder) }
+    let inputs = fixture.inputs((1, 1, 1))
+    let preflight = try ModelMerge.preflight(base: fixture.base, loras: inputs, version: .minimaxH3Image)
+    let output = fixture.folder.appendingPathComponent("cancelled_f16mix.ckpt").path
+    func leftovers() -> [String] {
+      ((try? FileManager.default.contentsOfDirectory(atPath: fixture.folder.path)) ?? []).filter { $0.hasPrefix("cancelled") }
+    }
+    var checks = 0
+    #expect(throws: ModelMerge.MergeError.cancelled) {
+      try ModelMerge.merge(
+        base: fixture.base, loras: inputs, preflight: preflight, version: .minimaxH3Image, to: output,
+        isCancelled: {
+          checks += 1
+          return checks > 3
+        })
+    }
+    #expect(leftovers().isEmpty)
+    // The partial file turns read-only once copied, so the first strict write fails.
+    let partial = MOSSImporter.partialPath(for: output)
+    #expect(throws: (any Error).self) {
+      try ModelMerge.merge(
+        base: fixture.base, loras: inputs, preflight: preflight, version: .minimaxH3Image, to: output,
+        progress: { progress in
+          if progress.stage == .merging, progress.done == 0 {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: partial)
+          }
+        })
+    }
+    #expect(leftovers().isEmpty)
+    // An existing output is never written over.
+    FileManager.default.createFile(atPath: output, contents: Data([1]))
+    #expect(throws: ModelMerge.MergeError.outputExists("cancelled_f16mix.ckpt")) {
+      try ModelMerge.merge(base: fixture.base, loras: inputs, preflight: preflight, version: .minimaxH3Image, to: output)
+    }
+    #expect(try Data(contentsOf: URL(fileURLWithPath: output)) == Data([1]))
+  }
+
+  @Test func fluxBiasesPatchedAtLoadAreLeftAlone() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ModelMergeTests-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let base = folder.appendingPathComponent("flux_f16.ckpt").path
+    let lora = folder.appendingPathComponent("flux_lora_f16.ckpt").path
+    let bias = "__dit__[t-x_out_proj-17-1]"
+    let weight = "__dit__[t-x_out_proj-17-0]"
+    let graph = DynamicGraph()
+    graph.openStore(base) { store in
+      store.write(bias, tensor: Self.tensor(random(1, 64, scale: 0.1)).reshaped(.C(64)))
+      store.write(weight, tensor: Self.tensor(random(64, 64, scale: 0.1)))
+    }
+    graph.openStore(lora) { store in
+      store.write(bias, tensor: Self.tensor(random(1, 64, scale: 0.1)).reshaped(.C(64)))
+      store.write(weight + "__up__", tensor: Self.tensor(random(64, 2, scale: 0.1)))
+      store.write(weight + "__down__", tensor: Self.tensor(random(2, 64, scale: 0.1)))
+    }
+    let input = [ModelMerge.LoRAInput(path: lora, weight: 1, isLoHa: false)]
+    let flux = try ModelMerge.preflight(base: base, loras: input, version: .flux1)
+    #expect(flux.rows.map(\.key) == [weight])
+    #expect(flux.skipped == [bias])
+    #expect(flux.precision == .full("FP16") && flux.output == .full)
+    let other = try ModelMerge.preflight(base: base, loras: input, version: .zImage)
+    #expect(Set(other.rows.map(\.key)) == [weight, bias])
+  }
+}
+
+/// `ModelMerge`'s naming, sizes and model list entry.
+@Suite(.tags(.smoke))
+struct ModelMergeNamingTests {
+  @Test func defaultNames() {
+    #expect(ModelMerge.defaultName(base: "Z-Image", loras: ["Lenovo"]) == "Z-Image + Lenovo")
+    #expect(ModelMerge.defaultName(base: "Z-Image", loras: ["A", "B"]) == "Z-Image + A + B")
+    #expect(ModelMerge.defaultName(base: "Z-Image", loras: ["A", "B", "C"]) == "Z-Image + 3 LoRAs")
+  }
+
+  @Test func fileNamesAreNumberedWhenTaken() {
+    let taken: Set = ["mine_f16mix.ckpt", "mine_2_f16mix.ckpt", "mine_f16.ckpt"]
+    #expect(ModelMerge.fileName(stem: "mine", output: .mixed, taken: taken.contains) == "mine_3_f16mix.ckpt")
+    #expect(ModelMerge.fileName(stem: "mine", output: .full, taken: taken.contains) == "mine_2_f16.ckpt")
+    #expect(ModelMerge.fileName(stem: "other", output: .full, taken: taken.contains) == "other_f16.ckpt")
+    #expect(ModelMerge.fileName(stem: "", output: .full, taken: { _ in false }) == "merged_f16.ckpt")
+  }
+
+  @Test func precisionNamesTheCopies() {
+    #expect(ModelMerge.precision(codec: [], dataType: .BFloat16) == .full("BF16"))
+    #expect(ModelMerge.precision(codec: .externalData, dataType: .Float16) == .full("FP16"))
+    #expect(ModelMerge.precision(codec: .i8x(.hadamard256), dataType: .Float16) == .quantized("8-bit SH"))
+    #expect(ModelMerge.precision(codec: [.i8x, .externalData], dataType: .Float16) == .quantized("8-bit S"))
+    #expect(ModelMerge.precision(codec: .i8x([.q6k, .hadamard256]), dataType: .Float16) == .quantized("6-bit SH"))
+    #expect(ModelMerge.precision(codec: .q8p, dataType: .Float16) == .quantized("8-bit"))
+  }
+
+  @Test func spaceNeededForACloneAndACopy() {
+    let row = ModelMerge.Row(
+      key: "k", shape: [1024, 1024], dataType: .Float16, storedBytes: 1 << 20, isExternal: false, hasLoKr: false)
+    let preflight = ModelMerge.Preflight(
+      rows: [row, row], reports: [], precision: .quantized("8-bit S"), baseKeyCount: 2, baseBytes: 10 << 20,
+      skipped: [], isTrailerStore: false)
+    #expect(preflight.outputBytes == (10 << 20) + 2 * ((2 << 20) - (1 << 20)))
+    #expect(preflight.neededBytes(cloning: true) == (4 << 20) + (1 << 30))
+    #expect(preflight.neededBytes(cloning: false) == (12 << 20) + (1 << 30))
+    var external = row
+    external.isExternal = true
+    #expect(
+      ModelMerge.Preflight(
+        rows: [external], reports: [], precision: .full("FP16"), baseKeyCount: 1, baseBytes: 0, skipped: [],
+        isTrailerStore: false
+      ).outputBytes == 2 << 20)
+  }
+
+  @Test func specificationAndRecordRoundTrip() throws {
+    let base = try #require(ModelZoo.specificationForModel(MOSSImporter.baseModel))
+    var edit = LoRAZoo.Specification(name: "Edit", file: "edit_lora_f16.ckpt", prefix: "", version: .mossImage, isLoHa: false)
+    edit.modifier = .kontext
+    var fast = LoRAZoo.Specification(name: "Fast", file: "fast_lora_f16.ckpt", prefix: "", version: .mossImage, isLoHa: false)
+    fast.isConsistencyModel = true
+    let record = ModelMerge.Record(
+      base: base.file, baseName: base.name,
+      loras: [
+        .init(file: edit.file, name: edit.name, weight: 0.8, kind: .lora, trigger: "l1r4"),
+        .init(file: fast.file, name: fast.name, weight: 1, kind: .lokr, trigger: nil),
+      ],
+      output: .mixed)
+    let note = ModelMerge.note(record)
+    #expect(note.hasPrefix("Merged from \(base.name) with Edit at 0.80 and Fast at 1.00."))
+    #expect(note.contains("Changed weights are full precision.") && note.hasSuffix("Trigger words: l1r4."))
+    let specification = try ModelMerge.specification(
+      base: base, file: "mine_f16mix.ckpt", name: "Mine",
+      loras: [(edit.name, edit, 0.8), (fast.name, fast, 1)], note: note)
+    #expect(specification.file == "mine_f16mix.ckpt" && specification.name == "Mine")
+    #expect(specification.modifier == .kontext && specification.isConsistencyModel == true)
+    #expect(specification.version == base.version && specification.autoencoder == base.autoencoder)
+    // A zero-weight LoRA's modifier doesn't count; two different ones can't be merged.
+    var other = edit
+    other.modifier = .inpainting
+    #expect(try ModelMerge.specification(base: base, file: "x_f16.ckpt", name: "X", loras: [(other.name, other, 0), (edit.name, edit, 1)], note: "").modifier == .kontext)
+    #expect(throws: ModelMerge.MergeError.modifierConflict("Edit", "Edit")) {
+      try ModelMerge.specification(base: base, file: "x_f16.ckpt", name: "X", loras: [(edit.name, edit, 1), (other.name, other, 1)], note: "")
+    }
+    // The record survives the model list.
+    guard case .object(var fields) = try ModelRegistry.entry(specification) else { Issue.record("not an object"); return }
+    fields[ModelMerge.Record.key] = try record.json()
+    var file = RegistryFile()
+    file.upsert(.object(fields), .model, origin: "imported")
+    let entry = try #require(file.entry(for: "mine_f16mix.ckpt", .model))
+    #expect(ModelMerge.Record(entry: entry) == record)
+    // An edit that doesn't set it keeps it.
+    file.upsert(try ModelRegistry.entry(specification), .model)
+    #expect(ModelMerge.Record(entry: try #require(file.entry(for: "mine_f16mix.ckpt", .model))) == record)
+  }
+}

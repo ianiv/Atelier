@@ -242,6 +242,7 @@
 		C1A1B98D2F1D4DB733D3A91A /* InspectorPresets.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1695448917E4F53AE8A6DC58 /* InspectorPresets.swift */; };
 		1A2A67114ED9030A8948E8ED /* InspectorSize.swift in Sources */ = {isa = PBXBuildFile; fileRef = 767CBEA7FD85E530CA5726C1 /* InspectorSize.swift */; };
 		A9C3E5F70B1D2E3F40516274 /* ModelMove.swift in Sources */ = {isa = PBXBuildFile; fileRef = A9C3E5F70B1D2E3F40516273 /* ModelMove.swift */; };
+		B94A12B2745F35E631E85CBA /* ModelMerge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 787D9C873622FE8E4B1717A3 /* ModelMerge.swift */; };
 		3073A1BE9875CDD3A4268F7D /* ModelRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97AA85AF001E8B29CCD3F733 /* ModelRegistry.swift */; };
 		0D64D1ABFC231EBC5A034806 /* ModelRegistryMigration.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6354185B54C2EB037B0FA3E /* ModelRegistryMigration.swift */; };
 		B7D1E2F3A4B5C6D7E8F90004 /* LibrarySelectionSummary.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7D1E2F3A4B5C6D7E8F90003 /* LibrarySelectionSummary.swift */; };
@@ -309,6 +310,7 @@
 		D1E7DE1E0000000000000004 /* ProjectDeletionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E7DE1E0000000000000003 /* ProjectDeletionTests.swift */; };
 		D1E7DE1E0000000000000008 /* JobQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E7DE1E0000000000000007 /* JobQueueTests.swift */; };
 		D1E2F3A4B5C682C98498EB8C /* MOSSImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6E527578EEB1D /* MOSSImportTests.swift */; };
+		BF8BCF281E1B9712A4DB22D1 /* ModelMergeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2340B1C297258701BAC3C463 /* ModelMergeTests.swift */; };
 		875C44A9DAA4EC8A64DC691A /* HuggingFaceLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F780B8CE85BD9AA1C111BB8 /* HuggingFaceLinkTests.swift */; };
 		5DF297A8ABBB463BBC570CF9 /* SafetensorsMergeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 026306C88E862992DD06EA78 /* SafetensorsMergeTests.swift */; };
 		E17E00000000000000000003 /* InputEntryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E17E00000000000000000004 /* InputEntryTests.swift */; };
@@ -676,6 +678,7 @@
 		1695448917E4F53AE8A6DC58 /* InspectorPresets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorPresets.swift; sourceTree = "<group>"; };
 		767CBEA7FD85E530CA5726C1 /* InspectorSize.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InspectorSize.swift; sourceTree = "<group>"; };
 		A9C3E5F70B1D2E3F40516273 /* ModelMove.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelMove.swift; sourceTree = "<group>"; };
+		787D9C873622FE8E4B1717A3 /* ModelMerge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelMerge.swift; sourceTree = "<group>"; };
 		97AA85AF001E8B29CCD3F733 /* ModelRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelRegistry.swift; sourceTree = "<group>"; };
 		E6354185B54C2EB037B0FA3E /* ModelRegistryMigration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelRegistryMigration.swift; sourceTree = "<group>"; };
 		B7D1E2F3A4B5C6D7E8F90003 /* LibrarySelectionSummary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySelectionSummary.swift; sourceTree = "<group>"; };
@@ -744,6 +747,7 @@
 		D1E7DE1E0000000000000003 /* ProjectDeletionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectDeletionTests.swift; sourceTree = "<group>"; };
 		D1E7DE1E0000000000000007 /* JobQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobQueueTests.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6E527578EEB1D /* MOSSImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MOSSImportTests.swift; sourceTree = "<group>"; };
+		2340B1C297258701BAC3C463 /* ModelMergeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelMergeTests.swift; sourceTree = "<group>"; };
 		0F780B8CE85BD9AA1C111BB8 /* HuggingFaceLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HuggingFaceLinkTests.swift; sourceTree = "<group>"; };
 		026306C88E862992DD06EA78 /* SafetensorsMergeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafetensorsMergeTests.swift; sourceTree = "<group>"; };
 		E17E00000000000000000004 /* InputEntryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputEntryTests.swift; sourceTree = "<group>"; };
@@ -1155,6 +1159,7 @@
 			children = (
 				DAFF310E4AA538AA8C02FC77 /* LibraryErrorAlert.swift */,
 				A9C3E5F70B1D2E3F40516273 /* ModelMove.swift */,
+				787D9C873622FE8E4B1717A3 /* ModelMerge.swift */,
 				97AA85AF001E8B29CCD3F733 /* ModelRegistry.swift */,
 				E6354185B54C2EB037B0FA3E /* ModelRegistryMigration.swift */,
 				B7D1E2F3A4B5C6D7E8F90003 /* LibrarySelectionSummary.swift */,
@@ -1309,6 +1314,7 @@
 				D1E7DE1E0000000000000003 /* ProjectDeletionTests.swift */,
 				D1E7DE1E0000000000000007 /* JobQueueTests.swift */,
 				D1E2F3A4B5C6E527578EEB1D /* MOSSImportTests.swift */,
+				2340B1C297258701BAC3C463 /* ModelMergeTests.swift */,
 				0F780B8CE85BD9AA1C111BB8 /* HuggingFaceLinkTests.swift */,
 				026306C88E862992DD06EA78 /* SafetensorsMergeTests.swift */,
 				E17E00000000000000000004 /* InputEntryTests.swift */,
@@ -1941,6 +1947,7 @@
 				1A2A67114ED9030A8948E8ED /* InspectorSize.swift in Sources */,
 				FEC22431AE15251468257CA2 /* LibraryErrorAlert.swift in Sources */,
 				A9C3E5F70B1D2E3F40516274 /* ModelMove.swift in Sources */,
+				B94A12B2745F35E631E85CBA /* ModelMerge.swift in Sources */,
 				3073A1BE9875CDD3A4268F7D /* ModelRegistry.swift in Sources */,
 				0D64D1ABFC231EBC5A034806 /* ModelRegistryMigration.swift in Sources */,
 				B7D1E2F3A4B5C6D7E8F90004 /* LibrarySelectionSummary.swift in Sources */,
@@ -2065,6 +2072,7 @@
 				D1E7DE1E0000000000000004 /* ProjectDeletionTests.swift in Sources */,
 				D1E7DE1E0000000000000008 /* JobQueueTests.swift in Sources */,
 				D1E2F3A4B5C682C98498EB8C /* MOSSImportTests.swift in Sources */,
+				BF8BCF281E1B9712A4DB22D1 /* ModelMergeTests.swift in Sources */,
 				875C44A9DAA4EC8A64DC691A /* HuggingFaceLinkTests.swift in Sources */,
 				5DF297A8ABBB463BBC570CF9 /* SafetensorsMergeTests.swift in Sources */,
 				E17E00000000000000000003 /* InputEntryTests.swift in Sources */,

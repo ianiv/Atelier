@@ -1,0 +1,742 @@
+@preconcurrency import Diffusion
+import Foundation
+@preconcurrency import ModelZoo
+@preconcurrency import NNC
+import SQLite3
+
+/// Writes a new model file: a base model with LoRAs (LoRA, LoHa, LoKr), each at its own weight,
+/// merged into its weights. The base and the LoRAs are only read.
+///
+/// The merge is the engine's own: every weight a LoRA adapts goes through
+/// `LoRALoader.mergeLoRA` (SwiftDiffusion/Sources/LoRALoader.swift), which is what
+/// `performance.merge_lora` runs at load (the UNet / DiT readers in UNetProtocol.swift and
+/// UNetFixedEncoder.swift call it with each weight's own store key). `LoRAImporter` already wrote
+/// every LoRA under the engine's key names for its family, so walking the base file's keys and
+/// merging each is the same for every family. LoKr, which the engine only runs beside the base
+/// layer, is formed by `LoRALoader.loKrDelta` (SwiftDiffusion/Sources/LoKr.swift) and added.
+///
+/// The output starts as a clone of the base file (and its `-tensordata`): untouched weights stay
+/// bit for bit as they were, whatever their codec. Touched weights are written uncompressed in the
+/// type the base row declares (FP16, BF16 or FP32), computed in FP32. A quantized base's touched
+/// weights so come out full precision ("mixed"): rounding `dequant(W) + ΔW` back onto the base's grid,
+/// where `dequant(W)` already lies, would round most of each delta away.
+nonisolated enum ModelMerge {
+  enum LoRAKind: String, Codable, Sendable {
+    case lora, loha, lokr
+
+    var title: String {
+      switch self {
+      case .lora: "LoRA"
+      case .loha: "LoHa"
+      case .lokr: "LoKr"
+      }
+    }
+  }
+
+  /// What the touched weights are written as.
+  enum Output: String, Codable, Sendable {
+    /// A full-precision base: the base's own types throughout.
+    case full
+    /// A quantized base: touched weights full precision, the rest as in the base.
+    case mixed
+
+    /// What the file name ends with, after the model's name and `_`.
+    var fileSuffix: String {
+      switch self {
+      case .full: "f16.ckpt"
+      case .mixed: "f16mix.ckpt"
+      }
+    }
+  }
+
+  /// One LoRA to merge.
+  struct LoRAInput: Sendable, Hashable {
+    /// The file's absolute path.
+    var path: String
+    var weight: Double
+    /// From the LoRA's entry (`LoRAZoo.isLoHaForModel`): the engine reads a LoHa's factors only
+    /// when it's flagged as one.
+    var isLoHa: Bool
+
+    var file: String { (path as NSString).lastPathComponent }
+  }
+
+  /// A weight of the base the merge rewrites.
+  struct Row: Sendable, Equatable {
+    var key: String
+    var shape: [Int]
+    /// The type the base row declares.
+    var dataType: DataType
+    /// Its payload's size in the base's SQLite file (16 bytes for a row in `-tensordata`).
+    var storedBytes: Int64
+    /// Its payload is in the base's `-tensordata`.
+    var isExternal: Bool
+    /// A LoKr feeds it (`LoRALoader.loKrDelta`).
+    var hasLoKr: Bool
+
+    /// What it's written as: the type the base row declares. ccv reads FP16 and FP32 into each
+    /// other, nothing else (`ccv_nnc_tensor_read`), and the engine builds a model its
+    /// specification marks BF16 (`isBf16`) with BF16 parameters, so a BF16 row stays BF16 and
+    /// keeps the precision the engine runs it at.
+    var outputDataType: DataType { dataType == .BFloat16 ? .BFloat16 : dataType == .Float32 ? .Float32 : .Float16 }
+
+    var outputBytes: Int64 {
+      Int64(shape.reduce(1, *)) * Int64(dataType == .Float32 ? 4 : 2)
+    }
+  }
+
+  /// What one LoRA does to the base.
+  struct LoRAReport: Sendable, Equatable {
+    var path: String
+    var kind: LoRAKind
+    /// Model weights it adapts, text encoders' left out.
+    var layers: Int
+    /// Of those, the ones the base has with a shape the LoRA fits.
+    var fitting: Int
+    /// Text-encoder weights it adapts, which aren't in a model file and aren't merged.
+    var textEncoder: Int
+
+    var fits: Bool { fitting > 0 }
+
+    var caption: String {
+      guard fits else {
+        return textEncoder > 0 && layers == 0
+          ? "Adapts only the text encoder, which isn't merged." : "Doesn't fit this model."
+      }
+      var parts = ["\(fitting) of \(layers) \(layers == 1 ? "layer fits" : "layers fit")"]
+      if textEncoder > 0 {
+        parts.append("\(textEncoder) text-encoder \(textEncoder == 1 ? "weight isn't" : "weights aren't") merged")
+      }
+      return parts.joined(separator: "; ")
+    }
+  }
+
+  /// How the base stores the weights a merge changes.
+  enum Precision: Sendable, Equatable {
+    /// Uncompressed, of this type ("FP16", "BF16", "FP32").
+    case full(String)
+    /// Quantized or compressed, in this format ("8-bit SH", "8-bit S", …).
+    case quantized(String)
+
+    var isQuantized: Bool {
+      if case .quantized = self { return true }
+      return false
+    }
+
+    var title: String {
+      switch self {
+      case .full(let title), .quantized(let title): title
+      }
+    }
+  }
+
+  struct Preflight: Sendable, Equatable {
+    var rows: [Row]
+    var reports: [LoRAReport]
+    var precision: Precision
+    var baseKeyCount: Int
+    /// The base file and its `-tensordata`.
+    var baseBytes: Int64
+    /// Weights a LoRA adapts that are left as they are, because the engine patches them at load
+    /// before merging (FLUX.1's `*_out_proj-17-1]` / `-18-1]` biases, scaled by 1/8 in
+    /// UNetProtocol.swift), so a merged file loads the same way.
+    var skipped: [String]
+    /// The base is a trailer store (data appended after the SQLite file), which can't be written
+    /// in place.
+    var isTrailerStore: Bool
+
+    var output: Output { precision.isQuantized ? .mixed : .full }
+
+    /// The merged file's size, with its `-tensordata`.
+    var outputBytes: Int64 {
+      baseBytes + rows.reduce(0) { $0 + $1.outputBytes - ($1.isExternal ? 0 : $1.storedBytes) }
+    }
+
+    /// Free space the merge needs on the destination: a clone shares the untouched data and takes
+    /// new blocks only for what's written; a copy takes the whole file. A gigabyte to spare.
+    func neededBytes(cloning: Bool) -> Int64 {
+      let written = rows.reduce(0) { $0 + $1.outputBytes }
+      return (cloning ? written : max(outputBytes, baseBytes + written / 2)) + (1 << 30)
+    }
+
+    /// Whether anything would change.
+    var touchesAnything: Bool { !rows.isEmpty }
+  }
+
+  enum MergeError: LocalizedError, Equatable {
+    case baseUnreadable(String)
+    case loraUnreadable(String)
+    case trailerStore(String)
+    case nothingToMerge
+    case modifierConflict(String, String)
+    case outputExists(String)
+    case notEnoughSpace(needed: Int64, free: Int64)
+    case copyFailed(String)
+    case writeFailed(String, String)
+    case incomplete(String)
+    case renameFailed(String, String)
+    case cancelled
+
+    var errorDescription: String? {
+      func bytes(_ count: Int64) -> String { count.formatted(.byteCount(style: .file)) }
+      return switch self {
+      case .baseUnreadable(let name): "\(name) couldn't be read. Check that its drive is connected and try again."
+      case .loraUnreadable(let name): "The LoRA \(name) couldn't be read. Check that its drive is connected and try again."
+      case .trailerStore(let name): "\(name) is stored in a format that can't be merged into."
+      case .nothingToMerge: "None of the LoRAs fit this model, so there's nothing to merge."
+      case .modifierConflict(let a, let b): "\(a) and \(b) are for different kinds of model (their modifiers differ), so they can't be merged into one."
+      case .outputExists(let name): "\(name) is already there. Choose another name."
+      case .notEnoughSpace(let needed, let free): "The merge needs about \(bytes(needed)) free on the destination drive, and it has \(bytes(free))."
+      case .copyFailed(let reason): "Copying the model failed: \(reason)"
+      case .writeFailed(_, let reason): "Writing the merged weights failed (\(reason)). Check there's room on the drive and try again."
+      case .incomplete(let key): "The merged file came out incomplete (\(key)), so it was removed."
+      case .renameFailed(let name, let reason): "Couldn't name the merged model \(name): \(reason)"
+      case .cancelled: "The merge was cancelled."
+      }
+    }
+  }
+
+  // MARK: - Preflight
+
+  /// The text encoders' key prefixes in LoRA files (`LoRAImporter`); a model file has none of them.
+  static let textEncoderPrefixes = ["__text_model__[", "__te2__"]
+
+  /// The factor suffixes of a LoRA's low-rank (and Tucker) layers, and of a LoHa's.
+  private static let loRASuffixes = ["__up__", "__down__", "__mid__"]
+  private static let loHaSuffixes = ["__w1_a__", "__w1_b__", "__w2_a__", "__w2_b__"]
+
+  /// Reads what merging `loras` into `base` would do, without writing anything. `version` is the
+  /// base's family, for the weights the engine patches at load (`Preflight.skipped`).
+  static func preflight(base: String, loras: [LoRAInput], version: ModelVersion?) throws -> Preflight {
+    let baseName = (base as NSString).lastPathComponent
+    let rows = try storedRows(path: base)
+    guard !rows.isEmpty else { throw MergeError.baseUnreadable(baseName) }
+    let graph = DynamicGraph()
+    var shapes = [String: [Int]]()
+    var touched = [String: Bool]()
+    var reports = [LoRAReport]()
+    var skipped = Set<String>()
+    func skips(_ key: String) -> Bool {
+      version == .flux1 && (key.hasSuffix("_out_proj-17-1]") || key.hasSuffix("_out_proj-18-1]"))
+    }
+    func baseCount(_ key: String) -> Int? {
+      rows[key].map { $0.dimensions.reduce(1, *) }
+    }
+    for lora in loras {
+      var report = LoRAReport(path: lora.path, kind: lora.isLoHa ? .loha : .lora, layers: 0, fitting: 0, textEncoder: 0)
+      var readable = false
+      graph.openStore(lora.path, flags: .readOnly) { store in
+        let keys = Set(store.keys)
+        readable = !keys.isEmpty
+        func elements(_ key: String) -> [Int]? {
+          store.read(like: key).map { Array($0.shape) }
+        }
+        // LoKr factors, per source layer: `__<prefix>__[lokr~<targets>~<layer>]__<factor>__`.
+        var groups = [String: (prefix: String, group: String)]()
+        for key in keys {
+          guard key.hasPrefix("__"), let open = key.range(of: "__[lokr~"), let close = key.range(of: "]__", range: open.upperBound..<key.endIndex) else { continue }
+          let prefix = String(key[key.index(key.startIndex, offsetBy: 2)..<open.lowerBound])
+          let group = String(key[open.upperBound..<close.lowerBound])
+          groups["__\(prefix)__[lokr~\(group)]"] = (prefix, group)
+        }
+        if !groups.isEmpty { report.kind = .lokr }
+        for (head, entry) in groups.sorted(by: { $0.key < $1.key }) {
+          guard let (targets, layer) = LoKr.parseGroupKey(entry.group) else { continue }
+          let names = targets.map { "__\(entry.prefix)__[t-\($0)-\(layer)-0]" }
+          report.layers += names.count
+          func factor(_ name: String) -> (Int, Int)? {
+            if let full = elements("\(head)__\(name)__"), full.count == 2 { return (full[0], full[1]) }
+            guard let a = elements("\(head)__\(name)_a__"), let b = elements("\(head)__\(name)_b__"), a.count == 2, b.count == 2 else { return nil }
+            return (a[0], b[1])
+          }
+          let shapesOfTargets = names.map { rows[$0]?.dimensions }
+          guard let (m, n) = factor("w1"), let (p, q) = factor("w2"),
+                shapesOfTargets.allSatisfy({ $0?.count == 2 && $0?[1] == n * q }),
+                shapesOfTargets.reduce(0, { $0 + ($1?[0] ?? 0) }) == m * p
+          else { continue }
+          for name in names where !skips(name) {
+            touched[name] = true
+            shapes[name] = rows[name]?.dimensions
+          }
+          report.fitting += names.count
+        }
+        // Low-rank, LoHa and full-weight (`diff`) layers, under the model weight's own key.
+        var layers = [String: Set<String>]()
+        for key in keys where key.hasPrefix("__") && !key.contains("[lokr~") {
+          if let suffix = (loRASuffixes + loHaSuffixes).first(where: { key.hasSuffix($0) }) {
+            layers[String(key.dropLast(suffix.count)), default: []].insert(suffix)
+          } else if key.hasSuffix("]") {
+            layers[key, default: []].insert("")
+          }
+        }
+        for (layer, parts) in layers {
+          if textEncoderPrefixes.contains(where: { layer.hasPrefix($0) }) {
+            report.textEncoder += 1
+            continue
+          }
+          // `mergeLoRA` reads a LoHa file's four factors only, and another file's up and down or
+          // its full delta.
+          func outerProduct(_ outer: String, _ inner: String) -> Int? {
+            guard let outer = elements(layer + outer), let inner = elements(layer + inner), !outer.isEmpty else { return nil }
+            return outer[0] * inner.dropFirst().reduce(1, *)
+          }
+          let product: Int?
+          if lora.isLoHa {
+            guard Set(loHaSuffixes).isSubset(of: parts) else { continue }
+            product = outerProduct("__w1_a__", "__w1_b__")
+          } else if parts.contains("__up__"), parts.contains("__down__") {
+            product = parts.contains("__mid__") ? baseCount(layer) : outerProduct("__up__", "__down__")
+          } else if parts.contains("") {
+            product = elements(layer).map { $0.reduce(1, *) }
+          } else {
+            continue
+          }
+          report.layers += 1
+          guard let row = rows[layer], let product else { continue }
+          let count = row.dimensions.reduce(1, *)
+          // A 4-D weight can take a delta over fewer input channels (`addWeight`).
+          let fits = product == count
+            || (row.dimensions.count == 4 && product % (row.dimensions[0] * row.dimensions[2] * row.dimensions[3]) == 0
+              && product / (row.dimensions[0] * row.dimensions[2] * row.dimensions[3]) < row.dimensions[1])
+          guard fits else { continue }
+          report.fitting += 1
+          if skips(layer) {
+            skipped.insert(layer)
+            continue
+          }
+          if touched[layer] == nil { touched[layer] = false }
+          shapes[layer] = row.dimensions
+        }
+      }
+      guard readable else { throw MergeError.loraUnreadable(lora.file) }
+      reports.append(report)
+    }
+    let codecs = try baseCodecs(base, keys: Set(touched.keys))
+    let merged = touched.keys.sorted().compactMap { key -> Row? in
+      guard let row = rows[key], let shape = shapes[key] else { return nil }
+      return Row(
+        key: key, shape: shape, dataType: row.dataType, storedBytes: row.payloadBytes,
+        isExternal: codecs[key]?.contains(.externalData) ?? false, hasLoKr: touched[key] ?? false)
+    }
+    // Named for the largest weight the merge changes, a quantized one first: a quantized model
+    // keeps some weights (embeddings, norms) in full precision, and its largest matrix may be one.
+    let precisions = merged.map { (row: $0, precision: Self.precision(codec: codecs[$0.key] ?? [], dataType: $0.dataType)) }
+    let largest = precisions.filter(\.precision.isQuantized).max { $0.row.outputBytes < $1.row.outputBytes }
+      ?? precisions.max { $0.row.outputBytes < $1.row.outputBytes }
+    let precision = largest?.precision ?? .full("FP16")
+    let baseBytes = fileSize(base) + fileSize(TensorData.externalStore(filePath: base))
+    return Preflight(
+      rows: merged, reports: reports, precision: precision, baseKeyCount: rows.count, baseBytes: baseBytes,
+      skipped: skipped.sorted(), isTrailerStore: DynamicGraph.Store.isTrailerStore(base))
+  }
+
+  /// A base row as the SQLite file has it.
+  struct StoredRow: Equatable {
+    var dimensions: [Int]
+    var dataType: DataType
+    /// The row's data and, for a split row, its `tensor_splits` parts.
+    var payloadBytes: Int64
+  }
+
+  /// Every tensor of the store at `path`, read from its SQLite tables (ccv_nnc_tensor_io.c:
+  /// `tensors (name, type, format, datatype, dim, data)` and, for payloads too big for one blob,
+  /// `tensor_splits (name, part, data)`), without decoding any.
+  static func storedRows(path: String) throws -> [String: StoredRow] {
+    var connection: OpaquePointer?
+    guard sqlite3_open_v2(path, &connection, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let connection else {
+      sqlite3_close(connection)
+      throw MergeError.baseUnreadable((path as NSString).lastPathComponent)
+    }
+    defer { sqlite3_close(connection) }
+    func query(_ sql: String, _ row: (OpaquePointer) -> Void) -> Bool {
+      var statement: OpaquePointer?
+      guard sqlite3_prepare_v2(connection, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return false }
+      defer { sqlite3_finalize(statement) }
+      while sqlite3_step(statement) == SQLITE_ROW { row(statement) }
+      return true
+    }
+    var splits = [String: Int64]()
+    _ = query("SELECT name, SUM(length(data)) FROM tensor_splits GROUP BY name") { statement in
+      guard let name = sqlite3_column_text(statement, 0) else { return }
+      splits[String(cString: name)] = sqlite3_column_int64(statement, 1)
+    }
+    var rows = [String: StoredRow]()
+    let read = query("SELECT name, datatype, dim, length(data) FROM tensors") { statement in
+      guard let name = sqlite3_column_text(statement, 0) else { return }
+      let key = String(cString: name)
+      // ccv's datatype codes (ccv.h): CCV_32F 0x04000, CCV_16F 0x20000, CCV_16BF 0x80000; the low
+      // bits carry a QX tensor's subtype.
+      let dataType: DataType
+      switch sqlite3_column_int64(statement, 1) & 0xFF000 {
+      case 0x04000: dataType = .Float32
+      case 0x80000: dataType = .BFloat16
+      default: dataType = .Float16
+      }
+      var dimensions = [Int]()
+      if let blob = sqlite3_column_blob(statement, 2) {
+        let count = Int(sqlite3_column_bytes(statement, 2)) / 4
+        let values = blob.assumingMemoryBound(to: Int32.self)
+        for index in 0..<count where values[index] > 0 { dimensions.append(Int(values[index])) }
+      }
+      rows[key] = StoredRow(
+        dimensions: dimensions, dataType: dataType, payloadBytes: sqlite3_column_int64(statement, 3) + (splits[key] ?? 0))
+    }
+    guard read else { throw MergeError.baseUnreadable((path as NSString).lastPathComponent) }
+    return rows
+  }
+
+  private static func baseCodecs(_ path: String, keys: Set<String>) throws -> [String: DynamicGraph.Store.Codec] {
+    var codecs = [String: DynamicGraph.Store.Codec]()
+    let opened = DynamicGraph().openStore(path, flags: .readOnly) { store in
+      for key in keys { codecs[key] = store.codec(for: key) }
+    }
+    if case .failure = opened { throw MergeError.baseUnreadable((path as NSString).lastPathComponent) }
+    return codecs
+  }
+
+  /// The format a row's codec stores it in, as the Models screen names the copies.
+  static func precision(codec: DynamicGraph.Store.Codec, dataType: DataType) -> Precision {
+    let codec = codec.subtracting([.externalData, .externalOnDemand, .jit])
+    if codec.isEmpty {
+      return .full(dataType == .Float32 ? "FP32" : dataType == .BFloat16 ? "BF16" : "FP16")
+    }
+    for format in MOSSImporter.EightBit.allCases where format != .palettized {
+      if codec == format.matrixCodec.subtracting(.ezm7) { return .quantized(format.title) }
+    }
+    switch codec {
+    case .q8p: return .quantized("8-bit")
+    case .q6p: return .quantized("6-bit")
+    case .q5p: return .quantized("5-bit")
+    case .q4p: return .quantized("4-bit")
+    case .ezm7: return .quantized("compressed")
+    default: return .quantized(codec.contains(.i8x) ? "quantized" : "compressed")
+    }
+  }
+
+  private static func fileSize(_ path: String) -> Int64 {
+    ((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.int64Value ?? 0
+  }
+
+  // MARK: - Merge
+
+  struct Progress: Sendable, Equatable {
+    enum Stage: Sendable, Equatable {
+      case copying, merging, checking
+    }
+
+    var stage: Stage
+    var done: Int64
+    var total: Int64
+
+    var fraction: Double { total > 0 ? Double(done) / Double(total) : 0 }
+  }
+
+  /// Writes a merged weight some other way than in its row's own type: given the base row as
+  /// read (FP32) and the merged value, the tensor and codec to write. Only the scripted precision
+  /// report (`--merge-lora-check --precision-report`) uses one, to write re-quantized copies.
+  typealias Encoder = (_ row: Row, _ original: Tensor<Float>, _ merged: Tensor<Float>) -> (AnyTensor, DynamicGraph.Store.Codec)
+
+  /// Writes the merged model to `output`: a clone (or copy) of `base` at `partialPath(for:)`,
+  /// whose `preflight.rows` are then rewritten one at a time, each write its own transaction,
+  /// checked and renamed to `output` once whole. Cancelled (`isCancelled`, checked between
+  /// weights and copy chunks) or failed, the partial files go: a partial merge isn't resumed,
+  /// since it may come from another recipe. `version` only fills `LoRAConfiguration`.
+  static func merge(
+    base: String, loras: [LoRAInput], preflight: Preflight, version: ModelVersion, to output: String,
+    encoder: Encoder? = nil, progress: (Progress) -> Void = { _ in }, isCancelled: () -> Bool = { Task.isCancelled }
+  ) throws {
+    let fileManager = FileManager.default
+    let outputName = (output as NSString).lastPathComponent
+    guard !preflight.isTrailerStore else { throw MergeError.trailerStore((base as NSString).lastPathComponent) }
+    guard preflight.touchesAnything else { throw MergeError.nothingToMerge }
+    guard !fileManager.fileExists(atPath: output), !fileManager.fileExists(atPath: TensorData.externalStore(filePath: output)) else {
+      throw MergeError.outputExists(outputName)
+    }
+    let partial = MOSSImporter.partialPath(for: output)
+    MOSSImporter.removeStore(partial)
+    do {
+      try cloneOrCopy(base, to: partial, progress: progress, isCancelled: isCancelled)
+      try mergeRows(
+        base: base, loras: loras, rows: preflight.rows, version: version, into: partial, encoder: encoder, progress: progress,
+        isCancelled: isCancelled)
+      progress(Progress(stage: .checking, done: 0, total: 1))
+      try verify(partial, against: base, rows: preflight.rows, checksTypes: encoder == nil)
+      // A rollback journal left beside it would belong to the partial name.
+      guard !fileManager.fileExists(atPath: partial + "-journal") else {
+        throw MergeError.writeFailed("", "the merged file's journal is still open")
+      }
+      do {
+        try MOSSImporter.moveStore(from: partial, to: output)
+      } catch {
+        throw MergeError.renameFailed(outputName, error.localizedDescription)
+      }
+    } catch {
+      MOSSImporter.removeStore(partial)
+      throw error
+    }
+  }
+
+  /// Clones `source` and its `-tensordata` (APFS, same volume), else copies them in chunks.
+  private static func cloneOrCopy(
+    _ source: String, to destination: String, progress: (Progress) -> Void, isCancelled: () -> Bool
+  ) throws {
+    let pairs = [(source, destination), (TensorData.externalStore(filePath: source), TensorData.externalStore(filePath: destination))]
+      .filter { FileManager.default.fileExists(atPath: $0.0) }
+    let total = pairs.reduce(0) { $0 + fileSize($1.0) }
+    var done: Int64 = 0
+    progress(Progress(stage: .copying, done: 0, total: total))
+    for (from, to) in pairs {
+      if copyfile(from, to, nil, copyfile_flags_t(COPYFILE_CLONE_FORCE)) == 0 {
+        done += fileSize(from)
+        progress(Progress(stage: .copying, done: done, total: total))
+        continue
+      }
+      unlink(to)
+      guard FileManager.default.createFile(atPath: to, contents: nil),
+            let input = FileHandle(forReadingAtPath: from), let writer = FileHandle(forWritingAtPath: to)
+      else { throw MergeError.copyFailed("couldn't open \((from as NSString).lastPathComponent)") }
+      defer {
+        try? input.close()
+        try? writer.close()
+      }
+      do {
+        while true {
+          if isCancelled() { throw MergeError.cancelled }
+          // Each chunk is autoreleased, so without a pool of its own the whole file stays in memory.
+          let count = try autoreleasepool { () throws -> Int in
+            guard let chunk = try input.read(upToCount: 64 << 20), !chunk.isEmpty else { return 0 }
+            try writer.write(contentsOf: chunk)
+            return chunk.count
+          }
+          guard count > 0 else { break }
+          done += Int64(count)
+          progress(Progress(stage: .copying, done: done, total: total))
+        }
+        try writer.synchronize()
+      } catch let error as MergeError {
+        throw error
+      } catch {
+        throw MergeError.copyFailed(error.localizedDescription)
+      }
+    }
+  }
+
+  private static func mergeRows(
+    base: String, loras: [LoRAInput], rows: [Row], version: ModelVersion, into partial: String, encoder: Encoder?,
+    progress: (Progress) -> Void, isCancelled: () -> Bool
+  ) throws {
+    var failure: Error?
+    let total = Int64(rows.count)
+    progress(Progress(stage: .merging, done: 0, total: total))
+    let graph = DynamicGraph()
+    let outOpened = graph.openStore(partial, externalStore: TensorData.externalStore(filePath: partial)) { out in
+      do {
+        try eachMergedRow(base: base, loras: loras, rows: rows, version: version, graph: graph, isCancelled: isCancelled) {
+          index, row, original, merged in
+          var tensor = converted(merged, to: row.outputDataType)
+          var codec: DynamicGraph.Store.Codec = []
+          if let encoder {
+            guard let original = original() else { throw MergeError.baseUnreadable(row.key) }
+            (tensor, codec) = encoder(row, original, merged)
+          }
+          do {
+            try out.write(row.key, tensor: tensor, strict: true, codec: codec)
+          } catch {
+            throw MergeError.writeFailed(row.key, String(describing: error))
+          }
+          progress(Progress(stage: .merging, done: Int64(index + 1), total: total))
+        }
+      } catch {
+        failure = error
+      }
+    }
+    if let failure { throw failure }
+    if case .failure = outOpened { throw MergeError.writeFailed("", "couldn't open the merged file") }
+  }
+
+  /// Calls `body` with each of `rows` of `base` merged with `loras`, in FP32, in order, skipping
+  /// any no LoRA changes; `original` reads the base row (FP32, decoded). One row at a time on
+  /// the GPU, collected every few rows. Throws `cancelled` when `isCancelled` turns true.
+  static func eachMergedRow(
+    base: String, loras: [LoRAInput], rows: [Row], version: ModelVersion, graph: DynamicGraph = DynamicGraph(),
+    isCancelled: () -> Bool = { false },
+    _ body: (_ index: Int, _ row: Row, _ original: () -> Tensor<Float>?, _ merged: Tensor<Float>) throws -> Void
+  ) throws {
+    let configurations = loras.map {
+      LoRAConfiguration(file: $0.path, weight: Float($0.weight), version: version, isLoHa: $0.isLoHa, modifier: .none, mode: .all)
+    }
+    var failure: Error?
+    let baseOpened = graph.openStore(base, flags: .readOnly, externalStore: TensorData.externalStore(filePath: base)) { baseStore in
+      LoRALoader.openStore(graph, lora: configurations) { loader in
+        graph.withNoGrad {
+          for (index, row) in rows.enumerated() {
+            if isCancelled() {
+              failure = MergeError.cancelled
+              return
+            }
+            do {
+              try autoreleasepool {
+                if let value = merged(row, graph: graph, base: baseStore, loader: loader) {
+                  try body(index, row, { read(row, from: baseStore) }, value)
+                }
+              }
+            } catch {
+              failure = error
+              return
+            }
+            if index % 8 == 7 { graph.garbageCollect() }
+          }
+        }
+      }
+    }
+    if case .failure = baseOpened { throw MergeError.baseUnreadable((base as NSString).lastPathComponent) }
+    if let failure { throw failure }
+  }
+
+  /// A base row as the engine reads it, decoded to FP32 in the row's shape.
+  private static func read(_ row: Row, from store: DynamicGraph.Store) -> Tensor<Float>? {
+    store.read(row.key, kind: .CPU, codec: [.q6p, .q8p, .ezm7, .externalData]).map {
+      Tensor<Float>(from: $0).reshaped(format: .NCHW, shape: TensorShape(row.shape))
+    }
+  }
+
+  private static func converted(_ value: Tensor<Float>, to dataType: DataType) -> AnyTensor {
+    switch dataType {
+    case .Float32: value
+    case .BFloat16: Tensor<BFloat16>(from: value)
+    default: Tensor<Float16>(from: value)
+    }
+  }
+
+  /// `row` of the base with every LoRA merged in, in FP32; nil when none changes it.
+  private static func merged(
+    _ row: Row, graph: DynamicGraph, base: DynamicGraph.Store, loader: LoRALoader
+  ) -> Tensor<Float>? {
+    let shape = TensorShape(row.shape)
+    var sum: DynamicGraph.Tensor<Float>?
+    if case .final(let tensor) = loader.mergeLoRA(graph, name: row.key, store: base, dataType: .Float32, shape: shape, of: Float.self) {
+      sum = graph.variable(Tensor<Float>(from: tensor).toGPU(0))
+    }
+    if row.hasLoKr, let delta = loader.loKrDelta(graph, name: row.key, shape: shape, rows: { base.read(like: $0)?.shape[0] }) {
+      let original = sum ?? read(row, from: base).map { graph.variable($0.toGPU(0)) }
+      sum = original.map { Functional.add(left: $0, right: graph.variable(delta.reshaped(format: .NCHW, shape: shape).toGPU(0))) }
+    }
+    return sum.map { $0.rawValue.toCPU().reshaped(format: .NCHW, shape: shape) }
+  }
+
+  /// Every base key is in the merged file, and every merged weight has its shape (and, unless
+  /// written through an `Encoder`, its type).
+  private static func verify(_ partial: String, against base: String, rows: [Row], checksTypes: Bool) throws {
+    let baseKeys = try Set(storedRows(path: base).keys)
+    let written = try storedRows(path: partial)
+    if let missing = baseKeys.subtracting(written.keys).sorted().first { throw MergeError.incomplete(missing) }
+    for row in rows {
+      guard let stored = written[row.key], stored.dimensions == row.shape, !checksTypes || stored.dataType == row.outputDataType else {
+        throw MergeError.incomplete(row.key)
+      }
+    }
+  }
+
+  // MARK: - Naming and metadata
+
+  /// "<base> + <LoRA>", "<base> + <LoRA> + <LoRA>", or "<base> + 3 LoRAs" past two.
+  static func defaultName(base: String, loras: [String]) -> String {
+    switch loras.count {
+    case 0: base
+    case 1, 2: ([base] + loras).joined(separator: " + ")
+    default: "\(base) + \(loras.count) LoRAs"
+    }
+  }
+
+  /// `<stem>_<suffix>`, numbered (`<stem>_2_<suffix>`) while `taken` says the file is there.
+  static func fileName(stem: String, output: Output, taken: (String) -> Bool) -> String {
+    let stem = stem.isEmpty ? "merged" : stem
+    var candidate = stem
+    var counter = 2
+    while taken("\(candidate)_\(output.fileSuffix)") {
+      candidate = "\(stem)_\(counter)"
+      counter += 1
+    }
+    return "\(candidate)_\(output.fileSuffix)"
+  }
+
+  /// The recipe, kept on the merged model's entry (`Record.key`) for its details.
+  struct Record: Codable, Equatable, Sendable {
+    static let key = ModelRegistry.atelierPrefix + "merge"
+
+    struct LoRA: Codable, Equatable, Sendable {
+      var file: String
+      var name: String
+      var weight: Double
+      var kind: LoRAKind
+      var trigger: String?
+    }
+
+    var base: String
+    var baseName: String
+    var loras: [LoRA]
+    var output: Output
+    var date: String
+
+    enum CodingKeys: String, CodingKey {
+      case base, baseName = "base_name", loras, output, date
+    }
+
+    func json() throws -> JSONValue {
+      try JSONValue.encoding(self)
+    }
+
+    /// The record on a model list entry, if it has one.
+    init?(entry: JSONValue) {
+      guard let value = entry[Self.key], let data = try? JSONEncoder().encode(value),
+            let record = try? JSONDecoder().decode(Record.self, from: data)
+      else { return nil }
+      self = record
+    }
+
+    init(base: String, baseName: String, loras: [LoRA], output: Output, date: Date = Date()) {
+      self.base = base
+      self.baseName = baseName
+      self.loras = loras
+      self.output = output
+      self.date = ISO8601DateFormatter().string(from: date)
+    }
+  }
+
+  /// A readable recipe for the entry's note: the merged model has no LoRA rows to show the LoRAs'
+  /// trigger words, so they go here too.
+  static func note(_ record: Record) -> String {
+    let parts = record.loras.map { "\($0.name) at \($0.weight.formatted(.number.precision(.fractionLength(2))))" }
+    var note = "Merged from \(record.baseName) with \(ListFormatter.localizedString(byJoining: parts))."
+    if record.output == .mixed { note += " Changed weights are full precision." }
+    let triggers = record.loras.compactMap(\.trigger).filter { !$0.isEmpty }
+    if !triggers.isEmpty { note += " Trigger words: \(triggers.joined(separator: ", "))." }
+    return note
+  }
+
+  /// The merged model's entry: the base's specification (`ModelLibrary.specification(for:template:)`)
+  /// under its new file and name. Its modifier is the base's, else the one LoRA modifier among the
+  /// LoRAs that count (weight not 0); two different ones can't be merged. It's a consistency
+  /// model when the base is or any LoRA says it makes one.
+  static func specification(
+    base: ModelZoo.Specification, file: String, name: String,
+    loras: [(name: String, specification: LoRAZoo.Specification?, weight: Double)], note: String
+  ) throws -> ModelZoo.Specification {
+    var specification = ModelLibrary.specification(for: file, template: base)
+    specification.name = name
+    specification.note = note
+    if base.modifier == nil || base.modifier == SamplerModifier.none {
+      var chosen: (name: String, modifier: SamplerModifier)?
+      for lora in loras where lora.weight != 0 {
+        guard let modifier = lora.specification?.modifier, modifier != .none else { continue }
+        if let chosen, chosen.modifier != modifier { throw MergeError.modifierConflict(chosen.name, lora.name) }
+        chosen = (lora.name, modifier)
+      }
+      if let chosen { specification.modifier = chosen.modifier }
+    }
+    if loras.contains(where: { $0.weight != 0 && $0.specification?.isConsistencyModel == true }) {
+      specification.isConsistencyModel = true
+    }
+    return specification
+  }
+}
