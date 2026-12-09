@@ -6,7 +6,7 @@ import Foundation
 import Testing
 
 /// Merging LoRAs into a model file (`ModelMerge`): a synthetic base with FP16, BF16 and FP32 rows,
-/// an 8-bit SH row, an 8-bit palettized row and a row in `-tensordata`, merged with a LoRA (low-rank
+/// an 8-bit SH row, an 8-bit palettized row and rows in `-tensordata`, merged with a LoRA (low-rank
 /// and full-delta layers), a LoHa and a LoKr (fused q+k+v with the RoPE row order, gate+up), checked
 /// against the same sums made in Swift.
 @Suite(.serialized)
@@ -155,6 +155,7 @@ final class ModelMergeTests {
     let up = random(64, w, scale: 0.1), gate = random(64, w, scale: 0.1)
     let o = random(w, w, scale: 0.1), hadamard = random(w, w, scale: 0.1), palettized = random(64, w, scale: 0.1)
     let external = random(32, w, scale: 0.1), big = random(512, w, scale: 0.1)
+    let keptExternal = random(64, w, scale: 0.1), keptPalettized = random(64, w, scale: 0.1)
     graph.openStore(base, externalStore: TensorData.externalStore(filePath: base)) { store in
       for (name, matrix) in [("q", q), ("k", k), ("v", v), ("up", up), ("gate", gate)] {
         store.write(Self.key(name), tensor: Self.tensor(matrix))
@@ -165,6 +166,8 @@ final class ModelMergeTests {
       store.write(Self.key("x_q8"), tensor: Self.tensor(palettized), codec: [.q8p, .ezm7])
       store.write(Self.key("x_ext"), tensor: Self.tensor(external), codec: .externalData)
       store.write(Self.key("x_big"), tensor: Self.tensor(big), codec: [.i8x(.hadamard256), .ezm7])
+      store.write(Self.key("y_ext"), tensor: Self.tensor(keptExternal), codec: .externalData)
+      store.write(Self.key("y_q8"), tensor: Self.tensor(keptPalettized), codec: [.q8p, .externalData])
     }
     var deltas = [String: [String: Matrix]]()
     // LoRA: low-rank q, x_hq (8-bit SH), o (BF16) and x_ext (in `-tensordata`), a full delta for
@@ -217,7 +220,7 @@ final class ModelMergeTests {
     }
     return Fixture(
       folder: folder, base: base, lora: lora, loHa: loHa, loKr: loKr, deltas: deltas,
-      untouched: [Self.key("norm"), Self.key("x_q8"), Self.key("x_big")])
+      untouched: [Self.key("norm"), Self.key("x_q8"), Self.key("x_big"), Self.key("y_ext"), Self.key("y_q8")])
   }
 
   private static func rounded(_ matrix: Matrix) -> Matrix {
@@ -235,7 +238,7 @@ final class ModelMergeTests {
     #expect(preflight.rows.first { $0.key == Self.key("x_hq") }?.dataType == .Float16)
     #expect(preflight.precision == .quantized("8-bit SH"))
     #expect(preflight.output == .mixed)
-    #expect(preflight.baseKeyCount == 11)
+    #expect(preflight.baseKeyCount == 13)
     let reports = preflight.reports
     #expect(reports.map(\.kind) == [.lora, .loha, .lokr])
     #expect(reports[0].layers == 6 && reports[0].fitting == 5 && reports[0].textEncoder == 1)
@@ -249,7 +252,9 @@ final class ModelMergeTests {
     // The 8-bit SH row is 16 bytes per 16-value… far less than FP16; the merged one is FP16.
     let hadamard = try #require(preflight.rows.first { $0.key == Self.key("x_hq") })
     #expect(hadamard.outputBytes == 256 * 256 * 2 && hadamard.storedBytes < hadamard.outputBytes)
-    #expect(preflight.outputBytes > preflight.baseBytes)
+    #expect(preflight.outputBytes > preflight.baseFileBytes)
+    // y_ext's 32 KiB, and y_q8's 16 KiB of codes and its palette, each from a 16 KiB boundary.
+    #expect(preflight.keptExternalBytes == 4 * 16384)
   }
 
   @Test func mergedWeightsMatchTheSumsAndTheRestIsUntouched() throws {
@@ -371,6 +376,57 @@ final class ModelMergeTests {
     let other = try ModelMerge.preflight(base: base, loras: input, version: .zImage)
     #expect(Set(other.rows.map(\.key)) == [weight, bias])
   }
+
+  /// A base JIT Weights Loading rewrote: every matrix 8-bit palettized in `-tensordata`, as the
+  /// engine's `TensorData.makeExternalData` leaves a q8p model. The merged file keeps the rows no
+  /// LoRA touches readable and as they were, holds only them and the merged rows, and comes out
+  /// the size the preflight says.
+  @Test func aBaseInTensorDataKeepsItsOtherRowsAndItsEstimate() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ModelMergeTests-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let base = folder.appendingPathComponent("jit_q8p.ckpt").path
+    let lora = folder.appendingPathComponent("jit_lora_f16.ckpt").path
+    let names = ["a", "b", "c", "d"]
+    let w = 1024
+    let graph = DynamicGraph()
+    graph.openStore(base, externalStore: TensorData.externalStore(filePath: base)) { store in
+      for name in names {
+        store.write(Self.key(name), tensor: Self.tensor(random(w, w, scale: 0.1)), codec: [.q8p, .externalData])
+      }
+      store.write(Self.key("norm"), tensor: Tensor<Float>((0..<w).map { Float($0) / Float(w) }, .CPU, .C(w)))
+    }
+    var deltas = [String: Matrix]()
+    graph.openStore(lora) { store in
+      for name in ["a", "c"] {
+        let up = random(w, 4, scale: 0.2), down = random(4, w, scale: 0.2)
+        store.write(Self.key(name) + "__up__", tensor: Self.tensor(up))
+        store.write(Self.key(name) + "__down__", tensor: Self.tensor(down))
+        deltas[Self.key(name)] = Self.rounded(up) * Self.rounded(down)
+      }
+    }
+    let inputs = [ModelMerge.LoRAInput(path: lora, weight: 1, isLoHa: false)]
+    let preflight = try ModelMerge.preflight(base: base, loras: inputs, version: .minimaxH3Image)
+    #expect(preflight.rows.map(\.key) == ["a", "c"].map { Self.key($0) })
+    #expect(preflight.rows.count == 2 && preflight.rows.allSatisfy(\.isExternal))
+    let output = folder.appendingPathComponent("jit_f16mix.ckpt").path
+    try ModelMerge.merge(base: base, loras: inputs, preflight: preflight, version: .minimaxH3Image, to: output)
+    for name in ["b", "d", "norm"] {
+      #expect(Self.decodedBytes(output, Self.key(name)) == Self.decodedBytes(base, Self.key(name)), "\(name)")
+      #expect(Self.codec(output, Self.key(name)) == Self.codec(base, Self.key(name)), "\(name)")
+    }
+    for (key, delta) in deltas {
+      let expected = zip(Self.decoded(base, key), delta.values).map { $0 + $1 }
+      let actual = Self.decoded(output, key)
+      let error = zip(actual, expected).reduce(0) { $0 + ($1.0 - $1.1) * ($1.0 - $1.1) }
+      let change = delta.values.reduce(0) { $0 + $1 * $1 }
+      #expect(actual.count == expected.count && (error / change).squareRoot() < 0.01, "\(key)")
+    }
+    let size = [output, TensorData.externalStore(filePath: output)].reduce(Int64(0)) { total, path in
+      total + (((try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber)?.int64Value ?? 0)
+    }
+    #expect(abs(Double(size) / Double(preflight.outputBytes) - 1) < 0.02, "\(size) bytes, estimated \(preflight.outputBytes)")
+  }
 }
 
 /// `ModelMerge`'s naming, sizes and model list entry.
@@ -431,18 +487,24 @@ struct ModelMergeNamingTests {
     let row = ModelMerge.Row(
       key: "k", shape: [1024, 1024], dataType: .Float16, storedBytes: 1 << 20, isExternal: false, hasLoKr: false)
     let preflight = ModelMerge.Preflight(
-      rows: [row, row], reports: [], precision: .quantized("8-bit S"), baseKeyCount: 2, baseBytes: 10 << 20,
-      skipped: [], isTrailerStore: false)
+      rows: [row, row], reports: [], precision: .quantized("8-bit S"), baseKeyCount: 2, baseFileBytes: 10 << 20,
+      keptExternalBytes: 0, skipped: [], isTrailerStore: false)
     #expect(preflight.outputBytes == (10 << 20) + 2 * ((2 << 20) - (1 << 20)))
     #expect(preflight.neededBytes(cloning: true) == (4 << 20) + (1 << 30))
     #expect(preflight.neededBytes(cloning: false) == (12 << 20) + (1 << 30))
+    #expect(!preflight.sharesLittle)
+    // A base in `-tensordata` (JIT Weights Loading's form): its file is small, and the merged
+    // file's `-tensordata` holds the rows kept and the rows merged, and nothing of the base's old.
     var external = row
     external.isExternal = true
-    #expect(
-      ModelMerge.Preflight(
-        rows: [external], reports: [], precision: .full("FP16"), baseKeyCount: 1, baseBytes: 0, skipped: [],
-        isTrailerStore: false
-      ).outputBytes == 2 << 20)
+    external.storedBytes = 16
+    let jit = ModelMerge.Preflight(
+      rows: [external], reports: [], precision: .quantized("8-bit"), baseKeyCount: 2, baseFileBytes: 1 << 16,
+      keptExternalBytes: 3 << 20, skipped: [], isTrailerStore: false)
+    #expect(jit.outputBytes == (1 << 16) + (3 << 20) + (2 << 20))
+    #expect(jit.neededBytes(cloning: true) == (5 << 20) + (1 << 30))
+    #expect(jit.sharesLittle)
+    #expect(ModelMerge.externalChunk(1) == 16384 && ModelMerge.externalChunk(16384) == 16384)
   }
 
   @Test func specificationAndRecordRoundTrip() throws {

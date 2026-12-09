@@ -15,8 +15,12 @@ import SQLite3
 /// merging each is the same for every family. LoKr, which the engine only runs beside the base
 /// layer, is formed by `LoRALoader.loKrDelta` (SwiftDiffusion/Sources/LoKr.swift) and added.
 ///
-/// The output starts as a clone of the base file (and its `-tensordata`): untouched weights stay
-/// bit for bit as they were, whatever their codec. Touched weights are written uncompressed in the
+/// The output starts as a clone of the base's SQLite file: untouched weights stay bit for bit as
+/// they were, whatever their codec. A base that keeps weights in `-tensordata` (JIT Weights
+/// Loading's form) gets a new one, written whole: s4nnc opens a store's `-tensordata` for writing
+/// truncated (`_Store.writeBytes`), so a merge can't add to a clone of the base's. Its untouched
+/// weights are copied into it as their encoded payload, as the engine's
+/// `TensorData.makeExternalData` moves them. Touched weights are written uncompressed in the
 /// type the base row declares (FP16, BF16 or FP32), computed in FP32. A quantized base's touched
 /// weights so come out full precision ("mixed"): rounding `dequant(W) + ΔW` back onto the base's grid,
 /// where `dequant(W)` already lies, would round most of each delta away.
@@ -83,6 +87,14 @@ nonisolated enum ModelMerge {
     var outputBytes: Int64 {
       Int64(shape.reduce(1, *)) * Int64(dataType == .Float32 ? 4 : 2)
     }
+
+    /// What it adds to the merged file: in `-tensordata`, its payload at a chunk boundary.
+    var writtenBytes: Int64 { isExternal ? ModelMerge.externalChunk(outputBytes) : outputBytes }
+  }
+
+  /// `bytes` rounded up to s4nnc's `-tensordata` alignment (`openStore`'s `chunkSize`, 16 KiB).
+  static func externalChunk(_ bytes: Int64) -> Int64 {
+    (bytes + 16383) / 16384 * 16384
   }
 
   /// What one LoRA does to the base.
@@ -135,8 +147,11 @@ nonisolated enum ModelMerge {
     var reports: [LoRAReport]
     var precision: Precision
     var baseKeyCount: Int
-    /// The base file and its `-tensordata`.
-    var baseBytes: Int64
+    /// The base's SQLite file, without its `-tensordata`.
+    var baseFileBytes: Int64
+    /// The base's `-tensordata` payloads of the weights the merge leaves alone, which go into the
+    /// merged file's new `-tensordata`.
+    var keptExternalBytes: Int64
     /// Weights a LoRA adapts that are left as they are, because the engine patches them at load
     /// before merging (FLUX.1's `*_out_proj-17-1]` / `-18-1]` biases, scaled by 1/8 in
     /// UNetProtocol.swift), so a merged file loads the same way.
@@ -149,15 +164,20 @@ nonisolated enum ModelMerge {
 
     /// The merged file's size, with its `-tensordata`.
     var outputBytes: Int64 {
-      baseBytes + rows.reduce(0) { $0 + $1.outputBytes - ($1.isExternal ? 0 : $1.storedBytes) }
+      baseFileBytes + keptExternalBytes + rows.reduce(0) { $0 + $1.writtenBytes - ($1.isExternal ? 0 : $1.storedBytes) }
     }
 
-    /// Free space the merge needs on the destination: a clone shares the untouched data and takes
-    /// new blocks only for what's written; a copy takes the whole file. A gigabyte to spare.
+    /// Free space the merge needs on the destination: a clone shares the SQLite file's untouched
+    /// data and takes new blocks only for what's written; a copy takes the whole file. A gigabyte
+    /// to spare.
     func neededBytes(cloning: Bool) -> Int64 {
-      let written = rows.reduce(0) { $0 + $1.outputBytes }
-      return (cloning ? written : max(outputBytes, baseBytes + written / 2)) + (1 << 30)
+      let written = keptExternalBytes + rows.reduce(0) { $0 + $1.writtenBytes }
+      return (cloning ? written : max(outputBytes, baseFileBytes + written / 2)) + (1 << 30)
     }
+
+    /// The merged file shares nothing but its SQLite file with a clone of the base: its weights
+    /// are all in `-tensordata`, which is written anew.
+    var sharesLittle: Bool { keptExternalBytes > baseFileBytes }
 
     /// Whether anything would change.
     var touchesAnything: Bool { !rows.isEmpty }
@@ -327,10 +347,13 @@ nonisolated enum ModelMerge {
     let largest = precisions.filter(\.precision.isQuantized).max { $0.row.outputBytes < $1.row.outputBytes }
       ?? precisions.max { $0.row.outputBytes < $1.row.outputBytes }
     let precision = largest?.precision ?? .full("FP16")
-    let baseBytes = fileSize(base) + fileSize(TensorData.externalStore(filePath: base))
+    let kept = rows.reduce(Int64(0)) { total, entry in
+      guard let bytes = entry.value.externalBytes, touched[entry.key] == nil else { return total }
+      return total + externalChunk(bytes)
+    }
     return Preflight(
-      rows: merged, reports: reports, precision: precision, baseKeyCount: rows.count, baseBytes: baseBytes,
-      skipped: skipped.sorted(), isTrailerStore: DynamicGraph.Store.isTrailerStore(base))
+      rows: merged, reports: reports, precision: precision, baseKeyCount: rows.count, baseFileBytes: fileSize(base),
+      keptExternalBytes: kept, skipped: skipped.sorted(), isTrailerStore: DynamicGraph.Store.isTrailerStore(base))
   }
 
   /// A base row as the SQLite file has it.
@@ -339,6 +362,8 @@ nonisolated enum ModelMerge {
     var dataType: DataType
     /// The row's data and, for a split row, its `tensor_splits` parts.
     var payloadBytes: Int64
+    /// Its payload's length in `-tensordata`, for a row kept there.
+    var externalBytes: Int64?
   }
 
   /// Every tensor of the store at `path`, read from its SQLite tables (ccv_nnc_tensor_io.c:
@@ -364,7 +389,15 @@ nonisolated enum ModelMerge {
       splits[String(cString: name)] = sqlite3_column_int64(statement, 1)
     }
     var rows = [String: StoredRow]()
-    let read = query("SELECT name, datatype, dim, length(data) FROM tensors") { statement in
+    // A row in `-tensordata` has s4nnc's external flag (0x1000_0000) in its identifier, the
+    // `type` column's high 32 bits, and its data ends with the payload's length (UInt64,
+    // little-endian), after the offset (`encodeWithExternalStore` and the codecs' variants).
+    let sql = """
+    SELECT name, datatype, dim, length(data),
+      CASE WHEN ((type >> 32) & 268435456) != 0 AND length(data) >= 16 THEN substr(data, length(data) - 7, 8) END
+    FROM tensors
+    """
+    let read = query(sql) { statement in
       guard let name = sqlite3_column_text(statement, 0) else { return }
       let key = String(cString: name)
       // ccv's datatype codes (ccv.h): CCV_32F 0x04000, CCV_16F 0x20000, CCV_16BF 0x80000; the low
@@ -381,8 +414,13 @@ nonisolated enum ModelMerge {
         let values = blob.assumingMemoryBound(to: Int32.self)
         for index in 0..<count where values[index] > 0 { dimensions.append(Int(values[index])) }
       }
+      var externalBytes: Int64?
+      if sqlite3_column_bytes(statement, 4) == 8, let blob = sqlite3_column_blob(statement, 4) {
+        externalBytes = Int64(UInt64(littleEndian: blob.loadUnaligned(as: UInt64.self)))
+      }
       rows[key] = StoredRow(
-        dimensions: dimensions, dataType: dataType, payloadBytes: sqlite3_column_int64(statement, 3) + (splits[key] ?? 0))
+        dimensions: dimensions, dataType: dataType, payloadBytes: sqlite3_column_int64(statement, 3) + (splits[key] ?? 0),
+        externalBytes: externalBytes)
     }
     guard read else { throw MergeError.baseUnreadable((path as NSString).lastPathComponent) }
     return rows
@@ -508,12 +546,12 @@ nonisolated enum ModelMerge {
     return removed
   }
 
-  /// Clones `source` and its `-tensordata` (APFS, same volume), else copies them in chunks.
+  /// Clones `source`'s SQLite file (APFS, same volume), else copies it in chunks. Its
+  /// `-tensordata` isn't: `mergeRows` writes a new one.
   private static func cloneOrCopy(
     _ source: String, to destination: String, progress: (Progress) -> Void, isCancelled: () -> Bool
   ) throws {
-    let pairs = [(source, destination), (TensorData.externalStore(filePath: source), TensorData.externalStore(filePath: destination))]
-      .filter { FileManager.default.fileExists(atPath: $0.0) }
+    let pairs = [(source, destination)]
     let total = pairs.reduce(0) { $0 + fileSize($1.0) }
     var done: Int64 = 0
     progress(Progress(stage: .copying, done: 0, total: total))
@@ -558,7 +596,8 @@ nonisolated enum ModelMerge {
     progress: (Progress) -> Void, isCancelled: () -> Bool
   ) throws {
     var failure: Error?
-    let total = Int64(rows.count)
+    let kept = try keptExternalKeys(base, rows: rows)
+    let total = Int64(rows.count + kept.count)
     progress(Progress(stage: .merging, done: 0, total: total))
     let graph = DynamicGraph()
     let outOpened = graph.openStore(partial, externalStore: TensorData.externalStore(filePath: partial)) { out in
@@ -582,12 +621,59 @@ nonisolated enum ModelMerge {
           }
           progress(Progress(stage: .merging, done: Int64(index + 1), total: total))
         }
+        try copyExternalRows(kept, from: base, to: out, graph: graph, isCancelled: isCancelled) { index in
+          progress(Progress(stage: .merging, done: Int64(rows.count + index + 1), total: total))
+        }
       } catch {
         failure = error
       }
     }
     if let failure { throw failure }
     if case .failure = outOpened { throw MergeError.writeFailed("", "couldn't open the merged file") }
+  }
+
+  /// The base's rows in `-tensordata` that the merge leaves alone.
+  private static func keptExternalKeys(_ base: String, rows: [Row]) throws -> [String] {
+    let touched = Set(rows.map(\.key))
+    return try storedRows(path: base).filter { $0.value.externalBytes != nil && !touched.contains($0.key) }.keys.sorted()
+  }
+
+  /// Writes `keys` of `base` into `out`'s `-tensordata` as they're encoded, the way
+  /// `TensorData.makeExternalData` moves a row: read with `.jit`, which leaves the payload
+  /// encoded, and written with its codec and `.externalData`, whose encoders copy an encoded
+  /// payload as it is.
+  private static func copyExternalRows(
+    _ keys: [String], from base: String, to out: DynamicGraph.Store, graph: DynamicGraph, isCancelled: () -> Bool,
+    progress: (Int) -> Void
+  ) throws {
+    guard !keys.isEmpty else { return }
+    var failure: Error?
+    let opened = graph.openStore(base, flags: .readOnly, externalStore: TensorData.externalStore(filePath: base)) { store in
+      for (index, key) in keys.enumerated() {
+        if isCancelled() {
+          failure = MergeError.cancelled
+          return
+        }
+        do {
+          try autoreleasepool {
+            guard let codec = store.codec(for: key)?.subtracting([.externalData, .jit, .externalOnDemand]),
+                  let tensor = store.read(key, kind: .CPU, codec: codec.union([.jit, .externalData]))
+            else { throw MergeError.baseUnreadable(key) }
+            do {
+              try out.write(key, tensor: tensor, strict: true, codec: codec.union(.externalData))
+            } catch {
+              throw MergeError.writeFailed(key, String(describing: error))
+            }
+          }
+        } catch {
+          failure = error
+          return
+        }
+        progress(index)
+      }
+    }
+    if case .failure = opened { throw MergeError.baseUnreadable((base as NSString).lastPathComponent) }
+    if let failure { throw failure }
   }
 
   /// Calls `body` with each of `rows` of `base` merged with `loras`, in FP32, a layer at a time, skipping
@@ -671,12 +757,19 @@ nonisolated enum ModelMerge {
     return sum.map { $0.rawValue.toCPU().reshaped(format: .NCHW, shape: shape) }
   }
 
-  /// Every base key is in the merged file, and every merged weight has its shape (and, unless
-  /// written through an `Encoder`, its type).
+  /// Every base key is in the merged file, every row the base keeps in `-tensordata` is there
+  /// too, and every merged weight has its shape (and, unless written through an `Encoder`, its
+  /// type).
   private static func verify(_ partial: String, against base: String, rows: [Row], checksTypes: Bool) throws {
-    let baseKeys = try Set(storedRows(path: base).keys)
+    let baseRows = try storedRows(path: base)
     let written = try storedRows(path: partial)
-    if let missing = baseKeys.subtracting(written.keys).sorted().first { throw MergeError.incomplete(missing) }
+    if let missing = Set(baseRows.keys).subtracting(written.keys).sorted().first { throw MergeError.incomplete(missing) }
+    let touched = Set(rows.map(\.key))
+    let externalBytes = fileSize(TensorData.externalStore(filePath: partial))
+    for (key, row) in baseRows where !touched.contains(key) {
+      guard row.externalBytes != nil else { continue }
+      guard let copied = written[key]?.externalBytes, copied > 0, copied <= externalBytes else { throw MergeError.incomplete(key) }
+    }
     for row in rows {
       guard let stored = written[row.key], stored.dimensions == row.shape, !checksTypes || stored.dataType == row.outputDataType else {
         throw MergeError.incomplete(row.key)

@@ -328,7 +328,7 @@ struct ModelMergeSheet: View {
     guard let preflight, let folder else { return nil }
     var note = "About \(ModelsView.bytes(preflight.outputBytes))"
     if let free = ModelLibrary.freeBytes(in: folder) { note += "; \(ModelsView.bytes(free)) free" }
-    if let model, library.mergeCanClone(model, into: folder) {
+    if let model, !preflight.sharesLittle, library.mergeCanClone(model, into: folder) {
       note += ". The unchanged weights are shared with the model's file on this drive, so it takes about \(ModelsView.bytes(preflight.neededBytes(cloning: true) - (1 << 30)))."
     } else {
       note += "."
