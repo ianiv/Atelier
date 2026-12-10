@@ -31,6 +31,10 @@ Planned work that isn't built yet. Items marked **User request** or **User-repor
 
 - **DPM++ 2M Trailing breaks on MiniMax H3 Image.** At 768 px, 8 steps (seed 1234, 2026-11-21), the result shows smeared mosaic bricks; DDIM Trailing and DPM++ 2M Karras are fine. Check whether 0.19.0 (before the Scheduler work, 5d91b6f) does the same, then find the cause (likely its schedule vs the trained sigma grid, as with LCM).
 
+## Performance and quality
+
+- **FP16 PV for Metal Quantized Attention.** **User request.** With quantized attention on, the PV product (attention weights × values) runs in int8, which users see as a clear loss of fine detail on many models: an 8-bit SH (`-S`) model on an M5 comes out softer than the same run on DT+ or an NVIDIA gRPC server. Add a middle choice between Prefer Quantized Attention and Prefer Non-Quantized Attention that keeps QK quantized and does PV in FP16 (reported ~15% slower). Investigate: where the engine picks the quantized attention kernel and whether it already has an FP16-PV variant (ccv/s4nnc fork), how the setting reaches it (MGK `Configuration` or an engine-only `PipelineConfiguration` setting), which models/chips use it, and a same-seed comparison (int8 PV, FP16 PV, non-quantized) with timings on an M5.
+
 ## Known failures
 
 
