@@ -64,6 +64,16 @@ struct LoRACopiesTests {
       "lora_unet_double_blocks_18_img_attn_qkv.lokr_w1": ["dtype": "F16", "shape": [16, 16], "data_offsets": [0, 1]],
     ]
     #expect(ModelLibrary.loraFamilyHint(header: flux) == nil)
+    // Qwen Image 2.1's (its attention is 4,096 wide, H3's 5,376): left to the engine, which
+    // tells it from the layer names and factor widths.
+    let qwen: [String: Any] = [
+      "diffusion_model.transformer_blocks.31.attn.to_q.lokr_w1": ["dtype": "BF16", "shape": [4, 16], "data_offsets": [0, 1]],
+      "diffusion_model.transformer_blocks.31.attn.to_q.lokr_w2": ["dtype": "BF16", "shape": [1024, 256], "data_offsets": [1, 2]],
+      "diffusion_model.transformer_blocks.0.img_mlp.gate_up.lokr_w1": ["dtype": "BF16", "shape": [8, 8], "data_offsets": [2, 3]],
+      "diffusion_model.transformer_blocks.0.img_mlp.gate_up.lokr_w2_a": ["dtype": "BF16", "shape": [3072, 16], "data_offsets": [3, 4]],
+      "diffusion_model.transformer_blocks.0.img_mlp.gate_up.lokr_w2_b": ["dtype": "BF16", "shape": [16, 512], "data_offsets": [4, 5]],
+    ]
+    #expect(ModelLibrary.loraFamilyHint(header: qwen) == nil)
   }
 
   @Test func otherLoRAsAreLeftToTheEngine() {

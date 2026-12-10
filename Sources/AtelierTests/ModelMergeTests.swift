@@ -490,6 +490,53 @@ final class ModelMergeTests {
     #expect(Self.decodedBytes(output, Self.key("norm")) == Self.decodedBytes(base, Self.key("norm")))
   }
 
+  /// Qwen Image 2.1's attention rows (`x_q`, `x_k`) are in the source's order, so a LoKr on them
+  /// merges as the plain Kronecker product: the RoPE interleave is MiniMax H3's `q` / `k` only.
+  @Test func aQwenImageLoKrOnQAndKKeepsItsRowOrder() throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ModelMergeTests-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let w = 256
+    let graph = DynamicGraph()
+    let base = folder.appendingPathComponent("qwen_f16.ckpt").path
+    let loKr = folder.appendingPathComponent("qwen_lokr_lora_f16.ckpt").path
+    graph.openStore(base) { store in
+      for name in ["x_q", "x_k"] {
+        store.write(Self.key(name), tensor: Self.tensor(random(w, w, scale: 0.1)))
+      }
+    }
+    var deltas = [String: Matrix]()
+    graph.openStore(loKr) { store in
+      func write(_ targets: [String], _ factor: String, _ matrix: Matrix) {
+        store.write(LoKr.key(modelPrefix: "dit", targets: targets, layer: 0, factor: factor), tensor: Self.tensor(matrix))
+      }
+      let w1 = random(4, 4, scale: 0.3), w2 = random(64, 64, scale: 0.3)
+      write(["x_q"], "w1", w1)
+      write(["x_q"], "w2", w2)
+      deltas[Self.key("x_q")] = Self.rounded(w1).kron(Self.rounded(w2))
+      let w1a = random(8, 2, scale: 0.3), w1b = random(2, 4, scale: 0.3), w2b = random(32, 64, scale: 0.3)
+      write(["x_k"], "w1_a", w1a)
+      write(["x_k"], "w1_b", w1b)
+      write(["x_k"], "w2", w2b)
+      deltas[Self.key("x_k")] = (Self.rounded(w1a) * Self.rounded(w1b)).kron(Self.rounded(w2b))
+    }
+    let inputs = [ModelMerge.LoRAInput(path: loKr, weight: 0.7, isLoHa: false)]
+    let preflight = try ModelMerge.preflight(base: base, loras: inputs, version: .qwenImage2_1)
+    #expect(Set(preflight.rows.filter(\.hasLoKr).map(\.key)) == Set(["x_q", "x_k"].map { Self.key($0) }))
+    let output = folder.appendingPathComponent("merged_f16.ckpt").path
+    try ModelMerge.merge(base: base, loras: inputs, preflight: preflight, version: .qwenImage2_1, to: output)
+    for row in preflight.rows {
+      let before = Self.decoded(base, row.key)
+      let delta = try #require(deltas[row.key])
+      let expected = before.indices.map { before[$0] + 0.7 * delta.values[$0] }
+      let actual = Self.decoded(output, row.key)
+      #expect(actual.count == expected.count, "\(row.key)")
+      let error = zip(actual, expected).reduce(0) { $0 + ($1.0 - $1.1) * ($1.0 - $1.1) }
+      let change = zip(before, expected).reduce(0) { $0 + ($1.0 - $1.1) * ($1.0 - $1.1) }
+      #expect(change > 0 && (error / change).squareRoot() < 0.01, "\(row.key): \((error / change).squareRoot())")
+    }
+  }
+
   @Test func aQuantizedBaseIsRefused() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ModelMergeTests-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
