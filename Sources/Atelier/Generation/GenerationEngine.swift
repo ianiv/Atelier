@@ -415,7 +415,7 @@ actor GenerationEngine {
         frames: results.flatMap { Self.frames(of: $0.tensor) },
         framesPerSecond: Self.framesPerSecond(video, request.configuration))
     }
-    if isIdeogram46, let kept = Ideogram46.keepingUnchangedPixels(ImageTensor.rgb(results[0].tensor), of: request) {
+    if let kept = Snapback.keepingUnchangedPixels(ImageTensor.rgb(results[0].tensor), of: request) {
       return Output(frames: [kept])
     }
     return Output(frames: [results[0].tensor])

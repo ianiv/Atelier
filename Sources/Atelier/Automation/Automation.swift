@@ -17,7 +17,11 @@ import SwiftUI
 ///           [--cancel-at-step N] [--download] [--lora FILE[@WEIGHT][,FILE…]]
 ///           [--self-refine START-END[:SUBSTEPS]|off] [--self-refine-threshold X]
 ///           [--self-refine-perturb P] [--empty-picture STEPS] [--sol-attention START:TAU|off]
-///           [--snapshot-dir DIR] [--quit]
+///           [--keep-unchanged-pixels on|off] [--mask-rect X,Y,W,H] [--snapshot-dir DIR] [--quit]
+///
+/// `--keep-unchanged-pixels` turns Keep Unchanged Pixels on or off after the model's defaults; the
+/// run logs what it put back (`Snapback.logger`), or why it skipped. `--mask-rect` paints a mask
+/// rectangle on the `--input` image (its pixels, from the top left).
 ///
 /// `--self-refine` takes KJNodes' plan syntax for one range, 0-based inclusive steps ("2-4:3"
 /// refines steps 2, 3 and 4 with 3 sub-steps each), or `off`; the threshold and perturb flags set
@@ -517,6 +521,14 @@ enum Automation {
       if let blur = value("--mask-blur").flatMap(Float.init) { settings.maskBlur = blur }
       if let outset = value("--mask-blur-outset").flatMap(Int.init) { settings.maskBlurOutset = outset }
       if let preserve = value("--preserve-original") { settings.preserveOriginalAfterInpaint = preserve == "true" }
+      if let keep = value("--keep-unchanged-pixels") {
+        guard keep == "on" || keep == "off" else {
+          log("FAIL: --keep-unchanged-pixels \(keep): expected on or off")
+          if args.contains("--quit") { AppLifecycle.quit() }
+          return
+        }
+        settings.keepUnchangedPixels = keep == "on"
+      }
       if let text = value("--self-refine") {
         switch Self.parseSelfRefine(text) {
         case nil:
@@ -568,6 +580,8 @@ enum Automation {
       }
       SelfRefine.logger = Self.selfRefineLogger(started: started)
       defer { SelfRefine.logger = nil }
+      Snapback.logger = Self.selfRefineLogger(started: started)
+      defer { Snapback.logger = nil }
       // --lora FILE[@WEIGHT][,FILE…]: LoRAs from the models folder, weight 1 unless given.
       if let list = value("--lora") {
         settings.loras = list.split(separator: ",").map { entry in
@@ -577,7 +591,7 @@ enum Automation {
         log("loras \(settings.loras.map { "\($0.file ?? "?")@\($0.weight)" }.joined(separator: ", "))")
       }
       model.settings = settings
-      log("mask blur \(settings.maskBlur), outset \(settings.maskBlurOutset), preserve original \(settings.preserveOriginalAfterInpaint)")
+      log("mask blur \(settings.maskBlur), outset \(settings.maskBlurOutset), preserve original \(settings.preserveOriginalAfterInpaint), keep unchanged pixels \(settings.keepUnchangedPixels ? "on" : "off")")
       if let refiner = settings.refinerModel {
         // The step the engine swaps to the refiner at, for DDIM Trailing (`ModelDefaults.refinerKickInStep`).
         let kickIn = ModelDefaults.refinerKickInStep(
@@ -601,6 +615,10 @@ enum Automation {
           offset.count == 2
         {
           model.canvas.offset = CGSize(width: offset[0], height: offset[1])
+        }
+        if let rect = value("--mask-rect")?.split(separator: ",").compactMap({ Double($0) }), rect.count == 4 {
+          model.canvasMask = CanvasMask(strokes: [.rect(CGRect(x: rect[0], y: rect[1], width: rect[2], height: rect[3]))])
+          log("mask rectangle \(rect.map { String(format: "%g", $0) }.joined(separator: ","))")
         }
       }
       if let list = value("--moodboard") {
@@ -630,6 +648,11 @@ enum Automation {
       log(
         "mode \(model.canvasMode.rawValue)\(model.canEdit ? "" : " (runs as generate)"), canvas \(model.image.map { "\($0.width)x\($0.height)" } ?? "empty"), moodboard \(model.moodboard.items.count), references \(model.usesReferences ? "used" : "not used"), strength \(settings.strength)"
       )
+      if let skip = model.traits.keepUnchangedPixelsSkip {
+        log("keep unchanged pixels row disabled: \(skip)")
+      } else {
+        log("keep unchanged pixels row enabled")
+      }
       if let snapshotDir, let image = model.image,
         let input = model.canvas.render(image, size: CGSize(width: settings.width, height: settings.height)),
         let png = ImageTensor.png(input)

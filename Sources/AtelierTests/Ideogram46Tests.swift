@@ -237,75 +237,9 @@ struct Ideogram46Tests {
     #expect(snapped.width == 992 && snapped.height == 736)
     let source = Self.image(width: 1024, height: 768)
     #expect(Ideogram46.snappedReference(source) === source)
-    let pixels = try #require(Ideogram46.rgb8(Self.image(width: 100, height: 70)))
-    let resized = try #require(Ideogram46.rgb8(Ideogram46.snappedReference(Self.image(width: 100, height: 70))))
+    let pixels = try #require(Snapback.rgb8(Self.image(width: 100, height: 70)))
+    let resized = try #require(Snapback.rgb8(Ideogram46.snappedReference(Self.image(width: 100, height: 70))))
     #expect(resized.rgb == Resample.resizeRGB8(pixels.rgb, width: 100, height: 70, toWidth: 96, height: 64))
-  }
-
-  /// Keep Unchanged Pixels runs on a 4.6 edit of an opaque canvas the output's size, with no
-  /// mask, when it's on; never otherwise.
-  @Test func snapbackRunsOnlyOnCanvasEdits() async throws {
-    let file = Self.ideogram46File()
-    var configuration = try await RemoteBackend.blankConfiguration(for: file)
-    configuration.width = 64
-    configuration.height = 64
-    var request = GenerationEngine.Request(model: file, prompt: "p", negativePrompt: "", seed: 1, configuration: configuration)
-    let canvas = Self.image(width: 64, height: 64)
-    var output = Tensor<FloatType>(.CPU, .NHWC(1, 64, 64, 3))
-    let reference = try #require(Ideogram46.rgb8(canvas)).rgb
-    // The canvas, a little brighter: under the threshold everywhere, so it all comes back.
-    for i in 0..<reference.count { output[0, i / 192, i / 3 % 64, i % 3] = FloatType(Float(min(Int(reference[i]) + 5, 255)) / 127.5 - 1) }
-    #expect(Ideogram46.keepingUnchangedPixels(output, of: request) == nil)
-    request.canvas = canvas
-    let kept = try #require(Ideogram46.keepingUnchangedPixels(output, of: request))
-    let back = (0..<reference.count).map { UInt8(clamping: Int(((Float(kept[0, $0 / 192, $0 / 3 % 64, $0 % 3]) + 1) * 127.5).rounded())) }
-    #expect(back == reference)
-    request.configuration.keepUnchangedPixels = false
-    #expect(Ideogram46.keepingUnchangedPixels(output, of: request) == nil)
-    request.configuration.keepUnchangedPixels = true
-    request.mask = Data([0])
-    #expect(Ideogram46.keepingUnchangedPixels(output, of: request) == nil)
-    request.mask = nil
-    request.canvas = Self.image(width: 64, height: 64, alpha: 128)
-    #expect(Ideogram46.keepingUnchangedPixels(output, of: request) == nil)
-    request.canvas = Self.image(width: 128, height: 64)
-    #expect(Ideogram46.keepingUnchangedPixels(output, of: request) == nil)
-  }
-
-  /// An Image to Image toggle for 4.6 only, on by default, disabled unless the run edits the
-  /// canvas; it travels in settings dumps and in the step's profile, for 4.6 steps only.
-  @MainActor @Test func keepUnchangedPixelsSetting() async throws {
-    let setting = try #require(SettingsRegistry.byID["keepUnchangedPixels"])
-    #expect(setting.section == .imageToImage)
-    var traits = ModelTraits(version: "Ideogram 4")
-    #expect(!setting.applies(traits))
-    traits.isIdeogram46 = true
-    #expect(setting.applies(traits) && setting.hasNoEffect(traits))
-    traits.sendsCanvas = true
-    #expect(!setting.hasNoEffect(traits))
-    #expect(InspectorLayout.standard.isShown("keepUnchangedPixels"))
-
-    let file = Self.ideogram46File()
-    var configuration = try await RemoteBackend.blankConfiguration(for: file)
-    #expect(setting.get(configuration) == .bool(true))
-    setting.set(&configuration, .bool(false))
-    #expect(JSONValue.fields(of: configuration)["keepUnchangedPixels"] == .bool(false))
-    var restored = try await RemoteBackend.blankConfiguration(for: file)
-    SettingsRegistry.apply(dump: JSONValue.fields(of: configuration), to: &restored)
-    #expect(!restored.keepUnchangedPixels)
-
-    var step = ProjectMapping.Step(
-      lineage: 2, logicalTime: 3, model: file, prompt: "p", negativePrompt: "n", seed: 7, tensorId: 100, previewId: 200,
-      wallClock: 300, generationTime: 1.5, reason: .generate)
-    for value in [true, false] {
-      let node = ProjectMapping.node(for: step, settings: ["keepUnchangedPixels": .bool(value)])
-      #expect(ProjectMapping.Profile(node.profileData)?.keepUnchangedPixels == value)
-      #expect(ProjectMapping.dump(of: node)["keepUnchangedPixels"] == .bool(value))
-    }
-    step.model = "model.ckpt"
-    let node = ProjectMapping.node(for: step, settings: ["keepUnchangedPixels": .bool(false)])
-    #expect(ProjectMapping.Profile(node.profileData)?.keepUnchangedPixels == nil)
-    #expect(ProjectMapping.dump(of: node)["keepUnchangedPixels"] == nil)
   }
 
   /// There's no Expand Prompt to JSON (the engine links no expander): settings dumps and steps

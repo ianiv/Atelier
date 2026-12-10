@@ -22,7 +22,7 @@ nonisolated enum RemoteProtocol {
   static let features = [
     maskFeature, schedulerFeature, comfySamplersFeature, referenceVideoFeature, selfRefineFeature,
     emptyPictureFeature, referenceVideoAudioFeature, ref2vaReferencesFeature, imageSolAttentionFeature,
-    vaeFeature,
+    vaeFeature, keepUnchangedPixelsFeature,
   ]
   /// Runs a job's inpainting mask (`RemoteJobRequest.mask`). A server without it would ignore the
   /// mask and regenerate the whole frame.
@@ -58,6 +58,11 @@ nonisolated enum RemoteProtocol {
   /// (the catalog's `vaes`). A server without it would decode with the model's own VAE, so a
   /// client refuses such a job up front (`RemoteBackend.submit`).
   static let vaeFeature = "vae"
+  /// Runs Keep Unchanged Pixels (the settings' `keepUnchangedPixels`, `Snapback`) for any model
+  /// when the job says so (`RemoteJobRequest.keepsUnchangedPixels`). A server without it runs it for
+  /// Ideogram 4.6 dev only, so the client applies it to the result for other models
+  /// (`RemoteBackend.keepingUnchangedPixels`).
+  static let keepUnchangedPixelsFeature = "keep-unchanged-pixels"
 }
 
 /// The VAE files some of a server's models can use (`VAEChoices.offer`), worked out there: models
@@ -161,6 +166,10 @@ nonisolated struct RemoteJobRequest: Codable, Hashable, Sendable {
   /// it holds clips or audio files: a picture is the next of `moodboard`. Needs
   /// `RemoteProtocol.ref2vaReferencesFeature`.
   var references: [BoardReference]?
+  /// Keep Unchanged Pixels for this job, any model. Absent from older clients, whose settings have
+  /// it on for every model though they run it for Ideogram 4.6 dev only: a server then keeps it for
+  /// 4.6 only.
+  var keepsUnchangedPixels: Bool?
 
   /// Sound as the engine takes it (PCM in [channels, samples] order at `sampleRate`), uploaded as
   /// its Float32 samples, little-endian, channel after channel (`RemoteSound`).

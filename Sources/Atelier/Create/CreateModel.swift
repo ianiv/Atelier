@@ -1316,13 +1316,30 @@ final class CreateModel {
     if let file = selectedModel, Ideogram46.isIdeogram46(file) {
       traits.isIdeogram46 = true
       traits.scheduler = settings?.scheduler ?? .samplerDefault
-      traits.sendsCanvas = usesReferences && sendsCanvas
+    }
+    if let file = selectedModel, let settings {
+      traits.keepUnchangedPixelsSkip = Snapback.skip(
+        model: file, loras: settings.loras.compactMap(\.file), strength: settings.strength, upscaler: settings.upscaler,
+        sendsCanvas: sendsCanvas, masksCanvas: canvasMasksFrame)
     }
     return traits
   }
 
   /// Whether Generate would send the canvas: Edit, with an image (not a clip) on the canvas.
   var sendsCanvas: Bool { effectiveCanvasMode == .edit && canvasClip == nil && canvasSource != nil }
+
+  /// Whether the canvas Generate would send has a painted mask, or leaves part of the frame empty
+  /// (the image moved or zoomed out): what the engine inpaints. Transparent pixels of the image
+  /// itself are only seen once a run reads them.
+  private var canvasMasksFrame: Bool {
+    guard let source = canvasSource, let settings else { return false }
+    if activeMask?.mayHavePaint == true { return true }
+    let frame = CGSize(width: settings.width, height: settings.height)
+    let placement = CanvasPlacement(
+      sourceSize: CGSize(width: source.image.width, height: source.image.height), frameSize: frame, scale: source.scale,
+      offset: source.offset)
+    return !placement.imageRect.contains(CGRect(origin: .zero, size: frame))
+  }
 
   /// Whether the model (or one of its LoRAs) reads the canvas and moodboard as reference images:
   /// edit models, the FLUX.2 family and Qwen Image 2.1. ModelZoo knows a community model once its
@@ -3308,7 +3325,7 @@ final class CreateModel {
         } else if let remote = backend as? RemoteBackend, keepsRemoteJob, case .remote(let server) = job.target {
           // Kept until it's saved below, so a quit in between loses nothing.
           if job.resumesRemoteJob {
-            output = try await remote.resume(job: job.id, progress: progress)
+            output = try await remote.resume(job: job.id, request: request, progress: progress)
           } else {
             await clientJobs.add(request, job: job.id, server: server, project: try project(for: job).name)
             output = try await remote.generate(request, job: job.id, acknowledges: false, progress: progress)
@@ -4720,6 +4737,8 @@ final class CreateModel {
           settings.refinerStart = refiner.start
           // And the scheduler: one picked for a model's own sampler and steps rarely suits the next.
           settings.scheduler = recommended.scheduler
+          // And Keep Unchanged Pixels, which is on only for the models whose own pipeline runs it.
+          settings.keepUnchangedPixels = recommended.keepUnchangedPixels
           // And the VAE, unless the next model decodes the same latents with the same network.
           settings.autoencoder = vaeAfterModelSwitch(
             current.autoencoder, from: settingsModel, to: model, recommended: recommended.autoencoder)

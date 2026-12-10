@@ -1,5 +1,10 @@
 import Accelerate
+import CoreGraphics
+@preconcurrency import DataModels
+@preconcurrency import Diffusion
 import Foundation
+@preconcurrency import ModelZoo
+@preconcurrency import NNC
 
 /// Ideogram 4.6's snapback (github.com/ideogram-oss/ideogram4.6, `src/ideogram4/snapback.py`,
 /// `diff_snapback`): after an edit, the pixels the model left alone are put back from the image it
@@ -19,6 +24,16 @@ nonisolated enum Snapback {
   static let blur = 8.0
   static let feather = 60.0
 
+  /// What a run of snapback did, for logs: the share of pixels put back exactly from the
+  /// reference, the share that changed by the threshold or more (kept as made), and the Lab shift
+  /// shade matching moved the kept part by (nil when it didn't).
+  struct Outcome: Sendable {
+    var pixels: [UInt8]
+    var restored: Double
+    var changed: Double
+    var shift: SIMD3<Float>?
+  }
+
   /// `output` with its unchanged pixels taken from `reference`; both interleaved 8-bit RGB,
   /// `width` × `height`, the same size (the script resizes the reference first; Atelier only
   /// calls it when the sizes match).
@@ -26,8 +41,21 @@ nonisolated enum Snapback {
     output: [UInt8], reference: [UInt8], width: Int, height: Int, changeThreshold: Float = changeThreshold,
     blur: Double = blur, feather: Double = feather, shadeMatch: Bool = true
   ) -> [UInt8] {
+    run(
+      output: output, reference: reference, width: width, height: height, changeThreshold: changeThreshold,
+      blur: blur, feather: feather, shadeMatch: shadeMatch
+    ).pixels
+  }
+
+  /// `apply`, with what it did.
+  static func run(
+    output: [UInt8], reference: [UInt8], width: Int, height: Int, changeThreshold: Float = changeThreshold,
+    blur: Double = blur, feather: Double = feather, shadeMatch: Bool = true
+  ) -> Outcome {
     let count = width * height
-    guard width > 0, height > 0, output.count == count * 3, reference.count == count * 3 else { return output }
+    guard width > 0, height > 0, output.count == count * 3, reference.count == count * 3 else {
+      return Outcome(pixels: output, restored: 0, changed: 1, shift: nil)
+    }
     var difference = [Float](repeating: 0, count: count)
     for i in 0..<count {
       let r = abs(Float(output[i * 3]) - Float(reference[i * 3]))
@@ -89,7 +117,9 @@ nonisolated enum Snapback {
         result[i * 3 + c] = UInt8(min(max(value, 0), 255))
       }
     }
-    return result
+    let restored = alpha.reduce(0) { $0 + ($1 > 0 ? 0 : 1) }
+    let changed = core.reduce(0) { $0 + ($1 ? 1 : 0) }
+    return Outcome(pixels: result, restored: Double(restored) / Double(count), changed: Double(changed) / Double(count), shift: shift)
   }
 
   // MARK: Gaussian blur
@@ -304,5 +334,135 @@ nonisolated enum Snapback {
       byte(-0.969256 * x + 1.875991 * y + 0.041556 * z),
       byte(0.055648 * x - 0.204043 * y + 1.057311 * z)
     )
+  }
+}
+
+// MARK: - Keep Unchanged Pixels
+
+/// Snapback on a run's result, Atelier's Keep Unchanged Pixels: after an edit of the canvas image,
+/// as Ideogram's pipeline runs it when its output is the size of its first reference. The canvas
+/// goes to the engine at the output size, so the two line up pixel for pixel.
+nonisolated extension Snapback {
+  /// Why a run's result is left as the model made it, though the setting is on.
+  enum Skip: Equatable, Sendable {
+    /// The run doesn't edit an image on the canvas: Generate, an empty canvas, a video model, or
+    /// a model that neither reads the canvas as a reference nor starts from it (Strength 1).
+    case notEditing
+    /// The canvas has a mask or transparent areas, which decide what changes themselves (the
+    /// engine inpaints there, and Preserve Original After Inpaint puts the rest back).
+    case masked
+    /// The upscaler makes the result larger than the canvas.
+    case upscaled
+  }
+
+  /// Set by scripted runs to print what each run did.
+  nonisolated(unsafe) static var logger: ((String) -> Void)?
+
+  /// Whether `model` with `loras` changes an image on the canvas rather than drawing anew: an image
+  /// model (not video, nor SeedVR2, which only upscales) that reads the canvas as a reference
+  /// (edit models, the FLUX.2 family, Qwen Image 2.1: `CreateModel.usesReferences`) or starts from
+  /// it at Strength below 1. Asks `RemoteModelTraits`, which knows a server's models too.
+  static func editsCanvas(model: String, loras: [String], strength: Float) -> Bool {
+    guard VideoModel(model: model, loras: loras) == nil else { return false }
+    let version = RemoteModelTraits.version(of: model)
+    guard version != .seedvr2_3b, version != .seedvr2_7b else { return false }
+    if strength < 1 || version == .qwenImage2_1 { return true }
+    let modifiers = [RemoteModelTraits.modifier(of: model)] + loras.map(RemoteModelTraits.modifier(ofLoRA:))
+    return modifiers.contains {
+      switch $0 {
+      case .kontext, .kontextKv, .qwenimageEditPlus, .qwenimageEdit2511: true
+      default: false
+      }
+    }
+  }
+
+  /// Why Keep Unchanged Pixels wouldn't run on a run of `model` that `sendsCanvas` (an image on the
+  /// canvas, in Edit mode), with a mask or transparent areas (`masksCanvas`) and `upscaler`; nil
+  /// when it would. The inspector disables its row for the same reasons.
+  static func skip(
+    model: String, loras: [String], strength: Float, upscaler: String?, sendsCanvas: Bool, masksCanvas: Bool
+  ) -> Skip? {
+    guard sendsCanvas, editsCanvas(model: model, loras: loras, strength: strength) else { return .notEditing }
+    if masksCanvas { return .masked }
+    if upscaler != nil { return .upscaled }
+    return nil
+  }
+
+  /// Why Keep Unchanged Pixels doesn't run on `request`'s result, on or off (`skip`).
+  static func skip(_ request: GenerationEngine.Request) -> Skip? {
+    let configuration = request.configuration
+    return skip(
+      model: request.model, loras: configuration.loras.compactMap(\.file), strength: configuration.strength,
+      upscaler: configuration.upscaler, sendsCanvas: request.canvas != nil, masksCanvas: request.mask != nil)
+  }
+
+  /// Whether Keep Unchanged Pixels runs on `request`'s result: on, and nothing `skip` names. The
+  /// canvas's own transparency is checked once its pixels are read (`keepingUnchangedPixels`).
+  static func applies(_ request: GenerationEngine.Request) -> Bool {
+    request.configuration.keepUnchangedPixels && skip(request) == nil
+  }
+
+  /// `output` (a decoded image, [1, height, width, 3] in -1...1) with the pixels the edit didn't
+  /// change put back from `request`'s canvas. Nil when it doesn't apply (`applies`), or the canvas
+  /// has transparent pixels or isn't the output's size.
+  static func keepingUnchangedPixels(_ output: Tensor<FloatType>, of request: GenerationEngine.Request) -> Tensor<FloatType>? {
+    guard request.configuration.keepUnchangedPixels else { return nil }
+    if let skip = skip(request) {
+      if skip != .notEditing { logger?("keep unchanged pixels: skipped, \(skip == .masked ? "the canvas has a mask" : "the upscaler resizes the result")") }
+      return nil
+    }
+    guard let canvas = request.canvas else { return nil }
+    let shape = output.shape
+    let width = shape.count == 4 ? shape[2] : 0, height = shape.count == 4 ? shape[1] : 0
+    guard shape.count == 4, shape[0] == 1, shape[3] == 3, canvas.width == width, canvas.height == height else {
+      logger?("keep unchanged pixels: skipped, the result (\(width)x\(height)) isn't the canvas's size (\(canvas.width)x\(canvas.height))")
+      return nil
+    }
+    guard let reference = rgb8(canvas), reference.isOpaque else {
+      logger?("keep unchanged pixels: skipped, the canvas has transparent areas")
+      return nil
+    }
+    let started = Date()
+    var made = [UInt8](repeating: 0, count: width * height * 3)
+    output.withUnsafeBytes { raw in
+      let values = raw.bindMemory(to: FloatType.self)
+      // As `ImageTensor.cgImage` saves it, and as the pipeline's `_decode` makes its 8-bit image.
+      for i in 0..<made.count { made[i] = UInt8(clamping: Int(((Float(values[i]) + 1) * 127.5).rounded())) }
+    }
+    let outcome = run(output: made, reference: reference.rgb, width: width, height: height)
+    var tensor = Tensor<FloatType>(.CPU, .NHWC(1, height, width, 3))
+    tensor.withUnsafeMutableBytes { raw in
+      let values = raw.bindMemory(to: FloatType.self)
+      for i in 0..<outcome.pixels.count { values[i] = FloatType(Float(outcome.pixels[i]) / 127.5 - 1) }
+    }
+    if let logger {
+      let shift = outcome.shift.map { String(format: "L %+.2f a %+.2f b %+.2f", $0.x, $0.y, $0.z) } ?? "none"
+      logger(
+        String(
+          format: "keep unchanged pixels: %.1f%% put back exactly, %.1f%% changed, shade shift %@, %.0f ms (%dx%d)",
+          outcome.restored * 100, outcome.changed * 100, shift, Date().timeIntervalSince(started) * 1000, width, height))
+    }
+    return tensor
+  }
+
+  /// `image`'s pixels as interleaved 8-bit RGB in sRGB, and whether every pixel is opaque.
+  static func rgb8(_ image: CGImage) -> (rgb: [UInt8], isOpaque: Bool)? {
+    let width = image.width, height = image.height
+    var rgba = [UInt8](repeating: 0, count: width * height * 4)
+    guard
+      let context = CGContext(
+        data: &rgba, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    else { return nil }
+    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    var rgb = [UInt8](repeating: 0, count: width * height * 3)
+    var isOpaque = true
+    for pixel in 0..<(width * height) {
+      rgb[pixel * 3] = rgba[pixel * 4]
+      rgb[pixel * 3 + 1] = rgba[pixel * 4 + 1]
+      rgb[pixel * 3 + 2] = rgba[pixel * 4 + 2]
+      if rgba[pixel * 4 + 3] != 255 { isOpaque = false }
+    }
+    return (rgb, isOpaque)
   }
 }

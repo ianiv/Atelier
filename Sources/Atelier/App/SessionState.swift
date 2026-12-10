@@ -19,13 +19,28 @@ nonisolated struct SessionState: Codable {
   /// The trigger words turned on, by LoRA file, for LoRAs whose words were set
   /// (`CreateModel.triggerWordChoices`); nil in sessions saved before there were any, which still decode.
   var triggerWordChoices: [String: [String]]?
+  /// Nil in sessions saved by versions that ran Keep Unchanged Pixels for Ideogram 4.6 dev only,
+  /// whose `settings` have it on for every model (`migrated`).
+  var keepUnchangedPixelsForAnyModel: Bool? = true
 
   private static let key = "sessionState"
   static var isEnabled: Bool { !Automation.isRequested }
 
   static func load() -> SessionState? {
-    guard isEnabled, let data = UserDefaults.standard.data(forKey: key) else { return nil }
-    return try? JSONDecoder().decode(SessionState.self, from: data)
+    guard isEnabled, let data = UserDefaults.standard.data(forKey: key),
+          let session = try? JSONDecoder().decode(SessionState.self, from: data)
+    else { return nil }
+    return session.migrated()
+  }
+
+  /// An older session's Keep Unchanged Pixels left to the model's default, which is off but for
+  /// Ideogram 4.6 dev, so it doesn't come back on for a model that never showed it. Off stays off.
+  func migrated() -> SessionState {
+    guard keepUnchangedPixelsForAnyModel == nil else { return self }
+    var session = self
+    if session.settings?["keepUnchangedPixels"] == .bool(true) { session.settings?["keepUnchangedPixels"] = nil }
+    session.keepUnchangedPixelsForAnyModel = true
+    return session
   }
 
   func save() {

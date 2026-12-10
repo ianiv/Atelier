@@ -22,10 +22,11 @@ nonisolated struct PipelineConfiguration: Sendable {
   /// clips brought their sound. Not an engine setting: Atelier reads the soundtrack or leaves it
   /// out (`CreateModel.run`).
   var useClipSound = true
-  /// Ideogram 4.6 dev editing the canvas: put back the pixels the edit didn't change
-  /// (`Ideogram46.keepingUnchangedPixels`, a port of the reference pipeline's snapback.py, which
-  /// it runs by default). Not an engine setting: Atelier applies it to the decoded image.
-  var keepUnchangedPixels = true
+  /// An edit of the canvas image: put back the pixels the edit didn't change
+  /// (`Snapback.keepingUnchangedPixels`, a port of Ideogram 4.6's snapback.py). On by default for
+  /// Ideogram 4.6 dev only, whose pipeline runs it by default (`ModelDefaults.keepsUnchangedPixels`).
+  /// Not an engine setting: Atelier applies it to the decoded image.
+  var keepUnchangedPixels = false
   /// A VAE file to decode (and, when it has an encoder, encode) with in place of the model's own;
   /// nil is the model's. A run turns it into the engine's `autoencoderForDecoding` /
   /// `autoencoderForEncoding` after checking it fits (`VAEChoices.override`).
@@ -68,10 +69,9 @@ nonisolated struct ModelTraits: Equatable {
   /// skips Resolution-Dependent Shift (`Ideogram46.usesOwnSchedule`).
   var runsIdeogram46Schedule: Bool { isIdeogram46 && Ideogram46.usesOwnSchedule(sampler: sampler, scheduler: scheduler) }
 
-  /// Whether the run would send the canvas as a reference (Edit, with an image on the canvas).
-  /// Filled in only for Ideogram 4.6 dev, the one model whose settings depend on it; false for
-  /// every other.
-  var sendsCanvas = false
+  /// Why Keep Unchanged Pixels wouldn't run on Generate (`Snapback.skip`), from the Create screen's
+  /// canvas, mode and settings; nil when it would.
+  var keepUnchangedPixelsSkip: Snapback.Skip? = .notEditing
 
   init(_ model: MediaGenerationResolvedModel?, sampler: SamplerType? = nil, teaCache: Bool = false) {
     self.init(version: model?.version ?? "", sampler: sampler, teaCache: teaCache)
@@ -300,7 +300,14 @@ struct SettingDescriptor: Identifiable {
       return "Not used with DDIM Trailing and the sampler's own schedule, which already follows the image size on this model."
     }
     if id == "keepUnchangedPixels" {
-      return "Used only when editing the canvas: the pixels are put back from the canvas image."
+      switch traits.keepUnchangedPixelsSkip {
+      case .masked:
+        return "Not used when the canvas has a mask or transparent areas: they decide what changes."
+      case .upscaled:
+        return "Not used with an upscaler, which makes the result larger than the canvas."
+      case .notEditing, nil:
+        return "Used only when editing the canvas image (Edit mode, with an edit model or Strength below 100%)."
+      }
     }
     return "Has no effect on \(modelName ?? "this model")."
   }
@@ -809,9 +816,10 @@ enum SettingsRegistry {
         "keepUnchangedPixels", \.keepUnchangedPixels, "Keep Unchanged Pixels", .imageToImage,
         "After an edit of the canvas, the pixels the edit didn't change are put back from the canvas "
           + "image, so they stay exactly as they were; changed areas blend into them over about 60 "
-          + "pixels. Off, the whole image is as the model made it.",
-        keywords: ["snapback", "edit", "preserve", "restore"], applies: { $0.isIdeogram46 }
-      ).withoutEffect { !$0.sendsCanvas },
+          + "pixels. Meant for local edits: it can partly undo a restyle or relight of the whole "
+          + "picture. Off, the whole image is as the model made it.",
+        keywords: ["snapback", "edit", "preserve", "restore"], applies: { !$0.isEngineVideo && !$0.isSeedVR }
+      ).withoutEffect { $0.keepUnchangedPixelsSkip != nil },
       toggle(
         "preserveOriginalAfterInpaint", \.preserveOriginalAfterInpaint,
         "Preserve Original After Inpaint", .imageToImage,

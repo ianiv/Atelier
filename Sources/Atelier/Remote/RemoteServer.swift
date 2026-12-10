@@ -716,6 +716,8 @@ final class RemoteServer {
         ? try await RemoteBackend.blankConfiguration(for: request.model)
         : try await defaults(for: request.model)
       SettingsRegistry.apply(dump: request.settings, to: &configuration)
+      configuration.keepUnchangedPixels =
+        request.keepsUnchangedPixels ?? (configuration.keepUnchangedPixels && Ideogram46.isIdeogram46(request.model))
       // A reference video is 17 n + 5 frames, no more than the video to make, so a list of any
       // other length is refused before anything is decoded. Bounded too, as the decoded frames are
       // kept until the tensor is made.

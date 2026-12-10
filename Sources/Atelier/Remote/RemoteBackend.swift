@@ -64,7 +64,8 @@ nonisolated struct RemoteBackend: GenerationBackend {
     return try await withTaskCancellationHandler {
       try await submit(request, job: job, progress: progress)
       let ready = try await waitForResult(job: job, updates: updates, progress: progress)
-      return try await collect(job: job, ready: ready, acknowledges: acknowledges, progress: progress)
+      let output = try await collect(job: job, ready: ready, acknowledges: acknowledges, progress: progress)
+      return await keepingUnchangedPixels(output, of: request)
     } onCancel: {
       // Goes out on its own: this task is what's being cancelled.
       Task { try? await client.request(.cancel(jobID: job)) }
@@ -74,7 +75,7 @@ nonisolated struct RemoteBackend: GenerationBackend {
   /// Picks up a job submitted before this launch: follows it if it's still running, and collects
   /// its result. A job the server no longer has fails, saying so.
   func resume(
-    job: UUID, progress: @escaping @Sendable (GenerationEngine.Progress) -> Void
+    job: UUID, request: GenerationEngine.Request, progress: @escaping @Sendable (GenerationEngine.Progress) -> Void
   ) async throws -> GenerationEngine.Output {
     let client = try paired()
     let updates = await client.startUpdates(job: job)
@@ -92,7 +93,8 @@ nonisolated struct RemoteBackend: GenerationBackend {
       case .cancelled: throw CancellationError()
       default: ready = try await waitForResult(job: job, updates: updates, progress: progress)
       }
-      return try await collect(job: job, ready: ready, acknowledges: false, progress: progress)
+      let output = try await collect(job: job, ready: ready, acknowledges: false, progress: progress)
+      return await keepingUnchangedPixels(output, of: request)
     } onCancel: {
       Task { try? await client.request(.cancel(jobID: job)) }
     }
@@ -203,10 +205,41 @@ nonisolated struct RemoteBackend: GenerationBackend {
   }
 
   /// The model's defaults at the server, on a blank configuration from `blankConfiguration`.
+  /// Keep Unchanged Pixels starts as it does here (`ModelDefaults.keepsUnchangedPixels`): an older
+  /// server has it on for every model.
   func loadPipeline(for model: String) async throws -> PipelineConfiguration {
     guard case .modelDefaults(let settings) = try await Self.retrying({ try await paired().request(.modelDefaultsRequest(model: model)) })
     else { throw RemoteError.connectionLost }
-    return await Self.applied(settings, to: try await Self.blankConfiguration(for: model))
+    var configuration = await Self.applied(settings, to: try await Self.blankConfiguration(for: model))
+    configuration.keepUnchangedPixels = ModelDefaults.keepsUnchangedPixels(model)
+    return configuration
+  }
+
+  /// Whether a server with `features` puts back a job's unchanged pixels itself: one with
+  /// `RemoteProtocol.keepUnchangedPixelsFeature` for any model, an older one for Ideogram 4.6 dev.
+  static func keepsUnchangedPixels(features: Set<String>, model: String) -> Bool {
+    features.contains(RemoteProtocol.keepUnchangedPixelsFeature) || Ideogram46.isIdeogram46(model)
+  }
+
+  /// `output` as the server made it, or with its unchanged pixels put back here
+  /// (`Snapback.keepingUnchangedPixels`) when the job asks for it and the server doesn't do it. A
+  /// server that can't be asked counts as an older one: the result is already here, and putting
+  /// back pixels a second time changes little.
+  private func keepingUnchangedPixels(
+    _ output: GenerationEngine.Output, of request: GenerationEngine.Request
+  ) async -> GenerationEngine.Output {
+    guard Snapback.applies(request), !output.isVideo, let frame = output.frames.first else { return output }
+    let features = (try? await catalog().features) ?? []
+    guard !Self.keepsUnchangedPixels(features: features, model: request.model), let kept = await Self.keptUnchangedPixels(ImageTensor.rgb(frame), of: request) else { return output }
+    var output = output
+    output.frames[0] = kept
+    return output
+  }
+
+  @concurrent private static func keptUnchangedPixels(
+    _ frame: Tensor<FloatType>, of request: GenerationEngine.Request
+  ) async -> Tensor<FloatType>? {
+    Snapback.keepingUnchangedPixels(frame, of: request)
   }
 
   @MainActor private static func applied(
@@ -287,6 +320,7 @@ nonisolated struct RemoteBackend: GenerationBackend {
     var remote = RemoteJobRequest(
       model: request.model, prompt: request.prompt, negativePrompt: request.negativePrompt, seed: request.seed,
       settings: JSONValue.fields(of: settings))
+    remote.keepsUnchangedPixels = settings.keepUnchangedPixels
     var blobs: [RemoteBlob] = []
     if let canvas = request.canvas {
       guard let png = ImageTensor.png(canvas) else { throw ProjectError.badImage }

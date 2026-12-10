@@ -154,9 +154,10 @@ nonisolated enum ProjectMapping {
     /// (`ProjectMapping.takesClipSound`), on or off. Draw Things has no such setting; a step without
     /// it was made before the setting existed, and Use Settings leaves the setting as it is.
     var useClipSound: Bool?
-    /// Keep Unchanged Pixels (`keep_unchanged_pixels`), for an Ideogram 4.6 dev step only
-    /// (`Ideogram46.isIdeogram46`), on or off. Draw Things has no such setting; a step without it
-    /// was made before the setting existed, and Use Settings leaves the setting as it is.
+    /// Keep Unchanged Pixels (`keep_unchanged_pixels`), on or off, for an image step with an input
+    /// (`ProjectMapping.recordsKeepUnchangedPixels`). Draw Things has no such setting. Such a step
+    /// without it was made before every model had it: it ran with it on for Ideogram 4.6 dev, off
+    /// for every other model, and Use Settings turns it so.
     var keepUnchangedPixels: Bool?
     /// An input entry's moodboard clips and audio files (`moodboard_media`), where they sit among
     /// its images (`MoodboardMediaRecord`): the images are its moodboard rows, as Draw Things
@@ -588,7 +589,8 @@ nonisolated enum ProjectMapping {
           && d.int("emptyPictureSteps", 0) > 0 ? min(d.int("emptyPictureSteps", 0), 1_000) : nil,
         useClipSound: takesClipSound(model: step.model, loras: d.objects("loras").compactMap { $0.string("file") })
           ? d.bool("useClipSound", true) : nil,
-        keepUnchangedPixels: Ideogram46.isIdeogram46(step.model) ? d.bool("keepUnchangedPixels", true) : nil,
+        keepUnchangedPixels: recordsKeepUnchangedPixels(model: step.model, hasInput: step.inputTensorId != nil)
+          ? d.bool("keepUnchangedPixels", ModelDefaults.keepsUnchangedPixels(step.model)) : nil,
         moodboardMedia: step.moodboardMedia.flatMap { $0.isEmpty ? nil : $0 },
         ref2vaReferences: step.ref2vaReferences.flatMap { $0.isEmpty ? nil : $0 },
         size: offGrid(width: d.int("width", 1024), height: d.int("height", 1024)),
@@ -809,10 +811,27 @@ nonisolated enum ProjectMapping {
     if let useClipSound = profile?.useClipSound {
       dump["useClipSound"] = .bool(useClipSound)
     }
-    if let keepUnchangedPixels = profile?.keepUnchangedPixels {
-      dump["keepUnchangedPixels"] = .bool(keepUnchangedPixels)
+    if let keep = keepUnchangedPixels(
+      recorded: profile?.keepUnchangedPixels, model: node.model, hasInput: profile?.inputTensorId != nil)
+    {
+      dump["keepUnchangedPixels"] = .bool(keep)
     }
     return dump
+  }
+
+  /// Keep Unchanged Pixels as a step ran it: what it `recorded`, else the model's default, which it
+  /// ran with before every model had the setting. Nil for a step it couldn't run on, which Use
+  /// Settings leaves the setting as it is for.
+  static func keepUnchangedPixels(recorded: Bool?, model: String?, hasInput: Bool) -> Bool? {
+    guard let model, recordsKeepUnchangedPixels(model: model, hasInput: hasInput) else { return nil }
+    return recorded ?? ModelDefaults.keepsUnchangedPixels(model)
+  }
+
+  /// Whether a step keeps Keep Unchanged Pixels: an image model's step with an input (the canvas
+  /// image it edited). Asks `RemoteModelTraits`, which knows a server's models too.
+  static func recordsKeepUnchangedPixels(model: String?, hasInput: Bool) -> Bool {
+    guard let model, hasInput else { return false }
+    return VideoModel(model: model) == nil
   }
 
   /// Whether a step's model and LoRAs are MiniMax H3 Ref2VA (`VideoModel.takesReferences`), whose

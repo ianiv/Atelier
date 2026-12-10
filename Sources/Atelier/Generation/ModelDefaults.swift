@@ -284,6 +284,7 @@ nonisolated enum ModelDefaults {
     settings.hiresFix = false
     // Every model starts on its sampler's own schedule.
     settings.scheduler = .samplerDefault
+    settings.keepUnchangedPixels = keepsUnchangedPixels(model)
     let specification = ModelZoo.specificationForModel(model)
     // A merged model is named by the person, so a fallback matched by file name follows its base.
     let named = mergeBases.withLock { $0[model] } ?? model
@@ -311,6 +312,13 @@ nonisolated enum ModelDefaults {
       settings.refinerStart = refiner.start
     }
     return settings
+  }
+
+  /// Whether Keep Unchanged Pixels starts on for `model`: for Ideogram 4.6 dev, whose pipeline
+  /// runs snapback by default. Other models start with it off; some shift or rescale what they
+  /// edit by a pixel or two (Qwen Image Edit), which putting pixels back would double.
+  static func keepsUnchangedPixels(_ model: String) -> Bool {
+    Ideogram46.isIdeogram46(model)
   }
 
   /// The first entry of `fallbacks` for a file of this name, version and modifier.
