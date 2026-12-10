@@ -218,7 +218,7 @@ MiniMax H3 Image and MiniMax H3 (video) LoRAs have weights with the same names a
 
 A LoRA imported for **Both** shows "MiniMax H3 Image and Video" as its family and is offered in Create for both models; Atelier hands it to the engine as the right one for each generation. It's converted once, as an H3 video LoRA, and Atelier notes the H3 Image half under its own `atelier_also_versions` key in `atelier-models.json`. Draw Things doesn't read that file, so it doesn't see LoRAs imported in Atelier. To change which models a LoRA is for, import it again, then move the old one to the Trash.
 
-LyCORIS LoKr files import for MiniMax H3, MiniMax H3 Image and Qwen Image 2.1. A LoKr always runs beside the model while generating; it isn't merged into the model's weights for a generation. [Merge LoRAs into a Model](#merge-loras-into-a-model) can still merge one into a new model file. Layers of a LoKr that the model doesn't have, or that can't run beside it, are skipped and the rest are imported. A LoKr with DoRA (weight-decomposed) or Tucker-decomposed layers can't be imported, nor one none of whose layers fit the model; the import says why and names the layer.
+LyCORIS LoKr files import for MiniMax H3, MiniMax H3 Image and Qwen Image 2.1. A LoKr always runs beside the model while generating; it isn't merged into the model's weights for a generation. [Merge LoRAs into a Model](#merge-loras-into-a-model) can still merge one into a new model file. Layers of a LoKr that the model doesn't have or can't use, such as Tucker-decomposed convolution layers, are skipped and the rest are imported. A LoKr with DoRA (weight-decomposed) layers can't be imported, nor one none of whose layers fit the model; the import says why and names the layer.
 
 #### Scale factor
 
