@@ -355,6 +355,29 @@ nonisolated extension Snapback {
     case upscaled
   }
 
+  /// What the inspector says under a disabled Keep Unchanged Pixels row.
+  static func note(_ skip: Skip) -> String {
+    switch skip {
+    case .masked: "Not used when the canvas has a mask or transparent areas: they decide what changes."
+    case .upscaled: "Not used with an upscaler, which makes the result larger than the canvas."
+    case .notEditing: "Used only when editing the canvas image (Edit mode, with an edit model or Strength below 100%)."
+    }
+  }
+
+  /// Settings records written since Keep Unchanged Pixels runs for every model carry this key, or
+  /// a field of this name. Ones without it were written while it ran for Ideogram 4.6 dev only
+  /// but was on for every model (`legacySettings`).
+  static let anyModelKey = "keepUnchangedPixelsForAnyModel"
+
+  /// `settings` from a record without `anyModelKey`: on is dropped unless `model` is Ideogram 4.6
+  /// dev, leaving the model's default. Off, and anything else, stays.
+  static func legacySettings(_ settings: [String: JSONValue], model: String?) -> [String: JSONValue] {
+    guard settings["keepUnchangedPixels"] == .bool(true), !(model.map(Ideogram46.isIdeogram46) ?? false) else { return settings }
+    var settings = settings
+    settings["keepUnchangedPixels"] = nil
+    return settings
+  }
+
   /// Set by scripted runs to print what each run did.
   nonisolated(unsafe) static var logger: ((String) -> Void)?
 

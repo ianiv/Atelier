@@ -69,10 +69,6 @@ nonisolated struct ModelTraits: Equatable {
   /// skips Resolution-Dependent Shift (`Ideogram46.usesOwnSchedule`).
   var runsIdeogram46Schedule: Bool { isIdeogram46 && Ideogram46.usesOwnSchedule(sampler: sampler, scheduler: scheduler) }
 
-  /// Why Keep Unchanged Pixels wouldn't run on Generate (`Snapback.skip`), from the Create screen's
-  /// canvas, mode and settings; nil when it would.
-  var keepUnchangedPixelsSkip: Snapback.Skip? = .notEditing
-
   init(_ model: MediaGenerationResolvedModel?, sampler: SamplerType? = nil, teaCache: Bool = false) {
     self.init(version: model?.version ?? "", sampler: sampler, teaCache: teaCache)
   }
@@ -269,6 +265,10 @@ struct SettingDescriptor: Identifiable {
   var read: ([String: JSONValue]) -> JSONValue? = { _ in nil }
   /// A line the inspector shows under the row, worked out from the screen (Strength's steps).
   var hint: (@MainActor (CreateModel) -> SettingHint?)?
+  /// Why the row is disabled, worked out from the screen (the canvas, its mask, the mode); nil
+  /// while it's enabled. Only this row reads that state, so the rest of the inspector doesn't
+  /// redraw as the canvas pans or a mask is painted.
+  var screenNote: (@MainActor (CreateModel) -> String?)?
   /// For a file setting: what its no-file choice reads (VAE's "Model Default (…)"); nil reads
   /// None.
   var noneTitle: ((SettingContext) -> String)?
@@ -299,22 +299,18 @@ struct SettingDescriptor: Identifiable {
     if id == "resolutionDependentShift", traits.runsIdeogram46Schedule {
       return "Not used with DDIM Trailing and the sampler's own schedule, which already follows the image size on this model."
     }
-    if id == "keepUnchangedPixels" {
-      switch traits.keepUnchangedPixelsSkip {
-      case .masked:
-        return "Not used when the canvas has a mask or transparent areas: they decide what changes."
-      case .upscaled:
-        return "Not used with an upscaler, which makes the result larger than the canvas."
-      case .notEditing, nil:
-        return "Used only when editing the canvas image (Edit mode, with an edit model or Strength below 100%)."
-      }
-    }
     return "Has no effect on \(modelName ?? "this model")."
   }
 
   func hinted(_ hint: @escaping @MainActor (CreateModel) -> SettingHint?) -> SettingDescriptor {
     var descriptor = self
     descriptor.hint = hint
+    return descriptor
+  }
+
+  func noted(_ note: @escaping @MainActor (CreateModel) -> String?) -> SettingDescriptor {
+    var descriptor = self
+    descriptor.screenNote = note
     return descriptor
   }
 
@@ -819,7 +815,7 @@ enum SettingsRegistry {
           + "pixels. Meant for local edits: it can partly undo a restyle or relight of the whole "
           + "picture. Off, the whole image is as the model made it.",
         keywords: ["snapback", "edit", "preserve", "restore"], applies: { !$0.isEngineVideo && !$0.isSeedVR }
-      ).withoutEffect { $0.keepUnchangedPixelsSkip != nil },
+      ).noted { model in model.keepUnchangedPixelsSkip.map(Snapback.note) },
       toggle(
         "preserveOriginalAfterInpaint", \.preserveOriginalAfterInpaint,
         "Preserve Original After Inpaint", .imageToImage,

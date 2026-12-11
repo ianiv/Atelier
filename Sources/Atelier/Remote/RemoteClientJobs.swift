@@ -32,6 +32,14 @@ nonisolated struct RemoteClientJob: Codable, Hashable, Sendable {
   /// The clip sent as H3 Ref2VA's reference video (`Request.referenceVideo`); its frames went to
   /// the server, so only which clip is kept.
   var referenceTensorId: Int64? = nil
+  /// `Snapback.anyModelKey`: nil in records whose `settings` have Keep Unchanged Pixels on for
+  /// every model.
+  var keepUnchangedPixelsForAnyModel: Bool? = true
+
+  /// `settings` as they read now (`Snapback.legacySettings`).
+  var currentSettings: [String: JSONValue] {
+    keepUnchangedPixelsForAnyModel == nil ? Snapback.legacySettings(settings, model: model) : settings
+  }
 }
 
 nonisolated struct RemoteClientJobs: Sendable {

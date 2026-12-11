@@ -321,7 +321,7 @@ final class CreateModel {
       let isPaired = remoteServers.name(of: record.serverID) != nil
       guard !isPaired || remoteServers.status(of: record.serverID) == .online, let blank = try? await RemoteBackend.blankConfiguration(for: record.model) else { continue }
       var configuration = ModelDefaults.recommended(for: record.model, configuration: blank)
-      SettingsRegistry.apply(dump: record.settings, to: &configuration)
+      SettingsRegistry.apply(dump: record.currentSettings, to: &configuration)
       // Its ids are its own project's, which it saves into whichever is open; gone since, the job
       // fails saying so (`project(for:)`) rather than saving into another.
       var request = GenerationEngine.Request(
@@ -1317,28 +1317,60 @@ final class CreateModel {
       traits.isIdeogram46 = true
       traits.scheduler = settings?.scheduler ?? .samplerDefault
     }
-    if let file = selectedModel, let settings {
-      traits.keepUnchangedPixelsSkip = Snapback.skip(
-        model: file, loras: settings.loras.compactMap(\.file), strength: settings.strength, upscaler: settings.upscaler,
-        sendsCanvas: sendsCanvas, masksCanvas: canvasMasksFrame)
-    }
     return traits
+  }
+
+  /// Why Keep Unchanged Pixels wouldn't run on Generate (`Snapback.skip`), from the mode, the
+  /// canvas and its mask as the run would send them; nil when it would. Only its inspector row
+  /// reads it (`SettingDescriptor.screenNote`).
+  var keepUnchangedPixelsSkip: Snapback.Skip? {
+    guard let file = selectedModel, let settings else { return .notEditing }
+    return Snapback.skip(
+      model: file, loras: settings.loras.compactMap(\.file), strength: settings.strength, upscaler: settings.upscaler,
+      sendsCanvas: sendsCanvas, masksCanvas: canvasMasksFrame)
   }
 
   /// Whether Generate would send the canvas: Edit, with an image (not a clip) on the canvas.
   var sendsCanvas: Bool { effectiveCanvasMode == .edit && canvasClip == nil && canvasSource != nil }
 
-  /// Whether the canvas Generate would send has a painted mask, or leaves part of the frame empty
-  /// (the image moved or zoomed out): what the engine inpaints. Transparent pixels of the image
-  /// itself are only seen once a run reads them.
+  /// Whether the canvas Generate would send has a mask (as `screenRequest` sends one), leaves
+  /// part of the frame empty (the image moved or zoomed out) or has transparent pixels of its own:
+  /// what the engine inpaints.
   private var canvasMasksFrame: Bool {
     guard let source = canvasSource, let settings else { return false }
-    if activeMask?.mayHavePaint == true { return true }
+    if runTargetTakesMasks, screenFrameHasPaint { return true }
     let frame = CGSize(width: settings.width, height: settings.height)
     let placement = CanvasPlacement(
       sourceSize: CGSize(width: source.image.width, height: source.image.height), frameSize: frame, scale: source.scale,
       offset: source.offset)
-    return !placement.imageRect.contains(CGRect(origin: .zero, size: frame))
+    return !placement.imageRect.contains(CGRect(origin: .zero, size: frame)) || hasTransparentPixels(source.image)
+  }
+
+  /// The last canvas image read for transparency, and whether it has any (`hasTransparentPixels`).
+  private var canvasImageTransparency: (image: CGImage, transparent: Bool)?
+  @ObservationIgnored private var transparencyScan: CGImage?
+
+  /// Whether `image` has pixels that aren't opaque, as a run reads it (`Snapback.rgb8`). An image
+  /// without alpha has none; one with alpha is read once, off the main actor, and counts as opaque
+  /// until it has been.
+  private func hasTransparentPixels(_ image: CGImage) -> Bool {
+    switch image.alphaInfo {
+    case .none, .noneSkipFirst, .noneSkipLast: return false
+    default: break
+    }
+    if let known = canvasImageTransparency, known.image === image { return known.transparent }
+    if transparencyScan !== image {
+      transparencyScan = image
+      Task {
+        let transparent = await Self.isTransparent(image)
+        if transparencyScan === image { canvasImageTransparency = (image, transparent) }
+      }
+    }
+    return false
+  }
+
+  @concurrent private nonisolated static func isTransparent(_ image: CGImage) async -> Bool {
+    Snapback.rgb8(image).map { !$0.isOpaque } ?? false
   }
 
   /// Whether the model (or one of its LoRAs) reads the canvas and moodboard as reference images:
@@ -4735,10 +4767,7 @@ final class CreateModel {
             recommended: (recommended.refinerModel, recommended.refinerStart))
           settings.refinerModel = refiner.model
           settings.refinerStart = refiner.start
-          // And the scheduler: one picked for a model's own sampler and steps rarely suits the next.
-          settings.scheduler = recommended.scheduler
-          // And Keep Unchanged Pixels, which is on only for the models whose own pipeline runs it.
-          settings.keepUnchangedPixels = recommended.keepUnchangedPixels
+          settings = ModelDefaults.afterLoad(settings, recommended: recommended, modelChanged: settingsModel != model)
           // And the VAE, unless the next model decodes the same latents with the same network.
           settings.autoencoder = vaeAfterModelSwitch(
             current.autoencoder, from: settingsModel, to: model, recommended: recommended.autoencoder)

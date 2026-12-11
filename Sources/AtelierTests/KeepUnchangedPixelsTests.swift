@@ -110,28 +110,24 @@ struct KeepUnchangedPixelsTests {
     }
   }
 
-  /// The row shows for image models, not video; it's disabled, saying why, unless the run would
-  /// keep the pixels.
+  /// The row shows for image models, not video. Whether it's disabled comes from the screen
+  /// (`CreateModel.keepUnchangedPixelsSkip`), which only the row reads, with a note for each reason.
   @MainActor @Test func inspectorRow() throws {
     let setting = try #require(SettingsRegistry.byID["keepUnchangedPixels"])
     #expect(setting.section == .imageToImage)
     #expect(InspectorLayout.standard.isShown("keepUnchangedPixels"))
     for version in ["FLUX.2", "Stable Diffusion XL Base", "Ideogram 4", "MiniMax H3 Image", "Qwen Image"] {
       #expect(setting.applies(ModelTraits(version: version)), "\(version)")
+      #expect(!setting.hasNoEffect(ModelTraits(version: version)), "\(version)")
     }
     for version in ["MiniMax H3", "LTX-2", "Wan v2.1 14B", "SeedVR2 3B"] {
       #expect(!setting.applies(ModelTraits(version: version)), "\(version)")
     }
-    var traits = ModelTraits(version: "FLUX.2")
-    #expect(setting.hasNoEffect(traits))
-    #expect(setting.noEffectNote(traits, modelName: "Klein").contains("editing the canvas"))
-    traits.keepUnchangedPixelsSkip = .masked
-    #expect(setting.hasNoEffect(traits))
-    #expect(setting.noEffectNote(traits, modelName: "Klein").contains("mask"))
-    traits.keepUnchangedPixelsSkip = .upscaled
-    #expect(setting.noEffectNote(traits, modelName: "Klein").contains("upscaler"))
-    traits.keepUnchangedPixelsSkip = nil
-    #expect(!setting.hasNoEffect(traits))
+    #expect(setting.screenNote != nil)
+    #expect(SettingsRegistry.all.filter { $0.screenNote != nil }.map(\.id) == ["keepUnchangedPixels"])
+    #expect(Snapback.note(.notEditing).contains("editing the canvas"))
+    #expect(Snapback.note(.masked).contains("mask"))
+    #expect(Snapback.note(.upscaled).contains("upscaler"))
   }
 
   /// On by default for Ideogram 4.6 dev only; the value travels in settings dumps.
@@ -195,41 +191,119 @@ struct KeepUnchangedPixelsTests {
     #expect(ProjectMapping.keepUnchangedPixels(recorded: nil, model: nil, hasInput: true) == nil)
   }
 
-  /// A session saved while the setting ran for Ideogram 4.6 dev only, on for every model, leaves
-  /// it to the model's default; off stays off, and a newer session keeps its value.
-  @Test func olderSessions() throws {
-    let old = Data(#"{"model":"a.ckpt","prompt":"","negativePrompt":"","settings":{"keepUnchangedPixels":true,"steps":4}}"#.utf8)
-    let migrated = try JSONDecoder().decode(SessionState.self, from: old).migrated()
-    #expect(migrated.settings?["keepUnchangedPixels"] == nil)
-    #expect(migrated.settings?["steps"] == .number(4))
-    let off = Data(#"{"model":"a.ckpt","prompt":"","negativePrompt":"","settings":{"keepUnchangedPixels":false}}"#.utf8)
-    #expect(try JSONDecoder().decode(SessionState.self, from: off).migrated().settings?["keepUnchangedPixels"] == .bool(false))
-    let current = SessionState(model: "a.ckpt", settings: ["keepUnchangedPixels": .bool(true)])
-    let decoded = try JSONDecoder().decode(SessionState.self, from: JSONEncoder().encode(current)).migrated()
-    #expect(decoded.settings?["keepUnchangedPixels"] == .bool(true))
+  /// A model switch puts Scheduler and Keep Unchanged Pixels back to the new model's own; loading
+  /// the same model again (its folders or Run on changed) keeps them.
+  @Test func modelSwitch() async throws {
+    let ideogram = Self.model(.ideogram4, .kontext)
+    let blank = try await RemoteBackend.blankConfiguration(for: ideogram)
+    let recommended = ModelDefaults.recommended(for: ideogram, configuration: blank)
+    var current = recommended
+    current.keepUnchangedPixels = false
+    current.scheduler = .karras
+    let switched = ModelDefaults.afterLoad(current, recommended: recommended, modelChanged: true)
+    #expect(switched.keepUnchangedPixels && switched.scheduler == .samplerDefault)
+    let reloaded = ModelDefaults.afterLoad(current, recommended: recommended, modelChanged: false)
+    #expect(!reloaded.keepUnchangedPixels && reloaded.scheduler == .karras)
   }
 
-  /// A server with the feature keeps any model's pixels itself; an older one only Ideogram 4.6
-  /// dev's, so the client does it for the rest. A job from an older client, without the field,
-  /// decodes as nil.
-  @Test func servers() throws {
+  /// Records written while the setting ran for Ideogram 4.6 dev only (on for every model) leave it
+  /// to the model's default, except for 4.6; off stays off. Records written now keep their value.
+  @MainActor @Test func olderRecords() throws {
     let ideogram = Self.model(.ideogram4, .kontext)
     let klein = Self.model(.flux2_4b, .kontext)
-    let current = Set(RemoteProtocol.features)
-    #expect(current.contains("keep-unchanged-pixels"))
-    #expect(RemoteBackend.keepsUnchangedPixels(features: current, model: klein))
-    #expect(RemoteBackend.keepsUnchangedPixels(features: current, model: ideogram))
-    #expect(!RemoteBackend.keepsUnchangedPixels(features: [RemoteProtocol.vaeFeature], model: klein))
-    #expect(RemoteBackend.keepsUnchangedPixels(features: [], model: ideogram))
+    let on: [String: JSONValue] = ["keepUnchangedPixels": .bool(true), "steps": .number(4)]
+    #expect(Snapback.legacySettings(on, model: klein) == ["steps": .number(4)])
+    #expect(Snapback.legacySettings(on, model: nil) == ["steps": .number(4)])
+    #expect(Snapback.legacySettings(on, model: ideogram) == on)
+    let off: [String: JSONValue] = ["keepUnchangedPixels": .bool(false)]
+    #expect(Snapback.legacySettings(off, model: klein) == off)
 
-    var request = RemoteJobRequest(model: klein, prompt: "p", negativePrompt: "", seed: 1, settings: [:])
-    request.keepsUnchangedPixels = true
-    let decoded = try JSONDecoder().decode(RemoteJobRequest.self, from: JSONEncoder().encode(request))
-    #expect(decoded.keepsUnchangedPixels == true)
-    request.keepsUnchangedPixels = nil
-    var fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+    // Sessions.
+    let old = Data(#"{"model":"\#(klein)","prompt":"","negativePrompt":"","settings":{"keepUnchangedPixels":true,"steps":4}}"#.utf8)
+    #expect(try JSONDecoder().decode(SessionState.self, from: old).migrated().settings == ["steps": .number(4)])
+    let oldIdeogram = Data(#"{"model":"\#(ideogram)","prompt":"","negativePrompt":"","settings":{"keepUnchangedPixels":true}}"#.utf8)
+    #expect(try JSONDecoder().decode(SessionState.self, from: oldIdeogram).migrated().settings?["keepUnchangedPixels"] == .bool(true))
+    let session = SessionState(model: klein, settings: on)
+    #expect(try JSONDecoder().decode(SessionState.self, from: JSONEncoder().encode(session)).migrated().settings == on)
+
+    // Remote job records.
+    var record = RemoteClientJob(
+      jobID: UUID(), serverID: UUID(), project: "p", model: klein, prompt: "p", negativePrompt: "", seed: 1, settings: on)
+    #expect(try JSONDecoder().decode(RemoteClientJob.self, from: JSONEncoder().encode(record)).currentSettings == on)
+    record.keepUnchangedPixelsForAnyModel = nil
+    let olderRecord = try JSONDecoder().decode(RemoteClientJob.self, from: JSONEncoder().encode(record))
+    #expect(olderRecord.currentSettings == ["steps": .number(4)])
+
+    // Style thumbnails.
+    var thumbnail = ThumbnailSource(prompt: "p", negativePrompt: "", model: klein, seed: 1, settings: on)
+    #expect(thumbnail.metadata.pasted.dump == on)
+    thumbnail.keepUnchangedPixelsForAnyModel = nil
+    let olderThumbnail = try JSONDecoder().decode(ThumbnailSource.self, from: JSONEncoder().encode(thumbnail))
+    #expect(olderThumbnail.metadata.pasted.dump == ["steps": .number(4)])
+
+    // Copied settings JSON.
+    let copied = try #require(DrawThingsJSON.encode(on, model: klein, seed: 1))
+    #expect(DrawThingsJSON.decode(copied)?.dump["keepUnchangedPixels"] == .bool(true))
+    let olderCopy = Data(#"{"model":"\#(klein)","keepUnchangedPixels":true,"steps":4}"#.utf8)
+    #expect(DrawThingsJSON.decode(olderCopy)?.dump["keepUnchangedPixels"] == nil)
+    let olderIdeogramCopy = Data(#"{"model":"\#(ideogram)","keepUnchangedPixels":true,"steps":4}"#.utf8)
+    #expect(DrawThingsJSON.decode(olderIdeogramCopy)?.dump["keepUnchangedPixels"] == .bool(true))
+  }
+
+  /// A server with the feature says on its result that it kept the pixels; for an older one the
+  /// client keeps them itself, except for Ideogram 4.6 dev, which it ran already. The decision
+  /// comes from the result's event, so a job resumed after a relaunch gets the same. A job from an
+  /// older client, without the field, gets it for 4.6 only.
+  @Test func servers() async throws {
+    let ideogram = Self.model(.ideogram4, .kontext)
+    let klein = Self.model(.flux2_4b, .kontext)
+    #expect(RemoteProtocol.features.contains("keep-unchanged-pixels"))
+    let newer = RemoteJobEvent(jobID: UUID(), state: .ready, keptUnchangedPixels: true)
+    let older = RemoteJobEvent(jobID: UUID(), state: .ready)
+    #expect(RemoteBackend.serverKeptUnchangedPixels(newer, model: klein))
+    #expect(!RemoteBackend.serverKeptUnchangedPixels(older, model: klein))
+    #expect(RemoteBackend.serverKeptUnchangedPixels(older, model: ideogram))
+    let decodedOlder = try JSONDecoder().decode(RemoteJobEvent.self, from: JSONEncoder().encode(older))
+    #expect(decodedOlder.keptUnchangedPixels == nil)
+
+    var configuration = try await RemoteBackend.blankConfiguration(for: klein)
+    configuration.width = 64
+    configuration.height = 64
+    configuration.strength = 1
+    configuration.keepUnchangedPixels = true
+    var request = GenerationEngine.Request(model: klein, prompt: "p", negativePrompt: "", seed: 1, configuration: configuration)
+    let canvas = Ideogram46Tests.image(width: 64, height: 64)
+    request.canvas = canvas
+    let reference = try #require(Snapback.rgb8(canvas)).rgb
+    var made = Tensor<FloatType>(.CPU, .NHWC(1, 64, 64, 3))
+    for i in 0..<reference.count {
+      made[0, i / 192, i / 3 % 64, i % 3] = FloatType(Float(min(Int(reference[i]) + 5, 255)) / 127.5 - 1)
+    }
+    let output = GenerationEngine.Output(frames: [made])
+    func restored(_ output: GenerationEngine.Output) -> Bool {
+      let frame = output.frames[0]
+      return (0..<reference.count).allSatisfy {
+        UInt8(clamping: Int(((Float(frame[0, $0 / 192, $0 / 3 % 64, $0 % 3]) + 1) * 127.5).rounded())) == reference[$0]
+      }
+    }
+    #expect(restored(await RemoteBackend.keepingUnchangedPixels(output, of: request, ready: older)))
+    #expect(!restored(await RemoteBackend.keepingUnchangedPixels(output, of: request, ready: newer)))
+    request.configuration.keepUnchangedPixels = false
+    #expect(!restored(await RemoteBackend.keepingUnchangedPixels(output, of: request, ready: older)))
+
+    #expect(RemoteServer.keepsUnchangedPixels(requested: nil, settings: true, model: ideogram))
+    #expect(!RemoteServer.keepsUnchangedPixels(requested: nil, settings: true, model: klein))
+    #expect(!RemoteServer.keepsUnchangedPixels(requested: nil, settings: false, model: ideogram))
+    #expect(RemoteServer.keepsUnchangedPixels(requested: true, settings: false, model: klein))
+    #expect(!RemoteServer.keepsUnchangedPixels(requested: false, settings: true, model: ideogram))
+
+    var job = RemoteJobRequest(model: klein, prompt: "p", negativePrompt: "", seed: 1, settings: [:])
+    job.keepsUnchangedPixels = true
+    #expect(try JSONDecoder().decode(RemoteJobRequest.self, from: JSONEncoder().encode(job)).keepsUnchangedPixels == true)
+    job.keepsUnchangedPixels = nil
+    var fields = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(job)) as? [String: Any])
     fields["keepsUnchangedPixels"] = nil
-    let older = try JSONSerialization.data(withJSONObject: fields)
-    #expect(try JSONDecoder().decode(RemoteJobRequest.self, from: older).keepsUnchangedPixels == nil)
+    let olderJob = try JSONSerialization.data(withJSONObject: fields)
+    #expect(try JSONDecoder().decode(RemoteJobRequest.self, from: olderJob).keepsUnchangedPixels == nil)
   }
 }

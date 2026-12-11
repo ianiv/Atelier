@@ -60,6 +60,9 @@ nonisolated enum SavedQueue {
     /// or audio files: a clip by its step in `project`, an audio file by the job's own copy
     /// (`CreateModel.snapshotBoardAudio`), kept where it is, as `audio` is.
     var references: [SavedReference]?
+    /// `Snapback.anyModelKey`: nil in queues whose `settings` have Keep Unchanged Pixels on for
+    /// every model.
+    var keepUnchangedPixelsForAnyModel: Bool? = true
   }
 
   /// One of a job's moodboard references (`Ref2VAReferences.BoardEntry`).
@@ -297,8 +300,10 @@ nonisolated enum SavedQueue {
         ImageLoader.image(at: folder.appending(path: "\(entry.id)-moodboard-\(index).png"))
           .map { GenerationEngine.Reference(image: $0, weight: weight) }
       }
+      let settings = entry.keepUnchangedPixelsForAnyModel == nil
+        ? Snapback.legacySettings(entry.settings, model: entry.model) : entry.settings
       return Job(
-        model: entry.model, settings: entry.settings, entry: entry, canvas: canvas, mask: mask,
+        model: entry.model, settings: settings, entry: entry, canvas: canvas, mask: mask,
         mergeSource: mergeSource, moodboard: moodboard)
     }
     try? FileManager.default.removeItem(at: folder)

@@ -65,7 +65,7 @@ nonisolated struct RemoteBackend: GenerationBackend {
       try await submit(request, job: job, progress: progress)
       let ready = try await waitForResult(job: job, updates: updates, progress: progress)
       let output = try await collect(job: job, ready: ready, acknowledges: acknowledges, progress: progress)
-      return await keepingUnchangedPixels(output, of: request)
+      return await Self.keepingUnchangedPixels(output, of: request, ready: ready)
     } onCancel: {
       // Goes out on its own: this task is what's being cancelled.
       Task { try? await client.request(.cancel(jobID: job)) }
@@ -94,7 +94,7 @@ nonisolated struct RemoteBackend: GenerationBackend {
       default: ready = try await waitForResult(job: job, updates: updates, progress: progress)
       }
       let output = try await collect(job: job, ready: ready, acknowledges: false, progress: progress)
-      return await keepingUnchangedPixels(output, of: request)
+      return await Self.keepingUnchangedPixels(output, of: request, ready: ready)
     } onCancel: {
       Task { try? await client.request(.cancel(jobID: job)) }
     }
@@ -215,22 +215,22 @@ nonisolated struct RemoteBackend: GenerationBackend {
     return configuration
   }
 
-  /// Whether a server with `features` puts back a job's unchanged pixels itself: one with
-  /// `RemoteProtocol.keepUnchangedPixelsFeature` for any model, an older one for Ideogram 4.6 dev.
-  static func keepsUnchangedPixels(features: Set<String>, model: String) -> Bool {
-    features.contains(RemoteProtocol.keepUnchangedPixelsFeature) || Ideogram46.isIdeogram46(model)
+  /// Whether the server put back a job's unchanged pixels itself, as its `ready` event says: one
+  /// with `RemoteProtocol.keepUnchangedPixelsFeature` says so; an older one does it for Ideogram 4.6
+  /// dev only.
+  static func serverKeptUnchangedPixels(_ ready: RemoteJobEvent, model: String) -> Bool {
+    ready.keptUnchangedPixels == true || Ideogram46.isIdeogram46(model)
   }
 
   /// `output` as the server made it, or with its unchanged pixels put back here
-  /// (`Snapback.keepingUnchangedPixels`) when the job asks for it and the server doesn't do it. A
-  /// server that can't be asked counts as an older one: the result is already here, and putting
-  /// back pixels a second time changes little.
-  private func keepingUnchangedPixels(
-    _ output: GenerationEngine.Output, of request: GenerationEngine.Request
+  /// (`Snapback.keepingUnchangedPixels`) when the job asks for it and the server didn't do it.
+  static func keepingUnchangedPixels(
+    _ output: GenerationEngine.Output, of request: GenerationEngine.Request, ready: RemoteJobEvent
   ) async -> GenerationEngine.Output {
-    guard Snapback.applies(request), !output.isVideo, let frame = output.frames.first else { return output }
-    let features = (try? await catalog().features) ?? []
-    guard !Self.keepsUnchangedPixels(features: features, model: request.model), let kept = await Self.keptUnchangedPixels(ImageTensor.rgb(frame), of: request) else { return output }
+    guard Snapback.applies(request), !output.isVideo, let frame = output.frames.first,
+          !serverKeptUnchangedPixels(ready, model: request.model),
+          let kept = await keptUnchangedPixels(ImageTensor.rgb(frame), of: request)
+    else { return output }
     var output = output
     output.frames[0] = kept
     return output

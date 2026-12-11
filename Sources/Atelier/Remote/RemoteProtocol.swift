@@ -59,9 +59,9 @@ nonisolated enum RemoteProtocol {
   /// client refuses such a job up front (`RemoteBackend.submit`).
   static let vaeFeature = "vae"
   /// Runs Keep Unchanged Pixels (the settings' `keepUnchangedPixels`, `Snapback`) for any model
-  /// when the job says so (`RemoteJobRequest.keepsUnchangedPixels`). A server without it runs it for
-  /// Ideogram 4.6 dev only, so the client applies it to the result for other models
-  /// (`RemoteBackend.keepingUnchangedPixels`).
+  /// when the job says so (`RemoteJobRequest.keepsUnchangedPixels`), and says it did on the result
+  /// (`RemoteJobEvent.keptUnchangedPixels`). A server without it runs it for Ideogram 4.6 dev only,
+  /// so the client applies it to the result for other models (`RemoteBackend.keepingUnchangedPixels`).
   static let keepUnchangedPixelsFeature = "keep-unchanged-pixels"
 }
 
@@ -254,6 +254,10 @@ nonisolated struct RemoteJobEvent: Codable, Hashable, Sendable {
   var resultIsClip: Bool?
   /// `failed`: why.
   var message: String?
+  /// `ready`, from servers with `RemoteProtocol.keepUnchangedPixelsFeature`: the result has Keep
+  /// Unchanged Pixels as the job asked for it. Older servers apply it for Ideogram 4.6 dev only, and
+  /// leave this out.
+  var keptUnchangedPixels: Bool?
 }
 
 nonisolated enum RemoteMessage: Codable, Sendable {

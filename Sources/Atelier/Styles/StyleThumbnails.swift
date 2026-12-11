@@ -11,6 +11,9 @@ nonisolated struct ThumbnailSource: Codable, Sendable {
   var seed: UInt32?
   /// The settings in the history dump format (`JSONValue.fields(of:)`).
   var settings: [String: JSONValue]
+  /// `Snapback.anyModelKey`: nil in thumbnails whose `settings` have Keep Unchanged Pixels on for
+  /// every model.
+  var keepUnchangedPixelsForAnyModel: Bool? = true
 
   init(prompt: String, negativePrompt: String, model: String?, seed: UInt32?, settings: [String: JSONValue]) {
     self.prompt = prompt
@@ -27,7 +30,8 @@ nonisolated struct ThumbnailSource: Codable, Sendable {
   }
 
   var metadata: ImageMetadata.Settings {
-    ImageMetadata.Settings(
+    let settings = keepUnchangedPixelsForAnyModel == nil ? Snapback.legacySettings(settings, model: model) : settings
+    return ImageMetadata.Settings(
       prompt: prompt, negativePrompt: negativePrompt,
       pasted: DrawThingsJSON.Pasted(dump: settings, model: model, seed: seed))
   }

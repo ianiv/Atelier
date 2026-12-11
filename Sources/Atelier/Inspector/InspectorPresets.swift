@@ -444,6 +444,7 @@ enum DrawThingsJSON {
     }
     if let model { json["model"] = .string(model) }
     if let seed { json["seed"] = .number(Double(seed)) }
+    if values["keepUnchangedPixels"] != nil { json[Snapback.anyModelKey] = .bool(true) }
     return try? LayoutStore.encoder.encode(json)
   }
 
@@ -499,7 +500,8 @@ enum DrawThingsJSON {
     }
     var model: String?
     if case .string(let file)? = json["model"], !file.isEmpty { model = file }
-    return Pasted(dump: known, model: model, seed: seed)
+    let current = json[Snapback.anyModelKey] == nil ? Snapback.legacySettings(known, model: model) : known
+    return Pasted(dump: current, model: model, seed: seed)
   }
 
   /// Presets from a file: an Atelier preset, or what Draw Things exports and keeps in

@@ -342,8 +342,9 @@ struct SettingRow: View {
 
   var body: some View {
     let hint = descriptor.hint?(model)
+    let screenNote = descriptor.screenNote?(model)
     VStack(alignment: .leading, spacing: 0) {
-      control.disabled(descriptor.hasNoEffect(model.traits))
+      control.disabled(descriptor.hasNoEffect(model.traits) || screenNote != nil)
       if let hint {
         // Under the row, as Frames shows its seconds beside it.
         Text(hint.text)
@@ -355,7 +356,7 @@ struct SettingRow: View {
           .accessibilityValue(hint.help)
       }
     }
-    .help(hint.map { help + " " + $0.help } ?? help)
+    .help([help, screenNote, hint?.help].compactMap(\.self).joined(separator: " "))
     .contextMenu { SettingContextMenu(descriptor: descriptor) }
   }
 

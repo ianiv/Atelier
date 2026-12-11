@@ -314,6 +314,21 @@ nonisolated enum ModelDefaults {
     return settings
   }
 
+  /// `settings` carried over to a model's freshly loaded defaults (`recommended`), with what goes
+  /// with the model put back to its own when the model changed: the scheduler, since one picked
+  /// for a model's own sampler and steps rarely suits the next, and Keep Unchanged Pixels, which
+  /// is on only for the models whose own pipeline runs it. Reloading the same model (its folders
+  /// or Run on changed) keeps them.
+  static func afterLoad(
+    _ settings: PipelineConfiguration, recommended: PipelineConfiguration, modelChanged: Bool
+  ) -> PipelineConfiguration {
+    guard modelChanged else { return settings }
+    var settings = settings
+    settings.scheduler = recommended.scheduler
+    settings.keepUnchangedPixels = recommended.keepUnchangedPixels
+    return settings
+  }
+
   /// Whether Keep Unchanged Pixels starts on for `model`: for Ideogram 4.6 dev, whose pipeline
   /// runs snapback by default. Other models start with it off; some shift or rescale what they
   /// edit by a pixel or two (Qwen Image Edit), which putting pixels back would double.

@@ -704,6 +704,12 @@ final class RemoteServer {
     .modelDefaults(settings: JSONValue.fields(of: try await defaults(for: model)))
   }
 
+  /// Keep Unchanged Pixels for a device's job: as it asks (`RemoteJobRequest.keepsUnchangedPixels`),
+  /// or from an older client, whose settings have it on for every model, for Ideogram 4.6 dev only.
+  nonisolated static func keepsUnchangedPixels(requested: Bool?, settings: Bool, model: String) -> Bool {
+    requested ?? (settings && Ideogram46.isIdeogram46(model))
+  }
+
   /// Takes a device's registered job into this machine's queue (`RemoteJobStore.registerJob`).
   func submit(job: UUID, request: RemoteJobRequest, device: UUID) async throws {
     let store = store
@@ -716,8 +722,8 @@ final class RemoteServer {
         ? try await RemoteBackend.blankConfiguration(for: request.model)
         : try await defaults(for: request.model)
       SettingsRegistry.apply(dump: request.settings, to: &configuration)
-      configuration.keepUnchangedPixels =
-        request.keepsUnchangedPixels ?? (configuration.keepUnchangedPixels && Ideogram46.isIdeogram46(request.model))
+      configuration.keepUnchangedPixels = Self.keepsUnchangedPixels(
+        requested: request.keepsUnchangedPixels, settings: configuration.keepUnchangedPixels, model: request.model)
       // A reference video is 17 n + 5 frames, no more than the video to make, so a list of any
       // other length is refused before anything is decoded. Bounded too, as the decoded frames are
       // kept until the tensor is made.
@@ -998,7 +1004,10 @@ final class RemoteServer {
         guard let url = await store.resultDestination(job) else { return }
         do {
           let (size, hash) = try await RemoteResultFile.write(output, to: url)
-          await store.post(RemoteJobEvent(jobID: job, state: .ready, resultSize: size, resultHash: hash, resultIsClip: output.isVideo))
+          await store.post(
+            RemoteJobEvent(
+              jobID: job, state: .ready, resultSize: size, resultHash: hash, resultIsClip: output.isVideo,
+              keptUnchangedPixels: true))
         } catch {
           await store.post(RemoteJobEvent(jobID: job, state: .failed, message: error.localizedDescription))
         }
