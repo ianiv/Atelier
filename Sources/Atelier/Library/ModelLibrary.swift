@@ -1685,12 +1685,23 @@ final class ModelLibrary {
   func registerConverted(
     loRA file: String, in directory: URL, version: ModelVersion, alsoVersions: [String] = [], trainedFor: String? = nil
   ) throws {
+    let origin = Self.origin(of: file, .lora, else: "listed")
+    try Self.editRegistry(in: directory) {
+      try Self.listConverted(loRA: file, version: version, alsoVersions: alsoVersions, trainedFor: trainedFor, origin: origin, in: &$0)
+    }
+  }
+
+  /// `registerConverted(loRA:)`'s change to a folder's Atelier file: the LoRA's entry, replacing
+  /// any for its file and with exactly the versions given (checked, as every write is).
+  nonisolated static func listConverted(
+    loRA file: String, version: ModelVersion, alsoVersions: [String], trainedFor: String?, origin: String,
+    in registry: inout RegistryFile
+  ) throws {
     let name = (file as NSString).deletingPathExtension
-    try register(
-      LoRAZoo.Specification(name: name, file: file, prefix: "", version: version, isLoHa: false),
-      alsoVersions: LoRAVersions.alsoVersions(primary: version.rawValue, raw: alsoVersions),
-      trainedFor: LoRAVersions.trainedFor(primary: version.rawValue, raw: trainedFor), in: directory,
-      origin: Self.origin(of: file, .lora, else: "listed"))
+    let entry = try ModelRegistry.entry(LoRAZoo.Specification(name: name, file: file, prefix: "", version: version, isLoHa: false))
+    registry.upsert(
+      entry, .lora, alsoVersions: LoRAVersions.alsoVersions(primary: version.rawValue, raw: alsoVersions),
+      trainedFor: .some(LoRAVersions.trainedFor(primary: version.rawValue, raw: trainedFor)), origin: origin)
   }
 
   /// `template` as the entry for `file`, without what describes only the template's own model.
@@ -1889,9 +1900,9 @@ final class ModelLibrary {
       var linkFolders = Set<URL>()
       while let item = importing.first {
         do {
-          try await importLoRA(
-            item, version: forced ?? item.version, isBothH3: choice.map { !$0.also.isEmpty } ?? item.isBothH3,
-            trainedFor: choice.map(\.trainedFor) ?? item.trainedFor)
+          let plan = LoRAVersions.importPlan(
+            choice: choice, version: item.version, isBothH3: item.isBothH3, trainedFor: item.trainedFor)
+          try await importLoRA(item, version: plan.version, isBothH3: plan.isBothH3, trainedFor: plan.trainedFor)
           if let folder = item.ownedFolder {
             Self.recordImport(of: item.source.lastPathComponent, in: folder)
             linkFolders.insert(folder)
@@ -2067,7 +2078,7 @@ final class ModelLibrary {
       LoRAZoo.Specification(
         name: name, file: file, prefix: item.prefix, version: detected,
         isLoHa: isLoHa, modifier: isEdit && detected == .mossImage ? .kontext : nil),
-      alsoVersions: also, trainedFor: trainedFor, in: folder, origin: "imported")
+      alsoVersions: also, trainedFor: .some(trainedFor), in: folder, origin: "imported")
     succeeded = true
   }
 
@@ -2106,11 +2117,10 @@ final class ModelLibrary {
   }
 
   /// Lists `specification` in `directory`'s Atelier file, replacing the entry for its file but
-  /// keeping that entry's Atelier keys, and gives the running engine the change. `alsoVersions`,
-  /// when given, replaces its `LoRAVersions.key`, and `LoRAVersions.trainedForKey` with
-  /// `trainedFor`.
+  /// keeping that entry's Atelier keys, and gives the running engine the change. `alsoVersions`
+  /// and `trainedFor`, when given, replace its `LoRAVersions.key` and `LoRAVersions.trainedForKey`.
   private func register(
-    _ specification: LoRAZoo.Specification, alsoVersions: [String]? = nil, trainedFor: String? = nil, in directory: URL,
+    _ specification: LoRAZoo.Specification, alsoVersions: [String]? = nil, trainedFor: String?? = nil, in directory: URL,
     origin: String
   ) throws {
     let entry = try ModelRegistry.entry(specification)

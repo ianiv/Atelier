@@ -116,6 +116,18 @@ nonisolated enum LoRAVersions {
     return ModelVersion(rawValue: choice).map { ($0, [], nil) }
   }
 
+  /// What one file of a LoRA import is converted and listed as: with a picker `choice`
+  /// (`importChoice`), exactly that, whatever the file's header said; else what the header or the
+  /// MiniMax H3 question gave (`version`, `isBothH3`, `trainedFor`), the engine detecting the family
+  /// when `version` is nil.
+  static func importPlan(
+    choice: (version: ModelVersion, also: [String], trainedFor: String?)?, version: ModelVersion?, isBothH3: Bool,
+    trainedFor: String?
+  ) -> (version: ModelVersion?, isBothH3: Bool, trainedFor: String?) {
+    guard let choice else { return (version, isBothH3, trainedFor) }
+    return (choice.version, !choice.also.isEmpty, choice.trainedFor)
+  }
+
   /// Which of `trainedForValues` the model `file` is, on this device or a server
   /// (`RemoteModelTraits`); nil for a model that isn't Ideogram 4.
   static func ideogramVersion(ofModel file: String) -> String? {

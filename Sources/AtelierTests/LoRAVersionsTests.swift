@@ -359,10 +359,59 @@ struct LoRAVersionsTests {
       try ModelRegistry.edit(folder: folder) { $0.upsert(renamed, .lora, alsoVersions: [], trainedFor: tag40) }
       file = try #require(try ModelRegistry.read(folder: folder))
       #expect(ModelRegistry.decodeLoRAs(file.loras).map { $0?.trainedFor } == [tag40])
+      // Other versions given without it leave it alone; `.some(nil)` removes it.
       try ModelRegistry.edit(folder: folder) { $0.upsert(renamed, .lora, alsoVersions: []) }
+      file = try #require(try ModelRegistry.read(folder: folder))
+      #expect(file.loras[0][LoRAVersions.trainedForKey] == .string(tag40))
+      try ModelRegistry.edit(folder: folder) { $0.upsert(renamed, .lora, trainedFor: .some(nil)) }
       file = try #require(try ModelRegistry.read(folder: folder))
       #expect(file.loras[0][LoRAVersions.trainedForKey] == nil)
     }
+  }
+
+  /// Draw Things import's listing of a converted LoRA (`ModelLibrary.listConverted`, which
+  /// `registerConverted(loRA:)` writes), from its Model Family choices.
+  @Test func listingAConvertedLoRASetsAndClearsTheTrainedVersion() throws {
+    try withTestFolder { folder in
+      func list(_ choice: String) throws -> RegistryFile {
+        let picked = try #require(LoRAVersions.importChoice(choice))
+        try ModelRegistry.edit(folder: folder) {
+          try ModelLibrary.listConverted(
+            loRA: "weird_lora_f16.ckpt", version: picked.version, alsoVersions: picked.also, trainedFor: picked.trainedFor,
+            origin: "listed", in: &$0)
+        }
+        return try #require(try ModelRegistry.read(folder: folder))
+      }
+      var file = try list(tag46)
+      #expect(file.loras.count == 1)
+      #expect(file.loras[0]["version"] == .string(ideogram))
+      #expect(file.loras[0][LoRAVersions.trainedForKey] == .string(tag46))
+      #expect(ModelRegistry.decodeLoRAs(file.loras).map { $0?.trainedFor } == [tag46])
+      // Listed again as Ideogram 4.0 and 4.6 dev: the same entry, untagged.
+      file = try list(ideogram)
+      #expect(file.loras.count == 1)
+      #expect(file.loras[0][LoRAVersions.trainedForKey] == nil)
+      #expect(ModelRegistry.decodeLoRAs(file.loras).map { $0?.trainedFor } == [nil])
+      // A tag for another family is never written.
+      file = try list(tag40)
+      #expect(file.loras[0][LoRAVersions.trainedForKey] == .string(tag40))
+      file = try list(ModelVersion.zImage.rawValue)
+      #expect(file.loras[0][LoRAVersions.trainedForKey] == nil)
+    }
+  }
+
+  /// `runImports`' plan for each file: a picked family wins over what the header said.
+  @Test func aPickedFamilyOverridesTheHeadersTag() {
+    let plain = LoRAVersions.importChoice(ideogram)
+    let forced = LoRAVersions.importPlan(choice: plain, version: nil, isBothH3: false, trainedFor: tag46)
+    #expect(forced.version == .ideogram4 && forced.trainedFor == nil && !forced.isBothH3)
+    let new = LoRAVersions.importPlan(choice: LoRAVersions.importChoice(tag46), version: nil, isBothH3: false, trainedFor: tag40)
+    #expect(new.version == .ideogram4 && new.trainedFor == tag46)
+    let both = LoRAVersions.importPlan(choice: LoRAVersions.importChoice(LoRAVersions.bothChoice), version: .minimaxH3Image, isBothH3: false, trainedFor: nil)
+    #expect(both.version == .minimaxH3 && both.isBothH3)
+    // Detect automatically: the header's tag, the family left to the engine.
+    let detected = LoRAVersions.importPlan(choice: nil, version: nil, isBothH3: false, trainedFor: tag46)
+    #expect(detected.version == nil && detected.trainedFor == tag46)
   }
 
   @Test func olderServersLoRAsFitBothVersions() throws {

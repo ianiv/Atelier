@@ -73,10 +73,11 @@ nonisolated struct RegistryFile: Hashable, Sendable {
 
   /// Puts `entry` in place of the one for its file, or adds it. The old entry's `atelier_` keys
   /// stay unless `entry` sets them; `alsoVersions`, when given, replaces `LoRAVersions.key` (an
-  /// empty list removes it) and `LoRAVersions.trainedForKey` with `trainedFor` (nil removes it),
-  /// and `origin`, when given, sets `ModelRegistry.originKey`.
+  /// empty list removes it), `trainedFor`, when given, replaces `LoRAVersions.trainedForKey`
+  /// (`.some(nil)` removes it), and `origin`, when given, sets `ModelRegistry.originKey`.
   mutating func upsert(
-    _ entry: JSONValue, _ kind: ModelRegistry.Kind, alsoVersions: [String]? = nil, trainedFor: String? = nil, origin: String? = nil
+    _ entry: JSONValue, _ kind: ModelRegistry.Kind, alsoVersions: [String]? = nil, trainedFor: String?? = nil,
+    origin: String? = nil
   ) {
     guard var fields = entry.object, let file = entry.file else { return }
     var list = entries(kind)
@@ -88,8 +89,8 @@ nonisolated struct RegistryFile: Hashable, Sendable {
     }
     if let alsoVersions {
       fields[LoRAVersions.key] = alsoVersions.isEmpty ? nil : .array(alsoVersions.map(JSONValue.string))
-      fields[LoRAVersions.trainedForKey] = trainedFor.map(JSONValue.string)
     }
+    if let trainedFor { fields[LoRAVersions.trainedForKey] = trainedFor.map(JSONValue.string) }
     if let origin { fields[ModelRegistry.originKey] = .string(origin) }
     if let index {
       list[index] = .object(fields)
