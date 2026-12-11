@@ -32,11 +32,13 @@ nonisolated enum LoRAVersions {
   /// LoRA import sheet's Model family, Draw Things import's Model Family). Not a `ModelVersion`.
   static let bothChoice = "atelier_minimax_h3_image_and_video"
 
-  /// A LoRA entry as Atelier reads it: the engine's fields and the other versions it's
-  /// listed for, already checked (`alsoVersions(primary:raw:)`).
+  /// A LoRA entry as Atelier reads it: the engine's fields, the other versions it's listed for and
+  /// the Ideogram 4 version it was trained for, already checked (`alsoVersions(primary:raw:)`,
+  /// `trainedFor(primary:raw:)`).
   struct Entry {
     var specification: LoRAZoo.Specification
     var also: [String] = []
+    var trainedFor: String?
   }
 
   /// The other versions a LoRA of `primary` is listed for, from its entry's `key` (`raw`, as
@@ -62,12 +64,85 @@ nonisolated enum LoRAVersions {
     return primary
   }
 
-  /// The family name shown for a LoRA listed for `primary` and `also`.
-  static func familyName(primary: String, also: [String]) -> String {
+  /// The family name shown for a LoRA listed for `primary` and `also`, trained for `trainedFor`.
+  static func familyName(primary: String, also: [String], trainedFor: String? = nil) -> String {
+    if let trainedFor = self.trainedFor(primary: primary, raw: trainedFor) {
+      return familyName(trainedFor: trainedFor)
+    }
     if !also.isEmpty, Set([primary] + also) == Set([h3Both.primary] + h3Both.also) {
       return "MiniMax H3 Image and Video"
     }
     return ([primary] + also).map(ModelLibrary.familyName).joined(separator: " and ")
+  }
+
+  // MARK: - Ideogram 4.0 and 4.6 dev
+
+  /// Ideogram 4.0 and Ideogram 4.6 dev are one `ModelVersion` to the engine (`.ideogram4`; 4.6 is
+  /// told apart by its `.kontext` modifier, `Ideogram46`), whose LoRA importer converts LoRAs for
+  /// both the same way, and whose `LocalImageGenerator` filter applies a LoRA to either. A LoRA
+  /// trained on one changes the other's pictures in ways nobody trained for, so Atelier's own key
+  /// on its entry names the version it was trained for, and Atelier offers it only for that one
+  /// and leaves it out of runs of the other (`skipped`). A LoRA without the key fits both.
+  static let trainedForKey = "atelier_trained_for"
+  static let ideogram40 = "ideogram_4.0"
+  static let ideogram46 = "ideogram_4.6"
+  /// The values `trainedForKey` may hold, which are also the import pickers' tags for them: not
+  /// `ModelVersion` raw values, like `bothChoice`.
+  static let trainedForValues = [ideogram40, ideogram46]
+
+  /// The Ideogram 4 version a LoRA of `primary` was trained for, from its entry's `trainedForKey`
+  /// (`raw`, as decoded): one of `trainedForValues`, and only for an Ideogram 4 LoRA, else none.
+  /// The key comes from a file anyone can edit.
+  static func trainedFor(primary: String, raw: Any?) -> String? {
+    guard primary == ModelVersion.ideogram4.rawValue, let raw = raw as? String, trainedForValues.contains(raw) else { return nil }
+    return raw
+  }
+
+  /// The family name of a `trainedForValues` value; what a model of that version offers its LoRAs
+  /// under too (`ModelLibrary.loraFamilies`).
+  static func familyName(trainedFor: String) -> String {
+    trainedFor == ideogram46 ? "Ideogram 4.6 dev" : "Ideogram 4.0"
+  }
+
+  /// The name of an untagged Ideogram 4 LoRA's family in the import pickers: it fits both.
+  static let ideogramBothName = "Ideogram 4.0 and 4.6 dev"
+
+  /// What a LoRA import picker's choice (`ModelLibrary.loraFamilyChoices`) imports a LoRA as: a
+  /// family's `ModelVersion` raw value as that family, `bothChoice` as MiniMax H3 video also listed
+  /// for H3 Image, one of `trainedForValues` as Ideogram 4 trained for that version.
+  static func importChoice(_ choice: String) -> (version: ModelVersion, also: [String], trainedFor: String?)? {
+    if choice == bothChoice { return ModelVersion(rawValue: h3Both.primary).map { ($0, h3Both.also, nil) } }
+    if trainedForValues.contains(choice) { return (.ideogram4, [], choice) }
+    return ModelVersion(rawValue: choice).map { ($0, [], nil) }
+  }
+
+  /// Which of `trainedForValues` the model `file` is, on this device or a server
+  /// (`RemoteModelTraits`); nil for a model that isn't Ideogram 4.
+  static func ideogramVersion(ofModel file: String) -> String? {
+    guard RemoteModelTraits.version(of: file) == .ideogram4 else { return nil }
+    return Ideogram46.isIdeogram46(file) ? ideogram46 : ideogram40
+  }
+
+  /// The LoRAs of `loras` (files) a run leaves out: those trained for an Ideogram 4 version
+  /// (`trainedFor`) when the run's model or refiner is Ideogram 4 (`model`, `refiner`:
+  /// `ideogramVersion(ofModel:)`) and neither is that version. With no Ideogram 4 model in the run
+  /// the engine's own filter already skips them. In `loras`' order, without repeats.
+  static func skipped(loras: [String], trainedFor: (String) -> String?, model: String?, refiner: String?) -> [String] {
+    guard model != nil || refiner != nil else { return [] }
+    var seen = Set<String>()
+    return loras.filter { file in
+      guard seen.insert(file).inserted, let version = trainedFor(file) else { return false }
+      return version != model && version != refiner
+    }
+  }
+
+  /// `skipped` for a run of `model` with `refiner`, from this device's lists as last loaded
+  /// (`load`), so a server goes by its own.
+  @MainActor static func skipped(model: String, refiner: String?, loras: [String]) -> [String] {
+    guard !trained.isEmpty else { return [] }
+    return skipped(
+      loras: loras, trainedFor: { trained[$0] }, model: ideogramVersion(ofModel: model),
+      refiner: refiner.flatMap(ideogramVersion(ofModel:)))
   }
 
   // MARK: - The engine's entries
@@ -77,12 +152,15 @@ nonisolated enum LoRAVersions {
   @MainActor private static var listed: [String: Entry] = [:]
   /// The version `prepare` set in `LoRAZoo.overrideMapping` for each file it set.
   @MainActor private static var overridden: [String: String] = [:]
+  /// The Ideogram 4 version each listed LoRA trained for one was trained for, by file.
+  @MainActor private static var trained: [String: String] = [:]
 
   /// Takes the LoRAs `ModelLibrary.applyRegistries` listed. Only the table changes: that can happen
   /// during a run (an import, a rename, Refresh), while the engine reads `LoRAZoo.overrideMapping`,
   /// so the engine's entries are brought up to date by the next `prepare`, between runs.
   @MainActor static func load(_ entries: [Entry]) {
     listed = Dictionary(entries.filter { !$0.also.isEmpty }.map { ($0.specification.file, $0) }) { first, _ in first }
+    trained = Dictionary(entries.compactMap { entry in entry.trainedFor.map { (entry.specification.file, $0) } }) { first, _ in first }
   }
 
   /// Before a run of `model` with `refiner` and `loras` (files): points the engine's entry for

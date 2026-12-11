@@ -376,8 +376,8 @@ final class DrawThingsImporter {
   }
 
   /// The families a converted file can be listed under: for a model, those with a catalog model to
-  /// start from; for a LoRA, every family, since it needs nothing else, and Both for MiniMax H3
-  /// (`LoRAVersions.bothChoice`).
+  /// start from; for a LoRA, every family, since it needs nothing else, Both for MiniMax H3
+  /// (`LoRAVersions.bothChoice`) and each Ideogram 4 version (`ModelLibrary.loraFamilyChoices`).
   func familyChoices(for file: DrawThingsContents.UnmatchedFile) -> [(version: String, name: String)] {
     file.isLoRA ? ModelLibrary.loraFamilyChoices : ModelLibrary.families.filter { templates[$0.version] != nil }
   }
@@ -493,14 +493,15 @@ final class DrawThingsImporter {
     var failed: [String] = []
     for file in unmatched where canList(file, create: create) {
       guard let family = families[file.url] else { continue }
-      let isBoth = file.isLoRA && family == LoRAVersions.bothChoice
-      guard let version = ModelVersion(rawValue: isBoth ? LoRAVersions.h3Both.primary : family) else { continue }
       let folder = file.url.deletingLastPathComponent()
       do {
         if file.isLoRA {
-          try library.registerConverted(loRA: file.name, in: folder, version: version, alsoVersions: isBoth ? LoRAVersions.h3Both.also : [])
-        } else if let template = templates[family] {
-          try library.registerConverted(file: file.name, in: folder, template: template)
+          guard let choice = LoRAVersions.importChoice(family) else { continue }
+          try library.registerConverted(
+            loRA: file.name, in: folder, version: choice.version, alsoVersions: choice.also, trainedFor: choice.trainedFor)
+        } else {
+          guard ModelVersion(rawValue: family) != nil else { continue }
+          if let template = templates[family] { try library.registerConverted(file: file.name, in: folder, template: template) }
         }
         listed.append(file.name)
       } catch {

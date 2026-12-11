@@ -61,10 +61,12 @@ struct LoRAEditor: View {
 
   /// LoRA families the engine applies with the selected model (and refiner); it skips others.
   private var compatibleFamilies: Set<String> {
-    let refiner = model.settings?.refinerModel.flatMap { file in
+    let refinerFile = model.settings?.refinerModel
+    let refiner = refinerFile.flatMap { file in
       model.availableModels.first { $0.file == file }?.version
     }
-    return ModelLibrary.loraFamilies(forModel: model.selectedModelInfo?.version, refiner: refiner)
+    return ModelLibrary.loraFamilies(
+      forModel: model.selectedModelInfo?.version, file: model.selectedModel, refiner: refiner, refinerFile: refinerFile)
   }
 
   private func write(_ items: [Item], undo: Bool = true) {

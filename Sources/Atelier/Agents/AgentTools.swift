@@ -136,7 +136,7 @@ final class AgentTools {
       "name": "list_loras",
       "title": "List LoRAs",
       "description":
-        "Lists the LoRAs downloaded on this Mac: file (for generate's settings.loras), name, version (the model family it's for, named as list_models names them), versions (every family it applies to: a MiniMax H3 LoRA can be for both H3 Image and H3 video), prefix and trigger_words (words to put in the prompt), default_weight and weight_range ([lower, upper]). With model, only the LoRAs the engine applies to that model (it skips any other), by the model's own family: a refiner's isn't counted. When the model's family isn't known, every LoRA is listed and note says so.",
+        "Lists the LoRAs downloaded on this Mac: file (for generate's settings.loras), name, version (the model family it's for, named as list_models names them), versions (every family it applies to: a MiniMax H3 LoRA can be for both H3 Image and H3 video; an Ideogram 4 LoRA trained for one version lists only Ideogram 4.0 or Ideogram 4.6 dev and applies only to models of that version, while one that lists Ideogram 4 fits both), prefix and trigger_words (words to put in the prompt), default_weight and weight_range ([lower, upper]). With model, only the LoRAs the engine applies to that model (it skips any other), by the model's own family: a refiner's isn't counted. When the model's family isn't known, every LoRA is listed and note says so.",
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -809,7 +809,7 @@ final class AgentTools {
       if create.models.isEmpty { await create.refreshModelList() }
       let model = try resolveModel(name)
       if let family = create.models.first(where: { $0.file == model })?.version {
-        compatible = ModelLibrary.loraFamilies(forModel: family)
+        compatible = ModelLibrary.loraFamilies(forModel: family, file: model)
       } else {
         note = "\(model)'s family isn't known, so every LoRA is listed; the engine skips any that doesn't fit it."
       }
@@ -954,12 +954,21 @@ final class AgentTools {
     // The moodboard audio files get copies of the job's own, as Generate's do
     // (`CreateModel.snapshotBoardAudio`), so the job doesn't depend on the agent's files.
     guard create.snapshotBoardAudio(&request) else { throw ToolError("Couldn't copy an audio file for the job.") }
+    var extra: [String: Any] = labels.isEmpty ? [:] : ["labels": labels]
+    // Where `run` sends it: this Mac for its own models, else where Create runs.
+    let catalog = create.models.contains { $0.file == model } ? create.library?.loras ?? [] : loraCatalog
+    if let note = Self.skippedLoRANote(
+      loras: configuration.loras.compactMap(\.file), model: model, refiner: configuration.refinerModel, catalog: catalog, ran: true)
+    {
+      notes.append(note)
+      extra["note"] = note
+    }
 
     let summary = String(prompt.prefix(60))
     let (item, savedIn) = try await run(request, summary: summary, progress: progress)
     return try await result(
       of: item, in: savedIn, model: model, configuration: configuration, seed: seed, summary: summary, notes: notes,
-      arguments: arguments, extra: labels.isEmpty ? [:] : ["labels": labels])
+      arguments: arguments, extra: extra)
   }
 
   /// generate's `audio`: a path, or for MiniMax H3 Ref2VA a list of up to
@@ -1370,6 +1379,10 @@ final class AgentTools {
     let region = request.merge?.placement.cropRect ?? create.canvasPlacement?.cropRect
     let merged = request.merge != nil
 
+    let skippedNote = Self.skippedLoRANote(
+      loras: request.configuration.loras.compactMap(\.file), model: model, refiner: request.configuration.refinerModel,
+      catalog: loraCatalog, ran: true)
+
     let summary = String(request.prompt.prefix(60))
     let (item, returned) = try await run(request, target: create.runTarget, summary: summary, progress: progress)
     let savedIn = reopened(returned)
@@ -1395,15 +1408,19 @@ final class AgentTools {
     if let selectionNote { notes.append(selectionNote) }
     if merged { notes.append("Merged into the whole image (\(size["width"]!)×\(size["height"]!)).") }
     if let parent { notes.append("It follows history step \(parent.id.logicalTime).") }
+    var structured: [String: Any] = [
+      "parent_history_step": parent?.id.logicalTime ?? NSNull(), "merged": merged,
+      "selection_added": selectionAdded, "selection_undo_step": selectionStep ?? NSNull(),
+      "canvas_size": size,
+      "region": region.map(Self.json) ?? NSNull(),
+    ]
+    if let skippedNote {
+      notes.append(skippedNote)
+      structured["note"] = skippedNote
+    }
     return try await result(
       of: item, in: savedIn, model: model, configuration: request.configuration, seed: seed, summary: summary, notes: notes,
-      arguments: arguments,
-      extra: [
-        "parent_history_step": parent?.id.logicalTime ?? NSNull(), "merged": merged,
-        "selection_added": selectionAdded, "selection_undo_step": selectionStep ?? NSNull(),
-        "canvas_size": size,
-        "region": region.map(Self.json) ?? NSNull(),
-      ])
+      arguments: arguments, extra: structured)
   }
 
   // MARK: - Jobs
@@ -1841,6 +1858,12 @@ final class AgentTools {
       }
     }
     if let merge = arguments["merge_into_image"] as? Bool { create.mergeIntoImage = merge }
+    if let settings = create.settings, let model = create.selectedModel,
+       let note = Self.skippedLoRANote(
+         loras: settings.loras.compactMap(\.file), model: model, refiner: settings.refinerModel, catalog: loraCatalog, ran: false)
+    {
+      notes.append(note)
+    }
 
     var result = createScreen()
     if !notes.isEmpty { result["notes"] = notes }
@@ -3661,6 +3684,33 @@ final class AgentTools {
       return ModelDefaults.hiddenModelParents[model.file] ?? model.file
     }
     throw ToolError("“\(name)” isn't a downloaded model. See list_models.")
+  }
+
+  /// The LoRAs a run on Create's Run on target can use, as its pickers offer them.
+  private var loraCatalog: [ModelLibrary.LoRA] {
+    create.library.map(create.availableLoRAs(in:)) ?? []
+  }
+
+  /// What an agent is told when a run of `model` with `refiner` leaves out some of `loras` for being
+  /// trained for the other Ideogram 4 version (`LoRAVersions.skipped`, which the engine applies),
+  /// with their names from `catalog`; nil when it leaves out none. `ran`: the run was made, rather
+  /// than set up on the Create screen.
+  nonisolated static func skippedLoRANote(
+    loras: [String], model: String, refiner: String?, catalog: [ModelLibrary.LoRA], ran: Bool
+  ) -> String? {
+    let modelVersion = LoRAVersions.ideogramVersion(ofModel: model)
+    let skipped = LoRAVersions.skipped(
+      loras: loras, trainedFor: { file in catalog.first { $0.file == file }?.trainedFor }, model: modelVersion,
+      refiner: refiner.flatMap(LoRAVersions.ideogramVersion(ofModel:)))
+    guard !skipped.isEmpty else { return nil }
+    let names = skipped.map { file in
+      catalog.first { $0.file == file }.map { "“\($0.name)” (\($0.file), trained for \($0.family))" } ?? file
+    }
+    let model = modelVersion.map(LoRAVersions.familyName(trainedFor:)).map { "\(model) (\($0))" } ?? model
+    let list = names.joined(separator: ", ")
+    return ran
+      ? "Ran without \(list): it doesn't fit \(model), so the run left it out. See list_loras with model."
+      : "\(list) doesn't fit \(model), so runs leave it out. See list_loras with model."
   }
 
   /// Mirrors `CreateModel.usesReferences`. ModelZoo only knows a community model's version once

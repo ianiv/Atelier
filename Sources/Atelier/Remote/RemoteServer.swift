@@ -652,7 +652,7 @@ final class RemoteServer {
     }
     let loras = (library?.loras ?? []).filter(\.isDownloaded).map {
       RemoteLoRAInfo(file: $0.file, name: $0.name, version: $0.version, prefix: $0.prefix, modifier: RemoteModelTraits.modifier(ofLoRA: $0.file).rawValue, weight: $0.weight,
-                     alsoVersions: $0.alsoVersions.isEmpty ? nil : $0.alsoVersions)
+                     alsoVersions: $0.alsoVersions.isEmpty ? nil : $0.alsoVersions, trainedFor: $0.trainedFor)
     }
     let upscalers = RemoteUpscalers(
       flashVSR: FlashVSRFiles.Variant.allCases.filter { FlashVSRFiles.installed($0) != nil },

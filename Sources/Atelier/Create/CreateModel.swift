@@ -103,7 +103,7 @@ final class CreateModel {
   func triggerWordSources(loras: [String], model: String?, refiner: String?) -> [TriggerWords.Source] {
     let catalog = library.map(availableLoRAs(in:)) ?? []
     let version = { (file: String?) in file.flatMap { file in self.availableModels.first { $0.file == file }?.version } }
-    let compatible = ModelLibrary.loraFamilies(forModel: version(model), refiner: version(refiner))
+    let compatible = ModelLibrary.loraFamilies(forModel: version(model), file: model, refiner: version(refiner), refinerFile: refiner)
     var seen = Set<String>()
     return loras.compactMap { file in
       guard seen.insert(file).inserted, let lora = catalog.first(where: { $0.file == file }) else { return nil }
@@ -244,10 +244,12 @@ final class CreateModel {
       },
       loras: catalog.loras.map {
         // Only its name, families and weight are read here: it lives on the server. The other
-        // versions it's for come from the server, so they're checked as a file's would be.
+        // versions it's for and the version it was trained for come from the server, so they're
+        // checked as a file's would be.
         ModelLibrary.LoRA(
           name: $0.name, file: $0.file, prefix: $0.prefix, version: $0.version, size: 1, source: .atelier(URL(filePath: "/")), weight: $0.weight,
-          alsoVersions: LoRAVersions.alsoVersions(primary: $0.version, raw: $0.alsoVersions))
+          alsoVersions: LoRAVersions.alsoVersions(primary: $0.version, raw: $0.alsoVersions),
+          trainedFor: LoRAVersions.trainedFor(primary: $0.version, raw: $0.trainedFor))
       },
       files: catalog.files, upscalers: catalog.upscalers, features: catalog.features, vaes: catalog.vaes)
     refreshVAEOffer()

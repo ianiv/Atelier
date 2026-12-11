@@ -45,7 +45,7 @@ extension ModelLibrary {
 
   /// The downloaded LoRAs that can be merged into `model`: made for its family.
   func mergeableLoRAs(for model: MediaGenerationResolvedModel) -> [LoRA] {
-    let families = Self.loraFamilies(forModel: model.version)
+    let families = Self.loraFamilies(forModel: model.version, file: model.file)
     return loras.filter { $0.isDownloaded && $0.fits(families) }
   }
 

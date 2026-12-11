@@ -73,8 +73,11 @@ nonisolated struct RegistryFile: Hashable, Sendable {
 
   /// Puts `entry` in place of the one for its file, or adds it. The old entry's `atelier_` keys
   /// stay unless `entry` sets them; `alsoVersions`, when given, replaces `LoRAVersions.key` (an
-  /// empty list removes it), and `origin`, when given, sets `ModelRegistry.originKey`.
-  mutating func upsert(_ entry: JSONValue, _ kind: ModelRegistry.Kind, alsoVersions: [String]? = nil, origin: String? = nil) {
+  /// empty list removes it) and `LoRAVersions.trainedForKey` with `trainedFor` (nil removes it),
+  /// and `origin`, when given, sets `ModelRegistry.originKey`.
+  mutating func upsert(
+    _ entry: JSONValue, _ kind: ModelRegistry.Kind, alsoVersions: [String]? = nil, trainedFor: String? = nil, origin: String? = nil
+  ) {
     guard var fields = entry.object, let file = entry.file else { return }
     var list = entries(kind)
     let index = list.firstIndex { $0.file == file }
@@ -85,6 +88,7 @@ nonisolated struct RegistryFile: Hashable, Sendable {
     }
     if let alsoVersions {
       fields[LoRAVersions.key] = alsoVersions.isEmpty ? nil : .array(alsoVersions.map(JSONValue.string))
+      fields[LoRAVersions.trainedForKey] = trainedFor.map(JSONValue.string)
     }
     if let origin { fields[ModelRegistry.originKey] = .string(origin) }
     if let index {
@@ -389,8 +393,9 @@ nonisolated enum ModelRegistry {
   }
 
   /// Each entry as a LoRA with the other versions it's listed for (`LoRAVersions.key`, checked
-  /// against the allowed sets), nil for one the engine can't decode or whose `file` isn't a plain
-  /// file name, in the same order.
+  /// against the allowed sets) and the Ideogram 4 version it was trained for
+  /// (`LoRAVersions.trainedForKey`, checked the same way), nil for one the engine can't decode or
+  /// whose `file` isn't a plain file name, in the same order.
   static func decodeLoRAs(_ entries: [JSONValue]) -> [LoRAVersions.Entry?] {
     zip(entries, decode(LoRAZoo.Specification.self, entries)).map { raw, specification in
       guard let specification, isPlainFileName(specification.file) else { return nil }
@@ -398,8 +403,10 @@ nonisolated enum ModelRegistry {
         if case .array(let values)? = raw[LoRAVersions.key] {
           values.allSatisfy { $0.string != nil } ? values.compactMap(\.string) : nil
         } else { nil }
+      let primary = specification.version.rawValue
       return LoRAVersions.Entry(
-        specification: specification, also: LoRAVersions.alsoVersions(primary: specification.version.rawValue, raw: also))
+        specification: specification, also: LoRAVersions.alsoVersions(primary: primary, raw: also),
+        trainedFor: LoRAVersions.trainedFor(primary: primary, raw: raw[LoRAVersions.trainedForKey]?.string))
     }
   }
 

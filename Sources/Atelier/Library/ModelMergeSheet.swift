@@ -42,7 +42,7 @@ struct ModelMergeSheet: View {
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
   }
 
-  private var compatible: Set<String> { ModelLibrary.loraFamilies(forModel: model?.version) }
+  private var compatible: Set<String> { ModelLibrary.loraFamilies(forModel: model?.version, file: model?.file) }
 
   /// What the preflight depends on: the base and each LoRA's file, not its weight.
   private var preflightKey: [String] { [base] + loras.map(\.file) }

@@ -121,6 +121,9 @@ nonisolated struct RemoteLoRAInfo: Codable, Hashable, Sendable {
   /// The other `ModelVersion` raw values it's listed for (`LoRAVersions`); absent from older
   /// servers, and when there are none.
   var alsoVersions: [String]?
+  /// The Ideogram 4 version it was trained for (`LoRAVersions.trainedForKey`); absent from older
+  /// servers, whose LoRAs then fit both, and when it fits both.
+  var trainedFor: String?
 }
 
 /// A `GenerationEngine.Request` as it travels: images and audio by SHA-256 of what was uploaded.

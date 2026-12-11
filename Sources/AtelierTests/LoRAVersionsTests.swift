@@ -6,7 +6,8 @@ import Testing
 
 /// `LoRAVersions`: a MiniMax H3 LoRA listed for both H3 Image and H3 video. The key is read from a
 /// file anyone can edit, so only the allowed set counts; the engine is told the run's version; the
-/// key survives every rewrite of custom_lora.json; and older servers' catalogs still decode.
+/// key survives every rewrite of custom_lora.json; and older servers' catalogs still decode. Also
+/// an Ideogram 4 LoRA trained for 4.0 or 4.6 dev: offered and run only with that version.
 @Suite(.tags(.smoke))
 @MainActor
 struct LoRAVersionsTests {
@@ -119,11 +120,11 @@ struct LoRAVersionsTests {
   @Test func bothFitsEitherModel() {
     let both = lora(version: h3, also: [h3Image])
     let video = lora(version: h3)
-    let imageFamilies = ModelLibrary.loraFamilies(forModel: ModelLibrary.familyName(h3Image))
-    let videoFamilies = ModelLibrary.loraFamilies(forModel: ModelLibrary.familyName(h3))
+    let imageFamilies = ModelLibrary.loraFamilies(forModel: ModelLibrary.familyName(h3Image), file: nil)
+    let videoFamilies = ModelLibrary.loraFamilies(forModel: ModelLibrary.familyName(h3), file: nil)
     #expect(both.fits(imageFamilies) && both.fits(videoFamilies))
     #expect(!video.fits(imageFamilies) && video.fits(videoFamilies))
-    #expect(!both.fits(ModelLibrary.loraFamilies(forModel: ModelLibrary.familyName(ModelVersion.flux1.rawValue))))
+    #expect(!both.fits(ModelLibrary.loraFamilies(forModel: ModelLibrary.familyName(ModelVersion.flux1.rawValue), file: nil)))
     #expect(both.family == "MiniMax H3 Image and Video")
     #expect(video.family == ModelLibrary.familyName(h3))
     // The LoRAs screen's Family filter matches any of its versions.
@@ -134,7 +135,8 @@ struct LoRAVersionsTests {
   @Test func bothIsOfferedAsAFamily() {
     let choice = ModelLibrary.loraFamilyChoices.first { $0.version == LoRAVersions.bothChoice }
     #expect(choice?.name == "MiniMax H3 Image and Video")
-    #expect(ModelLibrary.loraFamilyChoices.count == ModelLibrary.families.count + 1)
+    // Both, and Ideogram 4.0 and 4.6 dev each.
+    #expect(ModelLibrary.loraFamilyChoices.count == ModelLibrary.families.count + 3)
     #expect(ModelVersion(rawValue: LoRAVersions.bothChoice) == nil)
   }
 
@@ -200,7 +202,199 @@ struct LoRAVersionsTests {
     #expect(LoRAVersions.alsoVersions(primary: both.version, raw: both.alsoVersions) == [h3Image])
   }
 
-  private func lora(version: String, also: [String] = []) -> ModelLibrary.LoRA {
-    ModelLibrary.LoRA(name: "L", file: "l.ckpt", prefix: "", version: version, size: 1, source: .atelier(URL(fileURLWithPath: "/")), alsoVersions: also)
+  // MARK: - Ideogram 4.0 and 4.6 dev
+
+  private let ideogram = ModelVersion.ideogram4.rawValue
+  private let tag40 = LoRAVersions.ideogram40
+  private let tag46 = LoRAVersions.ideogram46
+
+  @Test func onlyAnIdeogramVersionIsReadAsTrainedFor() throws {
+    #expect(LoRAVersions.trainedFor(primary: ideogram, raw: tag46) == tag46)
+    #expect(LoRAVersions.trainedFor(primary: ideogram, raw: tag40) == tag40)
+    // Another family's LoRA, or a value that isn't one of the two, counts as none.
+    #expect(LoRAVersions.trainedFor(primary: ModelVersion.zImage.rawValue, raw: tag46) == nil)
+    #expect(LoRAVersions.trainedFor(primary: ideogram, raw: "ideogram_4") == nil)
+    #expect(LoRAVersions.trainedFor(primary: ideogram, raw: "ideogram4.6") == nil)
+    #expect(LoRAVersions.trainedFor(primary: ideogram, raw: [tag46]) == nil)
+    #expect(LoRAVersions.trainedFor(primary: ideogram, raw: nil) == nil)
+    #expect(LoRAVersions.trainedFor(primary: ideogram, raw: 4.6) == nil)
+
+    let json = """
+    [
+      {"name": "New", "file": "new.ckpt", "prefix": "", "version": "ideogram_4", "atelier_trained_for": "ideogram_4.6"},
+      {"name": "Old", "file": "old.ckpt", "prefix": "", "version": "ideogram_4", "atelier_trained_for": "ideogram_4.0"},
+      {"name": "Plain", "file": "plain.ckpt", "prefix": "", "version": "ideogram_4"},
+      {"name": "Odd", "file": "odd.ckpt", "prefix": "", "version": "ideogram_4", "atelier_trained_for": ["ideogram_4.6"]},
+      {"name": "Z", "file": "z.ckpt", "prefix": "", "version": "z_image", "atelier_trained_for": "ideogram_4.6"}
+    ]
+    """
+    let entries = try #require(ModelRegistry.parseDrawThingsList(Data(json.utf8)))
+    let decoded = ModelRegistry.decodeLoRAs(entries).compactMap(\.self)
+    #expect(decoded.map(\.specification.file) == ["new.ckpt", "old.ckpt", "plain.ckpt", "odd.ckpt", "z.ckpt"])
+    #expect(decoded.map(\.trainedFor) == [tag46, tag40, nil, nil, nil])
+  }
+
+  @Test func familiesFollowTheTrainedVersion() {
+    let untagged = lora(version: ideogram)
+    let old = lora(version: ideogram, trainedFor: tag40)
+    let new = lora(version: ideogram, trainedFor: tag46)
+    #expect(untagged.family == "Ideogram 4" && untagged.families == ["Ideogram 4"])
+    #expect(old.family == "Ideogram 4.0" && old.families == ["Ideogram 4.0"])
+    #expect(new.family == "Ideogram 4.6 dev" && new.families == ["Ideogram 4.6 dev"])
+    // The LoRAs screen's Family filter still finds them all under Ideogram 4.
+    #expect(new.versions == [ideogram] && old.versions == [ideogram])
+    #expect(LoRAVersions.familyName(primary: ideogram, also: [], trainedFor: tag46) == "Ideogram 4.6 dev")
+    #expect(LoRAVersions.familyName(primary: ideogram, also: []) == "Ideogram 4")
+  }
+
+  /// A 4.0 and a 4.6 dev model (`Ideogram46.isIdeogram46`: Ideogram 4 with `.kontext`), each with
+  /// an untagged, a 4.0 and a 4.6 LoRA, alone and with a refiner.
+  @Test func eachVersionTakesItsOwnAndUntaggedLoRAs() {
+    let model40 = "lora_versions_test_\(UUID().uuidString)_ideogram40_f16.ckpt"
+    let model46 = "lora_versions_test_\(UUID().uuidString)_ideogram46_f16.ckpt"
+    let flux = "lora_versions_test_\(UUID().uuidString)_flux_f16.ckpt"
+    ModelZoo.overrideMapping[model40] = ModelZoo.Specification(name: "Ideogram 4.0 Test", file: model40, prefix: "", version: .ideogram4)
+    ModelZoo.overrideMapping[model46] = ModelZoo.Specification(
+      name: "Ideogram 4.6 Test", file: model46, prefix: "", version: .ideogram4, modifier: .kontext)
+    ModelZoo.overrideMapping[flux] = ModelZoo.Specification(name: "Flux Test", file: flux, prefix: "", version: .flux1)
+    defer { for file in [model40, model46, flux] { ModelZoo.overrideMapping[file] = nil } }
+    let name = ModelZoo.humanReadableNameForVersion(.ideogram4)
+    let fluxName = ModelZoo.humanReadableNameForVersion(.flux1)
+    let (untagged, old, new) = (lora(version: ideogram), lora(version: ideogram, trainedFor: tag40), lora(version: ideogram, trainedFor: tag46))
+
+    let for40 = ModelLibrary.loraFamilies(forModel: name, file: model40)
+    let for46 = ModelLibrary.loraFamilies(forModel: name, file: model46)
+    #expect(untagged.fits(for40) && old.fits(for40) && !new.fits(for40))
+    #expect(untagged.fits(for46) && !old.fits(for46) && new.fits(for46))
+    // No file: only untagged LoRAs, as for a model whose version isn't known.
+    let unknown = ModelLibrary.loraFamilies(forModel: name, file: nil)
+    #expect(untagged.fits(unknown) && !old.fits(unknown) && !new.fits(unknown))
+    // A refiner's version counts too.
+    let fluxWith46 = ModelLibrary.loraFamilies(forModel: fluxName, file: flux, refiner: name, refinerFile: model46)
+    #expect(untagged.fits(fluxWith46) && !old.fits(fluxWith46) && new.fits(fluxWith46))
+    let both = ModelLibrary.loraFamilies(forModel: name, file: model40, refiner: name, refinerFile: model46)
+    #expect(untagged.fits(both) && old.fits(both) && new.fits(both))
+    #expect(!new.fits(ModelLibrary.loraFamilies(forModel: fluxName, file: flux)))
+
+    #expect(LoRAVersions.ideogramVersion(ofModel: model40) == tag40)
+    #expect(LoRAVersions.ideogramVersion(ofModel: model46) == tag46)
+    #expect(LoRAVersions.ideogramVersion(ofModel: flux) == nil)
+  }
+
+  @Test func aRunLeavesOutLoRAsForTheOtherVersion() {
+    let tags = ["new.ckpt": tag46, "old.ckpt": tag40]
+    let trainedFor = { (file: String) in tags[file] }
+    let loras = ["new.ckpt", "old.ckpt", "plain.ckpt", "new.ckpt"]
+    #expect(LoRAVersions.skipped(loras: loras, trainedFor: trainedFor, model: tag40, refiner: nil) == ["new.ckpt"])
+    #expect(LoRAVersions.skipped(loras: loras, trainedFor: trainedFor, model: tag46, refiner: nil) == ["old.ckpt"])
+    // The refiner's version keeps its LoRAs; either keeps them with both.
+    #expect(LoRAVersions.skipped(loras: loras, trainedFor: trainedFor, model: nil, refiner: tag46) == ["old.ckpt"])
+    #expect(LoRAVersions.skipped(loras: loras, trainedFor: trainedFor, model: tag40, refiner: tag46).isEmpty)
+    // No Ideogram 4 model in the run: the engine's own filter skips them, not this.
+    #expect(LoRAVersions.skipped(loras: loras, trainedFor: trainedFor, model: nil, refiner: nil).isEmpty)
+  }
+
+  @Test func aRunGoesByTheLoadedLists() {
+    let model40 = "lora_versions_test_\(UUID().uuidString)_ideogram40_f16.ckpt"
+    let model46 = "lora_versions_test_\(UUID().uuidString)_ideogram46_f16.ckpt"
+    let new = "lora_versions_test_\(UUID().uuidString)_lora_f16.ckpt"
+    let plain = "lora_versions_test_\(UUID().uuidString)_lora_f16.ckpt"
+    ModelZoo.overrideMapping[model40] = ModelZoo.Specification(name: "Ideogram 4.0 Test", file: model40, prefix: "", version: .ideogram4)
+    ModelZoo.overrideMapping[model46] = ModelZoo.Specification(
+      name: "Ideogram 4.6 Test", file: model46, prefix: "", version: .ideogram4, modifier: .kontext)
+    defer {
+      ModelZoo.overrideMapping[model40] = nil
+      ModelZoo.overrideMapping[model46] = nil
+      LoRAVersions.load([])
+    }
+    LoRAVersions.load([
+      LoRAVersions.Entry(specification: LoRAZoo.Specification(name: "New", file: new, prefix: "", version: .ideogram4), trainedFor: tag46),
+      LoRAVersions.Entry(specification: LoRAZoo.Specification(name: "Plain", file: plain, prefix: "", version: .ideogram4)),
+    ])
+    #expect(LoRAVersions.skipped(model: model40, refiner: nil, loras: [new, plain]) == [new])
+    #expect(LoRAVersions.skipped(model: model46, refiner: nil, loras: [new, plain]).isEmpty)
+    #expect(LoRAVersions.skipped(model: model40, refiner: model46, loras: [new, plain]).isEmpty)
+  }
+
+  @Test func importChoicesNameAndTagTheVersion() {
+    let names = Dictionary(ModelLibrary.loraFamilyChoices.map { ($0.version, $0.name) }) { first, _ in first }
+    #expect(names[ideogram] == "Ideogram 4.0 and 4.6 dev")
+    #expect(names[tag40] == "Ideogram 4.0")
+    #expect(names[tag46] == "Ideogram 4.6 dev")
+    #expect(ModelVersion(rawValue: tag40) == nil && ModelVersion(rawValue: tag46) == nil)
+    // Models aren't tagged: their menu is the plain families.
+    #expect(!ModelLibrary.families.contains { $0.version == tag46 })
+
+    let new = LoRAVersions.importChoice(tag46)
+    #expect(new?.version == .ideogram4 && new?.trainedFor == tag46 && new?.also == [])
+    #expect(LoRAVersions.importChoice(tag40)?.trainedFor == tag40)
+    let plain = LoRAVersions.importChoice(ideogram)
+    #expect(plain?.version == .ideogram4 && plain?.trainedFor == nil)
+    let both = LoRAVersions.importChoice(LoRAVersions.bothChoice)
+    #expect(both?.version == .minimaxH3 && both?.also == [h3Image] && both?.trainedFor == nil)
+    #expect(LoRAVersions.importChoice("not_a_family") == nil)
+  }
+
+  @Test func theTrainedVersionChangesOnlyByImport() throws {
+    try withTestFolder { folder in
+      let entry = try ModelRegistry.entry(LoRAZoo.Specification(name: "New", file: "new.ckpt", prefix: "", version: .ideogram4))
+      try ModelRegistry.edit(folder: folder) { $0.upsert(entry, .lora, alsoVersions: [], trainedFor: tag46) }
+      var file = try #require(try ModelRegistry.read(folder: folder))
+      #expect(file.loras[0][LoRAVersions.trainedForKey] == .string(tag46))
+      #expect(ModelRegistry.decodeLoRAs(file.loras).map { $0?.trainedFor } == [tag46])
+
+      // A rename or new trigger words (no versions given) keep it.
+      let renamed = try ModelRegistry.entry(LoRAZoo.Specification(name: "Renamed", file: "new.ckpt", prefix: "word", version: .ideogram4))
+      try ModelRegistry.edit(folder: folder) { $0.upsert(renamed, .lora) }
+      file = try #require(try ModelRegistry.read(folder: folder))
+      #expect(file.loras[0]["name"] == .string("Renamed"))
+      #expect(file.loras[0][LoRAVersions.trainedForKey] == .string(tag46))
+      try ModelRegistry.edit(folder: folder) { file in
+        _ = file.update("new.ckpt", .lora) { $0["prefix"] = .string("other") }
+      }
+      file = try #require(try ModelRegistry.read(folder: folder))
+      #expect(file.loras[0][LoRAVersions.trainedForKey] == .string(tag46))
+
+      // An import that gives the versions sets it, or removes it when there's none.
+      try ModelRegistry.edit(folder: folder) { $0.upsert(renamed, .lora, alsoVersions: [], trainedFor: tag40) }
+      file = try #require(try ModelRegistry.read(folder: folder))
+      #expect(ModelRegistry.decodeLoRAs(file.loras).map { $0?.trainedFor } == [tag40])
+      try ModelRegistry.edit(folder: folder) { $0.upsert(renamed, .lora, alsoVersions: []) }
+      file = try #require(try ModelRegistry.read(folder: folder))
+      #expect(file.loras[0][LoRAVersions.trainedForKey] == nil)
+    }
+  }
+
+  @Test func olderServersLoRAsFitBothVersions() throws {
+    let old = #"{"file": "a_lora_f16.ckpt", "name": "A", "version": "ideogram_4", "prefix": "", "modifier": "none"}"#
+    let info = try JSONDecoder().decode(RemoteLoRAInfo.self, from: Data(old.utf8))
+    #expect(info.trainedFor == nil)
+    let new = #"{"file": "a_lora_f16.ckpt", "name": "A", "version": "ideogram_4", "prefix": "", "modifier": "none", "trainedFor": "ideogram_4.6"}"#
+    let tagged = try JSONDecoder().decode(RemoteLoRAInfo.self, from: Data(new.utf8))
+    #expect(tagged.trainedFor == tag46)
+    #expect(LoRAVersions.trainedFor(primary: tagged.version, raw: tagged.trainedFor) == tag46)
+    let encoded = try JSONEncoder().encode(tagged)
+    #expect(try JSONDecoder().decode(RemoteLoRAInfo.self, from: encoded) == tagged)
+  }
+
+  @Test func agentsAreToldWhichLoRAsARunLeftOut() {
+    let model40 = "lora_versions_test_\(UUID().uuidString)_ideogram40_f16.ckpt"
+    ModelZoo.overrideMapping[model40] = ModelZoo.Specification(name: "Ideogram 4.0 Test", file: model40, prefix: "", version: .ideogram4)
+    defer { ModelZoo.overrideMapping[model40] = nil }
+    var new = lora(version: ideogram, trainedFor: tag46)
+    new.file = "weird_people_lora_f16.ckpt"
+    new.name = "Weird people"
+    let plain = lora(version: ideogram)
+    let note = AgentTools.skippedLoRANote(
+      loras: [new.file, plain.file], model: model40, refiner: nil, catalog: [new, plain], ran: true)
+    #expect(note?.contains("“Weird people” (weird_people_lora_f16.ckpt, trained for Ideogram 4.6 dev)") == true)
+    #expect(note?.contains("(Ideogram 4.0)") == true)
+    #expect(AgentTools.skippedLoRANote(loras: [plain.file], model: model40, refiner: nil, catalog: [new, plain], ran: true) == nil)
+  }
+
+  private func lora(version: String, also: [String] = [], trainedFor: String? = nil) -> ModelLibrary.LoRA {
+    ModelLibrary.LoRA(
+      name: "L", file: "l.ckpt", prefix: "", version: version, size: 1, source: .atelier(URL(fileURLWithPath: "/")), alsoVersions: also,
+      trainedFor: trainedFor)
   }
 }

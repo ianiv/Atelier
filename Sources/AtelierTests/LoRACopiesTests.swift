@@ -90,6 +90,48 @@ struct LoRACopiesTests {
     #expect(ModelLibrary.loraFamilyHint(header: ["__metadata__": ["ss_base_model_version": "flux_1"]]) == nil)
   }
 
+  /// A header shaped like ai-toolkit's Ideogram 4.6 dev LoRA (plain lora_A/B on the layers'
+  /// attention, feed-forward and AdaLN), with `metadata` as its `__metadata__`.
+  private static func ideogramHeader(metadata: [String: String]?, referenceProjection: Bool = false) -> [String: Any] {
+    var header: [String: Any] = [
+      "diffusion_model.layers.0.attention.qkv.lora_A.weight": ["dtype": "BF16", "shape": [32, 4608], "data_offsets": [0, 1]],
+      "diffusion_model.layers.0.attention.qkv.lora_B.weight": ["dtype": "BF16", "shape": [13824, 32], "data_offsets": [1, 2]],
+      "diffusion_model.layers.0.adaln_modulation.lora_A.weight": ["dtype": "BF16", "shape": [32, 512], "data_offsets": [2, 3]],
+    ]
+    if referenceProjection {
+      header["diffusion_model.ref_latent_proj.lora_A.weight"] = ["dtype": "BF16", "shape": [32, 128], "data_offsets": [3, 4]]
+    }
+    if let metadata { header["__metadata__"] = metadata }
+    return header
+  }
+
+  @Test func ideogramLoRAsSayWhichVersionTheyWereTrainedFor() {
+    let hint = { (tag: String?) in
+      ModelLibrary.loraFamilyHint(header: Self.ideogramHeader(metadata: tag.map { ["ss_base_model_version": $0] }))
+    }
+    // ai-toolkit's tag for 4.6, and other spellings of it.
+    for tag in ["ideogram4.6", "Ideogram_4_6", "ideogram46", "ideogram-4.6-dev"] {
+      #expect(hint(tag) == .ideogram4(LoRAVersions.ideogram46), "\(tag)")
+    }
+    // Only the plain names of Ideogram 4 are 4.0, in any case.
+    for tag in ["ideogram4", "ideogram4.0", "ideogram_4", "IDEOGRAM4", "Ideogram4.0"] {
+      #expect(hint(tag) == .ideogram4(LoRAVersions.ideogram40), "\(tag)")
+    }
+    // Anything else, or nothing, leaves it fitting both, and the family to the engine.
+    for tag in ["ideogram", "ideogram_4.0", "ideogram4-dev", "z_image", "flux_46"] {
+      #expect(hint(tag) == nil, "\(tag)")
+    }
+    #expect(hint(nil) == nil)
+    // Only 4.6 has the reference-image projection: a LoRA with weights for it is for 4.6,
+    // whatever its tag says.
+    #expect(ModelLibrary.loraFamilyHint(header: Self.ideogramHeader(metadata: nil, referenceProjection: true)) == .ideogram4(LoRAVersions.ideogram46))
+    #expect(
+      ModelLibrary.loraFamilyHint(header: Self.ideogramHeader(metadata: ["ss_base_model_version": "ideogram4"], referenceProjection: true))
+        == .ideogram4(LoRAVersions.ideogram46))
+    // H3 Image's tag still wins over everything.
+    #expect(ModelLibrary.loraFamilyHint(header: Self.h3Header(metadata: ["ss_base_model_version": "minimax_h3_image"])) == .version(.minimaxH3Image))
+  }
+
   /// `SafetensorsHeader.read` on a file written here: the length prefix, then the JSON.
   @Test func readsSafetensorsHeader() throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("LoRAHeader-" + UUID().uuidString)

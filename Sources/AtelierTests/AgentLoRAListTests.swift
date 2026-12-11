@@ -28,13 +28,13 @@ struct AgentLoRAListTests {
     let entry = try #require(AgentTools.loraEntries([both], compatible: nil).first)
     #expect(entry["version"] as? String == h3)
     #expect(entry["versions"] as? [String] == [h3, h3Image])
-    #expect(AgentTools.loraEntries([both], compatible: ModelLibrary.loraFamilies(forModel: h3Image)).count == 1)
-    #expect(AgentTools.loraEntries([both], compatible: ModelLibrary.loraFamilies(forModel: h3)).count == 1)
+    #expect(AgentTools.loraEntries([both], compatible: ModelLibrary.loraFamilies(forModel: h3Image, file: nil)).count == 1)
+    #expect(AgentTools.loraEntries([both], compatible: ModelLibrary.loraFamilies(forModel: h3, file: nil)).count == 1)
   }
 
   @Test func filtersToTheModelsFamilies() {
     let loras = [lora("flux.ckpt", version: .flux1), lora("sd.ckpt", version: .v1), lora("xl.ckpt", version: .sdxlBase)]
-    let forFlux = AgentTools.loraEntries(loras, compatible: ModelLibrary.loraFamilies(forModel: flux))
+    let forFlux = AgentTools.loraEntries(loras, compatible: ModelLibrary.loraFamilies(forModel: flux, file: nil))
     #expect(forFlux.compactMap { $0["file"] as? String } == ["flux.ckpt"])
     #expect(AgentTools.loraEntries(loras, compatible: nil).count == 3)
     #expect(AgentTools.loraEntries(loras, compatible: []).isEmpty)
@@ -43,7 +43,7 @@ struct AgentLoRAListTests {
   @Test func aKandinskyModelTakesSD1LoRAs() {
     let kandinsky = ModelZoo.humanReadableNameForVersion(.kandinsky21)
     let loras = [lora("flux.ckpt", version: .flux1), lora("sd.ckpt", version: .v1)]
-    let entries = AgentTools.loraEntries(loras, compatible: ModelLibrary.loraFamilies(forModel: kandinsky))
+    let entries = AgentTools.loraEntries(loras, compatible: ModelLibrary.loraFamilies(forModel: kandinsky, file: nil))
     #expect(entries.compactMap { $0["file"] as? String } == ["sd.ckpt"])
   }
 

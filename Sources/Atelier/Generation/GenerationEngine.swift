@@ -286,6 +286,17 @@ actor GenerationEngine {
     await waitForTurn()
     defer { endTurn() }
     try Task.checkCancellation()
+    // An Ideogram 4 LoRA trained for the other version (4.0 or 4.6 dev) than the run's model and
+    // refiner, which the engine would apply, is left out of this run only: the request the caller
+    // saves keeps it. From this device's lists, so a server goes by its own.
+    var request = request
+    let (model, refiner, loras) = (request.model, request.configuration.refinerModel, request.configuration.loras.compactMap(\.file))
+    let skipped = await MainActor.run { LoRAVersions.skipped(model: model, refiner: refiner, loras: loras) }
+    if !skipped.isEmpty {
+      Log.engine.info(
+        "Skipping LoRAs trained for another Ideogram version than \(model, privacy: .public): \(skipped.joined(separator: ", "), privacy: .public)")
+      request.configuration.loras.removeAll { $0.file.map(skipped.contains) ?? false }
+    }
     // The engine drops a refiner it can't find (`LocalImageGenerator`'s `refinerModel.flatMap`
     // checks `isModelDownloaded`) and runs the whole schedule on the first model, which a model
     // distilled in two halves can't do well. Runs here on whichever device does the job, so a
@@ -329,8 +340,8 @@ actor GenerationEngine {
     // A LoRA listed for both MiniMax H3 Image and H3 video has one version in the engine's table;
     // it's pointed at this run's model's before the engine filters LoRAs by version. Runs here on
     // whichever device does the job, from that device's model lists.
-    let (model, refiner, loras) = (request.model, request.configuration.refinerModel, request.configuration.loras.compactMap(\.file))
-    await MainActor.run { LoRAVersions.prepare(model: model, refiner: refiner, loras: loras) }
+    let applied = request.configuration.loras.compactMap(\.file)
+    await MainActor.run { LoRAVersions.prepare(model: model, refiner: refiner, loras: applied) }
     await applyPerformanceSettings(using: pipeline)
     await dropCachedModelsIfInputsChanged(request)
     await Self.logWeightsCache("before", request.model)

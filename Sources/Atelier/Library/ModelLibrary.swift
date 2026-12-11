@@ -36,20 +36,29 @@ final class ModelLibrary {
     /// The other `ModelVersion` raw values it's listed for, from Atelier's own key on its entry
     /// (`LoRAVersions`): MiniMax H3 Image for a "Both" H3 LoRA. Usually none.
     var alsoVersions: [String] = []
+    /// The Ideogram 4 version it was trained for, from Atelier's own key on its entry
+    /// (`LoRAVersions.trainedForKey`), already checked; nil when it fits both, and for every other
+    /// family.
+    var trainedFor: String?
 
     var id: String { file }
     var isDownloaded: Bool { size != nil }
     /// Every version it's for: its own, then `alsoVersions`.
     var versions: [String] { [version] + alsoVersions }
-    /// The readable family name of each of `versions`, as `loraFamilies(forModel:)` compares them.
-    var families: [String] { versions.map(ModelLibrary.familyName) }
-    /// The family name it shows: "MiniMax H3 Image and Video" for one listed for both.
+    /// The readable family name of each of `versions`, as `loraFamilies(forModel:file:)` compares
+    /// them; for an Ideogram 4 LoRA trained for one version, that version's alone.
+    var families: [String] {
+      trainedFor.map { [LoRAVersions.familyName(trainedFor: $0)] } ?? versions.map(ModelLibrary.familyName)
+    }
+    /// The family name it shows: "MiniMax H3 Image and Video" for one listed for both,
+    /// "Ideogram 4.6 dev" for one trained for it.
     var family: String {
-      alsoVersions.isEmpty ? ModelLibrary.familyName(version) : LoRAVersions.familyName(primary: version, also: alsoVersions)
+      alsoVersions.isEmpty && trainedFor == nil
+        ? ModelLibrary.familyName(version) : LoRAVersions.familyName(primary: version, also: alsoVersions, trainedFor: trainedFor)
     }
 
-    /// Whether the engine applies it with a model whose LoRA families are `compatible`
-    /// (`loraFamilies(forModel:refiner:)`).
+    /// Whether a run applies it with a model whose LoRA families are `compatible`
+    /// (`loraFamilies(forModel:file:refiner:refinerFile:)`).
     func fits(_ compatible: Set<String>) -> Bool {
       families.contains(where: compatible.contains)
     }
@@ -118,6 +127,9 @@ final class ModelLibrary {
     /// The user answered Both to `h3Question`: converted as H3 video and also listed for H3 Image
     /// (`LoRAVersions`).
     var isBothH3 = false
+    /// The Ideogram 4 version the file's header says it was trained for
+    /// (`LoRAVersions.trainedForValues`), kept only if the engine converts it as Ideogram 4.
+    var trainedFor: String?
     var progress: Double?
     /// The staging folder of the link download that made `source` (`LinkDownload.swift`),
     /// deleted once the import succeeds. Nil for a file the person picked, which is never deleted.
@@ -1667,13 +1679,17 @@ final class ModelLibrary {
     try Self.editRegistry(in: directory) { $0.upsert(entry, .model, origin: origin) }
   }
 
-  /// Lists a LoRA file already in `directory` under the family its owner says it's for, and the
-  /// other versions it's also for (`LoRAVersions`; only allowed ones are written).
-  func registerConverted(loRA file: String, in directory: URL, version: ModelVersion, alsoVersions: [String] = []) throws {
+  /// Lists a LoRA file already in `directory` under the family its owner says it's for, the other
+  /// versions it's also for and the Ideogram 4 version it was trained for (`LoRAVersions`; only
+  /// allowed ones are written).
+  func registerConverted(
+    loRA file: String, in directory: URL, version: ModelVersion, alsoVersions: [String] = [], trainedFor: String? = nil
+  ) throws {
     let name = (file as NSString).deletingPathExtension
     try register(
       LoRAZoo.Specification(name: name, file: file, prefix: "", version: version, isLoHa: false),
-      alsoVersions: LoRAVersions.alsoVersions(primary: version.rawValue, raw: alsoVersions), in: directory,
+      alsoVersions: LoRAVersions.alsoVersions(primary: version.rawValue, raw: alsoVersions),
+      trainedFor: LoRAVersions.trainedFor(primary: version.rawValue, raw: trainedFor), in: directory,
       origin: Self.origin(of: file, .lora, else: "listed"))
   }
 
@@ -1736,22 +1752,30 @@ final class ModelLibrary {
         name: specification.name, file: specification.file, prefix: specification.prefix,
         version: specification.version.rawValue,
         size: folder.flatMap { size(of: specification.file, inFolder: $0) }, source: entry.source,
-        folder: folder, weight: Weight(specification.weight), alsoVersions: entry.entry.also)
+        folder: folder, weight: Weight(specification.weight), alsoVersions: entry.entry.also,
+        trainedFor: entry.entry.trainedFor)
     }
     return linkingLoRACopies(loras).filter { $0.isDownloaded || $0.source.isAtelier }
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
   }
 
-  /// Model families (readable names, as MGK reports a model's `version`) whose LoRAs the engine
-  /// applies to a model of `family`, plus its refiner's: the rule LocalImageGenerator uses, which
-  /// silently skips any other LoRA. Compared by name because ModelZoo only knows a community
-  /// catalog model's version once its pipeline has loaded.
-  nonisolated static func loraFamilies(forModel family: String?, refiner: String? = nil)
-    -> Set<String>
-  {
+  /// Model families (readable names, as MGK reports a model's `version`) whose LoRAs a run applies
+  /// to a model of `family` (its file `file`), plus its refiner's: the rule LocalImageGenerator
+  /// uses, which silently skips any other LoRA. Compared by name because ModelZoo only knows a
+  /// community catalog model's version once its pipeline has loaded. An Ideogram 4 model also
+  /// takes the LoRAs trained for its own version, 4.0 or 4.6 dev, as its file says
+  /// (`Ideogram46.isIdeogram46`); a run leaves out those trained for the other
+  /// (`LoRAVersions.skipped`).
+  nonisolated static func loraFamilies(
+    forModel family: String?, file: String?, refiner: String? = nil, refinerFile: String? = nil
+  ) -> Set<String> {
     var families = Set([family, refiner].compactMap(\.self))
     if families.contains(ModelZoo.humanReadableNameForVersion(.kandinsky21)) {
       families.insert(ModelZoo.humanReadableNameForVersion(.v1))
+    }
+    let ideogram4 = ModelZoo.humanReadableNameForVersion(.ideogram4)
+    for case (ideogram4?, let file?) in [(family, file), (refiner, refinerFile)] {
+      families.insert(LoRAVersions.familyName(trainedFor: Ideogram46.isIdeogram46(file) ? LoRAVersions.ideogram46 : LoRAVersions.ideogram40))
     }
     return families
   }
@@ -1776,10 +1800,16 @@ final class ModelLibrary {
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
   }()
 
-  /// `families` plus Both for MiniMax H3 (`LoRAVersions.bothChoice`), for a LoRA's family.
-  static let loraFamilyChoices: [(version: String, name: String)] =
-    (families + [(LoRAVersions.bothChoice, LoRAVersions.familyName(primary: LoRAVersions.h3Both.primary, also: LoRAVersions.h3Both.also))])
-      .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+  /// `families` plus Both for MiniMax H3 (`LoRAVersions.bothChoice`) and Ideogram 4.0 and 4.6 dev
+  /// each (`LoRAVersions.trainedForValues`), for a LoRA's family (`LoRAVersions.importChoice`).
+  /// Ideogram 4 itself, which fits both, is named so.
+  static let loraFamilyChoices: [(version: String, name: String)] = {
+    let ideogram4 = ModelVersion.ideogram4.rawValue
+    let plain = families.map { $0.version == ideogram4 ? ($0.version, LoRAVersions.ideogramBothName) : $0 }
+    let both = (LoRAVersions.bothChoice, LoRAVersions.familyName(primary: LoRAVersions.h3Both.primary, also: LoRAVersions.h3Both.also))
+    let ideogram = LoRAVersions.trainedForValues.map { ($0, LoRAVersions.familyName(trainedFor: $0)) }
+    return (plain + [both] + ideogram).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+  }()
 
   /// Queues LoRA files for import (shown in the import sheet until confirmed).
   func prepareImport(_ urls: [URL], ownedFolder: URL? = nil) {
@@ -1817,22 +1847,27 @@ final class ModelLibrary {
   /// engine, so it can be used right away. `version` nil means detect it from the weights, after
   /// the files' headers are read: a family a header names is used, and when `asksH3`, each file the
   /// engine would call MiniMax H3 without saying which is asked about (`h3Question`) before any
-  /// file is converted. A file whose question is dismissed isn't imported. `version`
-  /// `LoRAVersions.bothChoice` imports every file as MiniMax H3 video also listed for H3 Image.
+  /// file is converted. A file whose question is dismissed isn't imported. Any other `version` is a
+  /// choice of `loraFamilyChoices` (`LoRAVersions.importChoice`): `LoRAVersions.bothChoice` imports
+  /// every file as MiniMax H3 video also listed for H3 Image, Ideogram 4.0 or 4.6 dev as Ideogram 4
+  /// trained for that version.
   func runImports(version: String?, asksH3: Bool = true) {
     guard importTask == nil, canRunImports else { return }
     errorMessage = nil
-    let forcesBoth = version == LoRAVersions.bothChoice
-    let forced = forcesBoth ? ModelVersion(rawValue: LoRAVersions.h3Both.primary) : version.flatMap(ModelVersion.init(rawValue:))
+    let choice = version.flatMap(LoRAVersions.importChoice)
+    let forced = choice?.version
     importTask = Task {
       if forced == nil {
         for item in importing where item.version == nil {
           let id = item.id
           var answer: ModelVersion?
           var isBoth = false
+          var trainedFor: String?
           switch await Self.loraFamilyHint(of: item.source) {
           case .version(let version):
             answer = version
+          case .ideogram4(let version):
+            trainedFor = version
           case .minimaxH3 where asksH3:
             guard let reply = await askH3(item) else {
               importing.removeAll { $0.id == id }
@@ -1846,6 +1881,7 @@ final class ModelLibrary {
           if let index = importing.firstIndex(where: { $0.id == id }) {
             importing[index].version = answer
             importing[index].isBothH3 = isBoth
+            importing[index].trainedFor = trainedFor
           }
         }
       }
@@ -1853,7 +1889,9 @@ final class ModelLibrary {
       var linkFolders = Set<URL>()
       while let item = importing.first {
         do {
-          try await importLoRA(item, version: forced ?? item.version, isBothH3: forcesBoth || item.isBothH3)
+          try await importLoRA(
+            item, version: forced ?? item.version, isBothH3: choice.map { !$0.also.isEmpty } ?? item.isBothH3,
+            trainedFor: choice.map(\.trainedFor) ?? item.trainedFor)
           if let folder = item.ownedFolder {
             Self.recordImport(of: item.source.lastPathComponent, in: folder)
             linkFolders.insert(folder)
@@ -1901,6 +1939,9 @@ final class ModelLibrary {
     /// The engine's `LoRAImporter` would detect MiniMax H3 and nothing says whether it's for H3
     /// Image or H3 video, whose weights have the same names and shapes but convert differently.
     case minimaxH3
+    /// The file says which Ideogram 4 version it was trained for (`LoRAVersions.trainedForValues`).
+    /// Which family it is stays the engine's to detect.
+    case ideogram4(String)
   }
 
   @concurrent private nonisolated static func loraFamilyHint(of url: URL) async -> LoRAFamilyHint? {
@@ -1920,6 +1961,7 @@ final class ModelLibrary {
     if metadata?["ss_base_model_version"] as? String == ModelVersion.minimaxH3Image.rawValue {
       return .version(.minimaxH3Image)
     }
+    if let version = ideogramTrainedFor(header: header) { return .ideogram4(version) }
     let isMiniMaxH3 = header.contains { key, value in
       guard key != "__metadata__",
             let shape = (value as? [String: Any])?["shape"] as? [NSNumber], shape.last?.intValue == 5_376
@@ -1944,6 +1986,22 @@ final class ModelLibrary {
     return isMiniMaxH3 || isMiniMaxH3LoKr ? .minimaxH3 : nil
   }
 
+  /// The Ideogram 4 version a LoRA's header says it was trained for. ai-toolkit writes
+  /// `ss_base_model_version` `ideogram4.6` for Ideogram 4.6 dev; only 4.6 has `ref_latent_proj`
+  /// (its reference-image projection), so a LoRA with weights for it is one too. Only the plain
+  /// names of Ideogram 4 count as 4.0: any other tag leaves it fitting both.
+  nonisolated static func ideogramTrainedFor(header: [String: Any]) -> String? {
+    let tag = ((header["__metadata__"] as? [String: Any])?["ss_base_model_version"] as? String)?.lowercased()
+    if let tag, tag.contains("ideogram"), ["4.6", "4_6", "46"].contains(where: tag.contains) {
+      return LoRAVersions.ideogram46
+    }
+    if header.keys.contains(where: { $0 != "__metadata__" && $0.contains("ref_latent_proj") }) {
+      return LoRAVersions.ideogram46
+    }
+    if let tag, ["ideogram4", "ideogram4.0", "ideogram_4"].contains(tag) { return LoRAVersions.ideogram40 }
+    return nil
+  }
+
   @concurrent private nonisolated static func importLoRAFile(
     _ source: URL, name: String, file: String, version: String?, scaleFactor: Double, into folder: URL,
     progress: @escaping @Sendable (Float) -> Void
@@ -1966,7 +2024,10 @@ final class ModelLibrary {
   }
 
   /// `isBothH3`: also list it for MiniMax H3 Image (`LoRAVersions`), when it's converted as H3.
-  private func importLoRA(_ item: LoRAImport, version: ModelVersion?, isBothH3: Bool = false) async throws {
+  /// `trainedFor`: the Ideogram 4 version it was trained for, when it's converted as Ideogram 4.
+  private func importLoRA(
+    _ item: LoRAImport, version: ModelVersion?, isBothH3: Bool = false, trainedFor: String? = nil
+  ) async throws {
     let folder = addFolder
     let stem = item.source.deletingPathExtension().lastPathComponent
     let file = Self.availableLoRAFileName(for: stem, in: directories)
@@ -1997,15 +2058,16 @@ final class ModelLibrary {
     // Checked against the allowed sets as every other write is. With Both the importer is forced
     // to MiniMax H3, so `detected` is H3 here; the check is only defence in depth.
     let also = isBothH3 ? LoRAVersions.alsoVersions(primary: detected.rawValue, raw: LoRAVersions.h3Both.also) : []
+    let trainedFor = LoRAVersions.trainedFor(primary: detected.rawValue, raw: trainedFor)
     let trimmedName = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
     let name =
       trimmedName.isEmpty
-        ? "\(stem) (\(LoRAVersions.familyName(primary: detected.rawValue, also: also)))" : trimmedName
+        ? "\(stem) (\(LoRAVersions.familyName(primary: detected.rawValue, also: also, trainedFor: trainedFor)))" : trimmedName
     try register(
       LoRAZoo.Specification(
         name: name, file: file, prefix: item.prefix, version: detected,
         isLoHa: isLoHa, modifier: isEdit && detected == .mossImage ? .kontext : nil),
-      alsoVersions: also, in: folder, origin: "imported")
+      alsoVersions: also, trainedFor: trainedFor, in: folder, origin: "imported")
     succeeded = true
   }
 
@@ -2045,12 +2107,16 @@ final class ModelLibrary {
 
   /// Lists `specification` in `directory`'s Atelier file, replacing the entry for its file but
   /// keeping that entry's Atelier keys, and gives the running engine the change. `alsoVersions`,
-  /// when given, replaces its `LoRAVersions.key`.
+  /// when given, replaces its `LoRAVersions.key`, and `LoRAVersions.trainedForKey` with
+  /// `trainedFor`.
   private func register(
-    _ specification: LoRAZoo.Specification, alsoVersions: [String]? = nil, in directory: URL, origin: String
+    _ specification: LoRAZoo.Specification, alsoVersions: [String]? = nil, trainedFor: String? = nil, in directory: URL,
+    origin: String
   ) throws {
     let entry = try ModelRegistry.entry(specification)
-    try Self.editRegistry(in: directory) { $0.upsert(entry, .lora, alsoVersions: alsoVersions, origin: origin) }
+    try Self.editRegistry(in: directory) {
+      $0.upsert(entry, .lora, alsoVersions: alsoVersions, trainedFor: trainedFor, origin: origin)
+    }
   }
 
   /// Moves the LoRA file to the Trash and removes its entry from Atelier's list. A batch of one
