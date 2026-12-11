@@ -1415,9 +1415,10 @@ final class CreateModel {
     frame.read()
   }
 
-  /// Whether the last image read for it (`imageHasTransparency`) has transparent pixels.
-  private var imageTransparency: (image: ObjectIdentifier, transparent: Bool)?
-  @ObservationIgnored private var imageTransparencyReading: ObjectIdentifier?
+  /// The last image read for it (`imageHasTransparency`) and whether it has transparent pixels,
+  /// held so another image can't be taken for it; replaced by the next one asked about.
+  private var imageTransparency: (image: CGImage, transparent: Bool)?
+  @ObservationIgnored private var imageTransparencyReading: CGImage?
 
   /// Whether `image` has pixels that aren't opaque, as a run reads them (`Snapback.rgb8`). An image
   /// without alpha has none; one with alpha is read once, off the main actor, and counts as opaque
@@ -1427,14 +1428,13 @@ final class CreateModel {
     case .none, .noneSkipFirst, .noneSkipLast: return false
     default: break
     }
-    let id = ObjectIdentifier(image)
-    if let known = imageTransparency, known.image == id { return known.transparent }
-    if imageTransparencyReading != id {
-      imageTransparencyReading = id
+    if let known = imageTransparency, known.image === image { return known.transparent }
+    if imageTransparencyReading !== image {
+      imageTransparencyReading = image
       Task {
         let transparent = await Self.isTransparent(image)
-        if imageTransparencyReading == id {
-          imageTransparency = (id, transparent)
+        if imageTransparencyReading === image {
+          imageTransparency = (image, transparent)
           imageTransparencyReading = nil
         }
       }
