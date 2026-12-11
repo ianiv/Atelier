@@ -76,15 +76,38 @@ extension CreateModel {
   /// painted inside the frame where the canvas isn't empty (`CanvasMask.frameMask`). Rasterized
   /// once per mask and placement.
   var screenFrameHasPaint: Bool {
+    guard let input = screenFramePaintInput else { return false }
+    if let cached = frameMaskCache, cached.key == input.key { return cached.hasPaint }
+    let hasPaint = input.hasPaint()
+    frameMaskCache = (input.key, hasPaint)
+    return hasPaint
+  }
+
+  /// What `screenFrameHasPaint` reads, under the key it caches its answer by; nil when nothing
+  /// painted can be in the frame.
+  var screenFramePaintInput: FramePaintInput? {
     guard effectiveCanvasMode == .edit, videoModel == nil, let mask = activeMask, mask.mayHavePaint,
           let image, let placement = canvasPlacement
-    else { return false }
-    let key = "\(mask.hashValue) \(ObjectIdentifier(image)) \(placement.imageRect) \(placement.frameSize)"
-    if let cached = frameMaskCache, cached.key == key { return cached.hasPaint }
-    let rendered = CanvasState.render(image, placement: placement, detail: canvasDetail)
-    let hasPaint = mask.frameMask(placement, canvas: rendered) != nil
-    frameMaskCache = (key, hasPaint)
-    return hasPaint
+    else { return nil }
+    return FramePaintInput(
+      key: "\(mask.hashValue) \(ObjectIdentifier(image)) \(placement.imageRect) \(placement.frameSize)", mask: mask,
+      image: image, placement: placement, detail: canvasDetail)
+  }
+
+  /// A mask, and the canvas frame it's read against, for `screenFrameHasPaint`.
+  nonisolated struct FramePaintInput: @unchecked Sendable {
+    var key: String
+    var mask: CanvasMask
+    var image: CGImage
+    var placement: CanvasPlacement
+    var detail: [Project.DetailLayer]
+
+    /// Whether anything painted is inside the frame where the canvas isn't empty
+    /// (`CanvasMask.frameMask`).
+    func hasPaint() -> Bool {
+      let rendered = CanvasState.render(image, placement: placement, detail: detail)
+      return mask.frameMask(placement, canvas: rendered) != nil
+    }
   }
 
   /// Where runs go can inpaint with a mask: this device, or a server new enough to list it

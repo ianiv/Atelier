@@ -401,12 +401,14 @@ nonisolated extension Snapback {
 
   /// Why Keep Unchanged Pixels wouldn't run on a run of `model` that `sendsCanvas` (an image on the
   /// canvas, in Edit mode), with a mask or transparent areas (`masksCanvas`) and `upscaler`; nil
-  /// when it would. The inspector disables its row for the same reasons.
+  /// when it would. The inspector disables its row for the same reasons. `masksCanvas` is asked
+  /// only for runs that edit the canvas, since the inspector's answer reads the canvas.
   static func skip(
-    model: String, loras: [String], strength: Float, upscaler: String?, sendsCanvas: Bool, masksCanvas: Bool
+    model: String, loras: [String], strength: Float, upscaler: String?, sendsCanvas: Bool,
+    masksCanvas: @autoclosure () -> Bool
   ) -> Skip? {
     guard sendsCanvas, editsCanvas(model: model, loras: loras, strength: strength) else { return .notEditing }
-    if masksCanvas { return .masked }
+    if masksCanvas() { return .masked }
     if upscaler != nil { return .upscaled }
     return nil
   }

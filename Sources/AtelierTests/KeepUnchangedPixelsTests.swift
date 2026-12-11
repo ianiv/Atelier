@@ -67,6 +67,18 @@ struct KeepUnchangedPixelsTests {
     let sdxl = Self.model(.sdxlBase)
     #expect(skip(model: sdxl) == .notEditing)
     #expect(skip(strength: 0.5, model: sdxl) == nil)
+
+    // The canvas is asked about only for runs that edit it.
+    var asked = 0
+    func masks() -> Bool {
+      asked += 1
+      return true
+    }
+    #expect(Snapback.skip(model: klein, loras: [], strength: 1, upscaler: nil, sendsCanvas: false, masksCanvas: masks()) == .notEditing)
+    #expect(Snapback.skip(model: sdxl, loras: [], strength: 1, upscaler: nil, sendsCanvas: true, masksCanvas: masks()) == .notEditing)
+    #expect(asked == 0)
+    #expect(Snapback.skip(model: klein, loras: [], strength: 1, upscaler: nil, sendsCanvas: true, masksCanvas: masks()) == .masked)
+    #expect(asked == 1)
   }
 
   /// A run's result keeps its unchanged pixels when the setting is on and the run edits an opaque
