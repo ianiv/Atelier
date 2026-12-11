@@ -241,13 +241,38 @@ struct KeepUnchangedPixelsTests {
     let olderThumbnail = try JSONDecoder().decode(ThumbnailSource.self, from: JSONEncoder().encode(thumbnail))
     #expect(olderThumbnail.metadata.pasted.dump == ["steps": .number(4)])
 
-    // Copied settings JSON.
-    let copied = try #require(DrawThingsJSON.encode(on, model: klein, seed: 1))
-    #expect(DrawThingsJSON.decode(copied)?.dump["keepUnchangedPixels"] == .bool(true))
-    let olderCopy = Data(#"{"model":"\#(klein)","keepUnchangedPixels":true,"steps":4}"#.utf8)
-    #expect(DrawThingsJSON.decode(olderCopy)?.dump["keepUnchangedPixels"] == nil)
-    let olderIdeogramCopy = Data(#"{"model":"\#(ideogram)","keepUnchangedPixels":true,"steps":4}"#.utf8)
-    #expect(DrawThingsJSON.decode(olderIdeogramCopy)?.dump["keepUnchangedPixels"] == .bool(true))
+    // Copied settings JSON (Copy Settings as JSON, an image's metadata).
+    let copied = try #require(DrawThingsJSON.encode(on, model: klein, seed: 1, marked: true))
+    #expect(DrawThingsJSON.decode(copied, readingOlderCopies: true)?.dump["keepUnchangedPixels"] == .bool(true))
+    func olderCopy(_ model: String) -> Data {
+      Data(#"{"model":"\#(model)","keepUnchangedPixels":true,"emptyPictureSteps":0,"usesSolAttention":false,"selfRefine":false,"steps":4}"#.utf8)
+    }
+    #expect(DrawThingsJSON.decode(olderCopy(klein), readingOlderCopies: true)?.dump["keepUnchangedPixels"] == nil)
+    #expect(DrawThingsJSON.decode(olderCopy(ideogram), readingOlderCopies: true)?.dump["keepUnchangedPixels"] == .bool(true))
+    #expect(DrawThingsJSON.decode(olderCopy(klein))?.dump["keepUnchangedPixels"] == .bool(true))
+    // Hand-written settings aren't a copy, whatever they lack.
+    let handWritten = Data(#"{"model":"\#(klein)","keepUnchangedPixels":true,"steps":4}"#.utf8)
+    #expect(DrawThingsJSON.decode(handWritten, readingOlderCopies: true)?.dump["keepUnchangedPixels"] == .bool(true))
+  }
+
+  /// Agents' settings are taken as given for any model, and what Atelier gives them carries no
+  /// marker; one echoed back is accepted without a note.
+  @MainActor @Test func agentSettings() throws {
+    for (tool, model) in [("get_settings", "flux_2_klein_4b_q8p.ckpt"), ("get_create_screen", "ideogram_4.6_dev_i8xh.ckpt")] {
+      let (dump, ignored) = try AgentTools.settingsArgument(["model": model, "keepUnchangedPixels": true, "steps": 4], seeAlso: tool)
+      #expect(dump["keepUnchangedPixels"] == .bool(true))
+      #expect(ignored.isEmpty)
+    }
+    let echoed = try AgentTools.settingsArgument(["keepUnchangedPixels": true, Snapback.anyModelKey: true], seeAlso: "get_settings")
+    #expect(echoed.dump["keepUnchangedPixels"] == .bool(true))
+    #expect(echoed.ignored.isEmpty)
+    let unknown = try AgentTools.settingsArgument(["keepUnchangedPixels": false, "nope": 1], seeAlso: "get_settings")
+    #expect(unknown.ignored == ["nope"])
+
+    let output = try #require(DrawThingsJSON.encode(["keepUnchangedPixels": .bool(true)], model: nil, seed: nil))
+    let fields = try JSONDecoder().decode([String: JSONValue].self, from: output)
+    #expect(fields[Snapback.anyModelKey] == nil)
+    #expect(fields["keepUnchangedPixels"] == .bool(true))
   }
 
   /// A server with the feature says on its result that it kept the pixels; for an older one the

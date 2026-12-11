@@ -1333,9 +1333,9 @@ final class CreateModel {
   /// Whether Generate would send the canvas: Edit, with an image (not a clip) on the canvas.
   var sendsCanvas: Bool { effectiveCanvasMode == .edit && canvasClip == nil && canvasSource != nil }
 
-  /// Whether the canvas Generate would send has a mask (as `screenRequest` sends one), leaves
-  /// part of the frame empty (the image moved or zoomed out) or has transparent pixels of its own:
-  /// what the engine inpaints.
+  /// Whether the canvas Generate would send has a mask (as `screenRequest` sends one) or
+  /// transparent pixels in its frame: where the image doesn't reach (moved or zoomed out), or its
+  /// own, where it lies in the frame. What the engine inpaints.
   private var canvasMasksFrame: Bool {
     guard let source = canvasSource, let settings else { return false }
     if runTargetTakesMasks, screenFrameHasPaint { return true }
@@ -1343,34 +1343,50 @@ final class CreateModel {
     let placement = CanvasPlacement(
       sourceSize: CGSize(width: source.image.width, height: source.image.height), frameSize: frame, scale: source.scale,
       offset: source.offset)
-    return !placement.imageRect.contains(CGRect(origin: .zero, size: frame)) || hasTransparentPixels(source.image)
+    return !placement.imageRect.contains(CGRect(origin: .zero, size: frame))
+      || frameHasTransparency(source.image, placement: placement)
   }
 
-  /// The last canvas image read for transparency, and whether it has any (`hasTransparentPixels`).
-  private var canvasImageTransparency: (image: CGImage, transparent: Bool)?
-  @ObservationIgnored private var transparencyScan: CGImage?
+  /// Whether the frame last read for transparency (`frameHasTransparency`) has any, keyed as
+  /// `screenFrameHasPaint` keys its cache.
+  private var frameTransparency: (key: String, transparent: Bool)?
+  /// The frame to read next, and the one being read. They hold the image only until it's read.
+  @ObservationIgnored private var frameTransparencyWanted: (key: String, image: CGImage, placement: CanvasPlacement)?
+  @ObservationIgnored private var frameTransparencyReading: String?
+  @ObservationIgnored private var frameTransparencyTask: Task<Void, Never>?
 
-  /// Whether `image` has pixels that aren't opaque, as a run reads it (`Snapback.rgb8`). An image
-  /// without alpha has none; one with alpha is read once, off the main actor, and counts as opaque
-  /// until it has been.
-  private func hasTransparentPixels(_ image: CGImage) -> Bool {
+  /// Whether the frame a run renders from `image` at `placement` (`CanvasState.render`) has
+  /// pixels that aren't opaque. An image without alpha has none where it covers the frame; one
+  /// with alpha is rendered and read off the main actor, one frame at a time and only the latest
+  /// asked for, and counts as opaque until it has been.
+  private func frameHasTransparency(_ image: CGImage, placement: CanvasPlacement) -> Bool {
     switch image.alphaInfo {
     case .none, .noneSkipFirst, .noneSkipLast: return false
     default: break
     }
-    if let known = canvasImageTransparency, known.image === image { return known.transparent }
-    if transparencyScan !== image {
-      transparencyScan = image
-      Task {
-        let transparent = await Self.isTransparent(image)
-        if transparencyScan === image { canvasImageTransparency = (image, transparent) }
-      }
-    }
+    let key = "\(ObjectIdentifier(image)) \(placement.imageRect) \(placement.frameSize)"
+    if let known = frameTransparency, known.key == key { return known.transparent }
+    guard frameTransparencyReading != key, frameTransparencyWanted?.key != key else { return false }
+    frameTransparencyWanted = (key, image, placement)
+    if frameTransparencyTask == nil { frameTransparencyTask = Task { await readFrameTransparency() } }
     return false
   }
 
-  @concurrent private nonisolated static func isTransparent(_ image: CGImage) async -> Bool {
-    Snapback.rgb8(image).map { !$0.isOpaque } ?? false
+  private func readFrameTransparency() async {
+    while let wanted = frameTransparencyWanted {
+      frameTransparencyWanted = nil
+      frameTransparencyReading = wanted.key
+      let transparent = await Self.isTransparent(wanted.image, placement: wanted.placement, detail: canvasDetail)
+      frameTransparency = (wanted.key, transparent)
+    }
+    frameTransparencyReading = nil
+    frameTransparencyTask = nil
+  }
+
+  @concurrent private nonisolated static func isTransparent(
+    _ image: CGImage, placement: CanvasPlacement, detail: [Project.DetailLayer]
+  ) async -> Bool {
+    CanvasState.render(image, placement: placement, detail: detail).flatMap(Snapback.rgb8).map { !$0.isOpaque } ?? false
   }
 
   /// Whether the model (or one of its LoRAs) reads the canvas and moodboard as reference images:
@@ -2584,7 +2600,7 @@ final class CreateModel {
   func settingsJSON() -> Data? {
     guard settings != nil, let model = selectedModel else { return nil }
     return DrawThingsJSON.encode(
-      values(for: SettingsRegistry.all.map(\.id)), model: model, seed: seed)
+      values(for: SettingsRegistry.all.map(\.id)), model: model, seed: seed, marked: true)
   }
 
   /// Applies pasted settings on top of the model defaults, like a preset. A pasted model that's

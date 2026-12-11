@@ -1901,7 +1901,7 @@ enum Automation {
         settings.steps = steps + 7
         model.settings = settings
       }
-      guard let pasted = DrawThingsJSON.decode(data) else { return check(false, "decode") }
+      guard let pasted = DrawThingsJSON.decode(data, readingOlderCopies: true) else { return check(false, "decode") }
       model.paste(pasted, undoManager: nil)
       let after = model.values(for: SettingsRegistry.all.map(\.id))
       let diff = before.keys.filter { before[$0] != after[$0] }.sorted()

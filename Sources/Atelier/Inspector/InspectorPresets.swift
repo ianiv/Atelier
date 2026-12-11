@@ -70,7 +70,7 @@ struct PresetMenu: View {
       .help("Copies every setting, the model and the seed in Draw Things' configuration format.")
       Button("Paste Settings") {
         guard let text = Clipboard.string,
-              let pasted = DrawThingsJSON.decode(Data(text.utf8))
+              let pasted = DrawThingsJSON.decode(Data(text.utf8), readingOlderCopies: true)
         else {
           pasteFailed = true
           return
@@ -422,8 +422,10 @@ struct SearchField: View {
 /// lowercase names for the post-processing enums.
 @MainActor
 enum DrawThingsJSON {
-  /// Registry values (keyed by setting id, as in presets) as Draw Things JSON.
-  static func encode(_ values: [String: JSONValue], model: String?, seed: UInt32?) -> Data? {
+  /// Registry values (keyed by setting id, as in presets) as Draw Things JSON. `marked` adds
+  /// `Snapback.anyModelKey`, for copies that `decode(_:readingOlderCopies:)` reads back: the
+  /// clipboard's and an image's metadata.
+  static func encode(_ values: [String: JSONValue], model: String?, seed: UInt32?, marked: Bool = false) -> Data? {
     var json: [String: JSONValue] = [:]
     for (id, value) in values {
       switch (id, value) {
@@ -444,7 +446,7 @@ enum DrawThingsJSON {
     }
     if let model { json["model"] = .string(model) }
     if let seed { json["seed"] = .number(Double(seed)) }
-    if values["keepUnchangedPixels"] != nil { json[Snapback.anyModelKey] = .bool(true) }
+    if marked, values["keepUnchangedPixels"] != nil { json[Snapback.anyModelKey] = .bool(true) }
     return try? LayoutStore.encoder.encode(json)
   }
 
@@ -458,7 +460,11 @@ enum DrawThingsJSON {
     var seed: UInt32?
   }
 
-  static func decode(_ data: Data) -> Pasted? {
+  /// `readingOlderCopies`, for what Atelier copies (Copy Settings as JSON, an image's metadata):
+  /// a full copy without `Snapback.anyModelKey` (`isAtelierCopy`) is read as
+  /// `Snapback.legacySettings` says. Anything else, such as an agent's or hand-written settings,
+  /// is taken as given.
+  static func decode(_ data: Data, readingOlderCopies: Bool = false) -> Pasted? {
     if let preset = try? JSONDecoder().decode(Preset.self, from: data) {
       return Pasted(preset)
     }
@@ -500,8 +506,15 @@ enum DrawThingsJSON {
     }
     var model: String?
     if case .string(let file)? = json["model"], !file.isEmpty { model = file }
-    let current = json[Snapback.anyModelKey] == nil ? Snapback.legacySettings(known, model: model) : known
-    return Pasted(dump: current, model: model, seed: seed)
+    let older = readingOlderCopies && json[Snapback.anyModelKey] == nil && isAtelierCopy(json)
+    return Pasted(dump: older ? Snapback.legacySettings(known, model: model) : known, model: model, seed: seed)
+  }
+
+  /// Whether `json` has the shape of Atelier's own copy (`encode` of every setting): a model, and
+  /// settings only Atelier has, which every copy since Keep Unchanged Pixels carries.
+  static func isAtelierCopy(_ json: [String: JSONValue]) -> Bool {
+    json["model"] != nil
+      && ["keepUnchangedPixels", "emptyPictureSteps", "usesSolAttention", "selfRefine"].allSatisfy { json[$0] != nil }
   }
 
   /// Presets from a file: an Atelier preset, or what Draw Things exports and keeps in
@@ -634,7 +647,7 @@ nonisolated enum ImageMetadata {
     var flat = legacy(json)
     if case .object(let v2)? = json["v2"] { flat = v2 }
     guard let data = try? JSONEncoder().encode(JSONValue.object(flat)),
-          let pasted = DrawThingsJSON.decode(data)
+          let pasted = DrawThingsJSON.decode(data, readingOlderCopies: true)
     else { return nil }
     func text(_ key: String) -> String {
       if case .string(let value)? = json[key] { return value }
@@ -738,7 +751,7 @@ nonisolated enum ImageMetadata {
       json["vae"] = file
       description += ", VAE: \(VAEChoices.name(of: file))"
     }
-    if let data = DrawThingsJSON.encode(values, model: sidecar.model, seed: sidecar.seed),
+    if let data = DrawThingsJSON.encode(values, model: sidecar.model, seed: sidecar.seed, marked: true),
        let v2 = try? JSONSerialization.jsonObject(with: data)
     {
       json["v2"] = v2
