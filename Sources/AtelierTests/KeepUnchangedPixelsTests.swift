@@ -122,8 +122,9 @@ struct KeepUnchangedPixelsTests {
     }
   }
 
-  /// The row shows for image models, not video. Whether it's disabled comes from the screen
-  /// (`CreateModel.keepUnchangedPixelsSkip`), which only the row reads, with a note for each reason.
+  /// The row shows for image models, not video. Its note comes from the screen
+  /// (`CreateModel.keepUnchangedPixelsSkip`), which only the row reads: a run that doesn't edit the
+  /// canvas leaves it enabled, so it can be set ahead; a mask or an upscaler disables it.
   @MainActor @Test func inspectorRow() throws {
     let setting = try #require(SettingsRegistry.byID["keepUnchangedPixels"])
     #expect(setting.section == .imageToImage)
@@ -137,9 +138,13 @@ struct KeepUnchangedPixelsTests {
     }
     #expect(setting.screenNote != nil)
     #expect(SettingsRegistry.all.filter { $0.screenNote != nil }.map(\.id) == ["keepUnchangedPixels"])
-    #expect(Snapback.note(.notEditing).contains("editing the canvas"))
-    #expect(Snapback.note(.masked).contains("mask"))
-    #expect(Snapback.note(.upscaled).contains("upscaler"))
+    let notEditing = Snapback.rowNote(.notEditing)
+    #expect(!notEditing.disables)
+    #expect(notEditing.text.contains("edits the canvas") && notEditing.text.contains("Strength below 100%"))
+    let masked = Snapback.rowNote(.masked)
+    #expect(masked.disables && masked.text.contains("mask"))
+    let upscaled = Snapback.rowNote(.upscaled)
+    #expect(upscaled.disables && upscaled.text.contains("upscaler"))
   }
 
   /// On by default for Ideogram 4.6 dev only; the value travels in settings dumps.

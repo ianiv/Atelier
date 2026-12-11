@@ -265,10 +265,10 @@ struct SettingDescriptor: Identifiable {
   var read: ([String: JSONValue]) -> JSONValue? = { _ in nil }
   /// A line the inspector shows under the row, worked out from the screen (Strength's steps).
   var hint: (@MainActor (CreateModel) -> SettingHint?)?
-  /// Why the row is disabled, worked out from the screen (the canvas, its mask, the mode); nil
-  /// while it's enabled. Only this row reads that state, so the rest of the inspector doesn't
-  /// redraw as the canvas pans or a mask is painted.
-  var screenNote: (@MainActor (CreateModel) -> String?)?
+  /// What the row's help adds, worked out from the screen (the canvas, its mask, the mode), and
+  /// whether it disables the row; nil when there's nothing to say. Only this row reads that
+  /// state, so the rest of the inspector doesn't redraw as the canvas pans or a mask is painted.
+  var screenNote: (@MainActor (CreateModel) -> ScreenNote?)?
   /// For a file setting: what its no-file choice reads (VAE's "Model Default (…)"); nil reads
   /// None.
   var noneTitle: ((SettingContext) -> String)?
@@ -308,7 +308,14 @@ struct SettingDescriptor: Identifiable {
     return descriptor
   }
 
-  func noted(_ note: @escaping @MainActor (CreateModel) -> String?) -> SettingDescriptor {
+  /// A `screenNote`: its text, and whether the row is disabled for it or stays enabled, so it
+  /// can be set ahead of when it takes effect.
+  struct ScreenNote: Equatable {
+    var text: String
+    var disables: Bool
+  }
+
+  func noted(_ note: @escaping @MainActor (CreateModel) -> ScreenNote?) -> SettingDescriptor {
     var descriptor = self
     descriptor.screenNote = note
     return descriptor
@@ -815,7 +822,7 @@ enum SettingsRegistry {
           + "pixels. Meant for local edits: it can partly undo a restyle or relight of the whole "
           + "picture. Off, the whole image is as the model made it.",
         keywords: ["snapback", "edit", "preserve", "restore"], applies: { !$0.isEngineVideo && !$0.isSeedVR }
-      ).noted { model in model.keepUnchangedPixelsSkip.map(Snapback.note) },
+      ).noted { model in model.keepUnchangedPixelsSkip.map(Snapback.rowNote) },
       toggle(
         "preserveOriginalAfterInpaint", \.preserveOriginalAfterInpaint,
         "Preserve Original After Inpaint", .imageToImage,

@@ -355,13 +355,19 @@ nonisolated extension Snapback {
     case upscaled
   }
 
-  /// What the inspector says under a disabled Keep Unchanged Pixels row.
+  /// What the Keep Unchanged Pixels row's help says for each reason it doesn't run (`rowNote`).
   static func note(_ skip: Skip) -> String {
     switch skip {
     case .masked: "Not used when the canvas has a mask or transparent areas: they decide what changes."
     case .upscaled: "Not used with an upscaler, which makes the result larger than the canvas."
-    case .notEditing: "Used only when editing the canvas image (Edit mode, with an edit model or Strength below 100%)."
+    case .notEditing: "Takes effect only when a run edits the canvas image: Edit mode, with an edit model or Strength below 100%."
     }
+  }
+
+  /// The inspector row's note for `skip`. A run that doesn't edit the canvas leaves the row
+  /// enabled, so it can be turned on before switching to Edit; a mask or an upscaler disables it.
+  @MainActor static func rowNote(_ skip: Skip) -> SettingDescriptor.ScreenNote {
+    SettingDescriptor.ScreenNote(text: note(skip), disables: skip != .notEditing)
   }
 
   /// Settings records written since Keep Unchanged Pixels runs for every model carry this key, or

@@ -649,7 +649,7 @@ enum Automation {
         "mode \(model.canvasMode.rawValue)\(model.canEdit ? "" : " (runs as generate)"), canvas \(model.image.map { "\($0.width)x\($0.height)" } ?? "empty"), moodboard \(model.moodboard.items.count), references \(model.usesReferences ? "used" : "not used"), strength \(settings.strength)"
       )
       if let skip = model.keepUnchangedPixelsSkip {
-        log("keep unchanged pixels row disabled: \(skip)")
+        log("keep unchanged pixels row \(Snapback.rowNote(skip).disables ? "disabled" : "enabled, not applied"): \(skip)")
       } else {
         log("keep unchanged pixels row enabled")
       }
