@@ -33,7 +33,10 @@ extension Automation {
   /// - opening another image clears the crop and its undo steps;
   /// - `crop_image` (through `AgentTools`, as an agent calls it): a rectangle, a ratio, and
   ///   `clear`, each saved after the source, with bad rectangles refused; `edit_image_look` on a
-  ///   cropped step keeps its crop.
+  ///   cropped step keeps its crop;
+  /// - steps named by step_id: two crops of one image are siblings with one step number, which
+  ///   get_image and crop_image refuse, listing both step_ids; each step_id reaches its own step,
+  ///   and still does after the image they were cropped from is deleted.
   ///
   /// Heal, on a made-up flat noisy skin-like image with dark round spots (`healChecks`):
   ///
@@ -247,55 +250,44 @@ extension Automation {
     _ model: CreateModel, edit: EditModel, presets: PresetStore, source: HistoryItem, saved: HistoryItem, check: (Bool, String) -> Void
   ) async {
     let tools = AgentTools(create: model, presets: presets, grainProfiles: edit.profiles)
-    /// The steps each call saved, by its answer's history_step: steps saved after the same source
-    /// share a number on their branches, so the one this call added is the one meant.
-    var added: [Int: HistoryItem] = [:]
     func call(_ name: String, _ arguments: [String: Any]) async -> (result: [String: Any], error: String?) {
-      let before = Set(model.history.items.map(\.tensorId))
       do {
         let answer = try await tools.call(name, arguments: arguments) { _ in }
-        let result = (answer["structuredContent"] as? [String: Any]) ?? [:]
-        if let number = (result["history_step"] as? NSNumber)?.intValue {
-          added[number] = model.history.items.first { $0.id.logicalTime == number && !before.contains($0.tensorId) }
-        }
-        return (result, nil)
+        return ((answer["structuredContent"] as? [String: Any]) ?? [:], nil)
       } catch {
         return ([:], error.localizedDescription)
       }
     }
+    /// The step an answer's step_id names.
     func step(_ result: [String: Any]) -> HistoryItem? {
-      (result["history_step"] as? NSNumber).flatMap { added[$0.intValue] }
+      (result["step_id"] as? NSNumber).flatMap { model.history.item(tensorId: $0.int64Value) }
     }
     func size(_ item: HistoryItem?) async -> (Int, Int) {
       guard let item, let image = await model.history.project.read({ $0.image(tensorId: item.imageTensorId ?? item.tensorId) }) else { return (0, 0) }
       return (image.width, image.height)
     }
 
-    // On a cropped step: its look stays, only the crop changes. Steps saved after the same
-    // source share a number on their branches, and the tools take the first listed with it, so
-    // the edit's base is that one: asked for before each call, and done first, while the
-    // screen's cropped step is the only one.
-    func base(_ number: Int64) -> HistoryItem? { model.history.items.first { $0.id.logicalTime == number } }
-    let lookBase = base(saved.id.logicalTime)
-    let look = await call("edit_image_look", ["history_step": saved.id.logicalTime, "options": ["vignette": ["amount": 0.1]]])
+    // On a cropped step: its look stays, only the crop changes.
+    let baseCrop = saved.sidecar.edit?.crop
+    let look = await call("edit_image_look", ["history_step_id": saved.tensorId, "options": ["vignette": ["amount": 0.1]]])
     let lookItem = step(look.result)
     let lookSize = await size(lookItem)
-    let baseCrop = lookBase?.sidecar.edit?.crop
     check(
       look.error == nil && baseCrop != nil && lookItem?.sidecar.edit?.crop?.rect == baseCrop?.rect
-        && lookSize == (baseCrop?.width ?? -1, baseCrop?.height ?? -1) && look.result["crop"] is [String: Any],
-      "edit_image_look on a cropped step keeps its crop (\(lookSize.0)×\(lookSize.1))\(look.error.map { ": \($0)" } ?? "")")
+        && lookSize == (baseCrop?.width ?? -1, baseCrop?.height ?? -1) && look.result["crop"] is [String: Any]
+        && (look.result["source_step_id"] as? NSNumber)?.int64Value == source.tensorId
+        && (look.result["edited_step_id"] as? NSNumber)?.int64Value == saved.tensorId,
+      "edit_image_look on a cropped step keeps its crop (\(lookSize.0)×\(lookSize.1)) and names its source and the edited step by step_id\(look.error.map { ": \($0)" } ?? "")")
 
-    let squareBase = base(saved.id.logicalTime)
-    let square = await call("crop_image", ["history_step": saved.id.logicalTime, "aspect": "1:1"])
+    let square = await call("crop_image", ["history_step_id": saved.tensorId, "aspect": "1:1"])
     let squareItem = step(square.result)
     let squareSize = await size(squareItem)
     check(
-      square.error == nil && squareSize == (900, 900) && squareItem?.sidecar.edit?.options == squareBase?.sidecar.edit?.options
+      square.error == nil && squareSize == (900, 900) && squareItem?.sidecar.edit?.options == saved.sidecar.edit?.options
         && squareItem?.sidecar.edit?.sourceTensorId == source.tensorId,
       "crop_image aspect 1:1 on a cropped step keeps its look and saves the largest square (\(squareSize.0)×\(squareSize.1))\(square.error.map { ": \($0)" } ?? "")")
 
-    let rect = await call("crop_image", ["history_step": source.id.logicalTime, "x": 200, "y": 100, "width": 640, "height": 480])
+    let rect = await call("crop_image", ["history_step_id": source.tensorId, "x": 200, "y": 100, "width": 640, "height": 480])
     let rectItem = step(rect.result)
     let rectSize = await size(rectItem)
     check(
@@ -303,19 +295,109 @@ extension Automation {
         && rect.result["crop"] is [String: Any],
       "crop_image with a rectangle saves a \(rectSize.0)×\(rectSize.1) step\(rect.error.map { ": \($0)" } ?? "")")
 
-    let cleared = await call("crop_image", ["history_step": saved.id.logicalTime, "clear": true])
+    let cleared = await call("crop_image", ["history_step_id": saved.tensorId, "clear": true])
     let clearedSize = await size(step(cleared.result))
     check(
       cleared.error == nil && step(cleared.result)?.sidecar.edit?.crop == nil && clearedSize == (1200, 900) && cleared.result["crop"] is NSNull,
       "crop_image clear saves the whole source with the look (\(clearedSize.0)×\(clearedSize.1))\(cleared.error.map { ": \($0)" } ?? "")")
 
-    let outside = await call("crop_image", ["history_step": source.id.logicalTime, "x": 1000, "y": 0, "width": 400, "height": 400])
-    let tiny = await call("crop_image", ["history_step": source.id.logicalTime, "x": 0, "y": 0, "width": 8, "height": 8])
-    let both = await call("crop_image", ["history_step": source.id.logicalTime, "aspect": "1:1", "clear": true])
-    let text = await call("crop_image", ["history_step": source.id.logicalTime, "x": "left", "y": 0, "width": 100, "height": 100])
+    let outside = await call("crop_image", ["history_step_id": source.tensorId, "x": 1000, "y": 0, "width": 400, "height": 400])
+    let tiny = await call("crop_image", ["history_step_id": source.tensorId, "x": 0, "y": 0, "width": 8, "height": 8])
+    let both = await call("crop_image", ["history_step_id": source.tensorId, "aspect": "1:1", "clear": true])
+    let text = await call("crop_image", ["history_step_id": source.tensorId, "x": "left", "y": 0, "width": 100, "height": 100])
     check(
       outside.error?.contains("1200×900") == true && tiny.error?.contains("16") == true && both.error != nil && text.error != nil,
       "crop_image refuses a crop outside the image, under 16 px, two kinds at once, or one not in numbers")
+
+    await agentStepChecks(model, call: call, step: step, check: check)
+  }
+
+  /// Steps named by step_id (`AgentStepLookup`): two crops of one image are sibling steps with one
+  /// number, which the tools refuse, listing both with their step_ids; each step_id finds its own
+  /// step, and still does after a delete of the image they were cropped from renumbers them.
+  private static func agentStepChecks(
+    _ model: CreateModel, call: (String, [String: Any]) async -> (result: [String: Any], error: String?),
+    step: ([String: Any]) -> HistoryItem?, check: (Bool, String) -> Void
+  ) async {
+    let history = model.history
+    let width = 640, height = 512
+    guard let settings = model.settings, let image = testImage(width: width, height: height), let tensor = ImageTensor.tensor(from: image) else {
+      check(false, "the step_id checks' image couldn't be made")
+      return
+    }
+    var configuration = settings
+    configuration.width = width
+    configuration.height = height
+    var request = GenerationEngine.Request(
+      model: model.selectedModel ?? "", prompt: "step id check", negativePrompt: "", seed: 2, configuration: configuration)
+    request.canvas = image
+    request.canvasIsImported = true
+    let base: HistoryItem
+    do {
+      base = try await history.save(GenerationEngine.Output(frames: [tensor]), request: request, startedAt: Date(), finishedAt: Date())
+    } catch {
+      check(false, "the step_id checks' image couldn't be added to the project: \(error.localizedDescription)")
+      return
+    }
+    func id(_ result: [String: Any], _ key: String = "step_id") -> Int64? { (result[key] as? NSNumber)?.int64Value }
+
+    let first = await call("crop_image", ["history_step_id": base.tensorId, "x": 0, "y": 0, "width": 320, "height": 256])
+    let second = await call("crop_image", ["history_step_id": base.tensorId, "x": 320, "y": 256, "width": 320, "height": 256])
+    guard let a = step(first.result), let b = step(second.result) else {
+      check(false, "two crop_image calls on one image saved two steps\((first.error ?? second.error).map { ": \($0)" } ?? "")")
+      return
+    }
+    check(
+      a.id.logicalTime == b.id.logicalTime && a.tensorId != b.tensorId && id(first.result, "source_step_id") == base.tensorId
+        && id(second.result, "source_step_id") == base.tensorId,
+      "two crops of one image are siblings with one step number (\(a.id.logicalTime), lineages \(a.id.lineage) and \(b.id.lineage))")
+
+    let number = Int(a.id.logicalTime)
+    let count = history.items.count
+    let plain = await call("get_image", ["history_step": number])
+    let plainCrop = await call("crop_image", ["history_step": number, "aspect": "1:1"])
+    let lists = { (error: String?) in
+      error?.contains("step_id \(a.tensorId)") == true && error?.contains("step_id \(b.tensorId)") == true
+        && error?.contains("`history_step_id`") == true
+    }
+    check(
+      lists(plain.error) && lists(plainCrop.error) && history.items.count == count,
+      "a plain step number naming both is refused, listing both step_ids, and nothing is saved\(plain.error.map { ": \($0.replacingOccurrences(of: "\n", with: " / "))" } ?? "")")
+
+    let exactA = await call("get_image", ["history_step_id": a.tensorId])
+    let exactB = await call("get_image", ["history_step_id": b.tensorId])
+    check(
+      id(exactA.result) == a.tensorId && (exactA.result["history_step"] as? NSNumber)?.intValue == number && id(exactB.result) == b.tensorId
+        && exactA.result["width"] as? Int == 320,
+      "each step_id reaches its own step\((exactA.error ?? exactB.error).map { ": \($0)" } ?? "")")
+    let numbers = Dictionary(grouping: history.items, by: \.id.logicalTime)
+    if let only = history.items.first(where: { numbers[$0.id.logicalTime]?.count == 1 && $0.hasImage }) {
+      let byNumber = await call("get_image", ["history_step": Int(only.id.logicalTime)])
+      check(
+        id(byNumber.result) == only.tensorId,
+        "a step number only one step has still names it (step \(only.id.logicalTime))\(byNumber.error.map { ": \($0)" } ?? "")")
+    } else {
+      check(false, "the project has a step whose number no other step has")
+    }
+    let both = await call("get_image", ["history_step": number, "history_step_id": a.tensorId])
+    let unknown = await call("get_image", ["history_step_id": 1])
+    check(
+      both.error?.contains("not both") == true && unknown.error?.contains("No step with step_id 1 ") == true,
+      "a number and a step_id together, or an unknown step_id, are refused")
+
+    do {
+      try await history.delete([base])
+    } catch {
+      check(false, "deleting the cropped image failed: \(error.localizedDescription)")
+      return
+    }
+    let moved = history.item(tensorId: a.tensorId)
+    let after = await call("get_image", ["history_step_id": a.tensorId])
+    let crop = await call("crop_image", ["history_step_id": b.tensorId, "aspect": "1:1"])
+    check(
+      moved != nil && id(after.result) == a.tensorId && (after.result["history_step"] as? NSNumber)?.int64Value == moved?.id.logicalTime
+        && crop.error == nil && id(crop.result, "source_step_id") != nil,
+      "after the image they were cropped from is deleted, step_ids still find the crops (step \(number) is now \(moved.map { "\($0.id.logicalTime)" } ?? "gone"))\((after.error ?? crop.error).map { ": \($0)" } ?? "")")
   }
   /// A flat, noisy, skin-like image with dark round spots of `spotRadius` at `spots`: what the
   /// Heal checks take marks out of. The noise is a fixed sequence, so every run is the same.
@@ -552,27 +634,25 @@ extension Automation {
     }
     func number(_ value: Any?) -> Int? { (value as? NSNumber)?.intValue }
 
-    // Steps saved after the same source share a number on their branches, and the tools take the
-    // first listed with it: so these come before any step with other strokes is saved there.
     let onHealed = await call("heal_image", [
-      "history_step": saved.id.logicalTime, "strokes": [["points": [[440, 300], [450, 300]], "radius": 12, "source": [500, 300]]],
+      "history_step_id": saved.tensorId, "strokes": [["points": [[440, 300], [450, 300]], "radius": 12, "source": [500, 300]]],
     ])
     check(onHealed.error == nil && number(onHealed.result["spots"]) == 3, "heal_image on a healed step adds after its strokes (\(number(onHealed.result["spots"]) ?? 0) spots)\(onHealed.error.map { ": \($0)" } ?? "")")
-    let crop = await call("crop_image", ["history_step": saved.id.logicalTime, "aspect": "1:1"])
-    let look = await call("edit_image_look", ["history_step": saved.id.logicalTime, "options": ["vignette": ["amount": 0.2]]])
+    let crop = await call("crop_image", ["history_step_id": saved.tensorId, "aspect": "1:1"])
+    let look = await call("edit_image_look", ["history_step_id": saved.tensorId, "options": ["vignette": ["amount": 0.2]]])
     check(
       crop.error == nil && look.error == nil && (number(crop.result["heal_spots"]) ?? 0) >= 2 && (number(look.result["heal_spots"]) ?? 0) >= 2,
       "crop_image and edit_image_look keep a step's strokes (\(number(crop.result["heal_spots"]) ?? 0), \(number(look.result["heal_spots"]) ?? 0))\((crop.error ?? look.error).map { ": \($0)" } ?? "")")
     let spot = await call("heal_image", [
-      "history_step": source.id.logicalTime, "spots": [["x": 200, "y": 200, "radius": 20, "source": [200, 120]]],
+      "history_step_id": source.tensorId, "spots": [["x": 200, "y": 200, "radius": 20, "source": [200, 120]]],
     ])
     let offsets = spot.result["offsets"] as? [[Double]]
     check(
       spot.error == nil && number(spot.result["spots"]) == 1 && offsets?.first == [0, -80],
       "heal_image heals a spot from its source (offsets \(offsets.map { "\($0)" } ?? "none"))\(spot.error.map { ": \($0)" } ?? "")")
-    let noSource = await call("heal_image", ["history_step": source.id.logicalTime, "spots": [["x": 10, "y": 10, "radius": 5]]])
-    let tooBig = await call("heal_image", ["history_step": source.id.logicalTime, "spots": [["x": 10, "y": 10, "radius": 1000, "source": [40, 40]]]])
-    let outside = await call("heal_image", ["history_step": source.id.logicalTime, "spots": [["x": 10, "y": 10, "radius": 5, "source": [4000, 40]]]])
+    let noSource = await call("heal_image", ["history_step_id": source.tensorId, "spots": [["x": 10, "y": 10, "radius": 5]]])
+    let tooBig = await call("heal_image", ["history_step_id": source.tensorId, "spots": [["x": 10, "y": 10, "radius": 1000, "source": [40, 40]]]])
+    let outside = await call("heal_image", ["history_step_id": source.tensorId, "spots": [["x": 10, "y": 10, "radius": 5, "source": [4000, 40]]]])
     check(
       noSource.error?.contains("spots[0]") == true && noSource.error?.contains("source") == true && tooBig.error?.contains("256") == true
         && outside.error?.contains("640×480") == true,

@@ -552,7 +552,7 @@ extension Automation {
       _ = try await tools.call(
         "edit_image",
         arguments: [
-          "history_step": history.item(tensorId: newSketch.tensorId)?.id.logicalTime ?? -1, "prompt": "a red apple",
+          "history_step_id": newSketch.tensorId, "prompt": "a red apple",
           "mask": ["shapes": [mask]], "steps": steps, "strength": 1, "seed": 7, "include_image": false, "model": modelFile,
         ]) { _ in }
       let result = history.items.first { !before.contains($0.tensorId) && !$0.isEntry }
@@ -569,7 +569,7 @@ extension Automation {
     do {
       let tools = AgentTools(create: model, presets: presets)
       let before = Set(history.items.map(\.tensorId))
-      _ = try await tools.call("edit_image_look", arguments: ["history_step": history.item(tensorId: newSketch.tensorId)?.id.logicalTime ?? -1]) { _ in }
+      _ = try await tools.call("edit_image_look", arguments: ["history_step_id": newSketch.tensorId]) { _ in }
       let drawing = history.items.first {
         !before.contains($0.tensorId) && $0.entryReason == .imported && !$0.isSketch && history.parent(of: $0)?.tensorId == newSketch.tensorId
       }

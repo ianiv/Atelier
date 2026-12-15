@@ -686,7 +686,7 @@ extension Automation {
       }
     }
     func step(_ result: [String: Any]) -> HistoryItem? {
-      (result["history_step"] as? NSNumber).flatMap { number in model.history.items.first { $0.id.logicalTime == number.intValue } }
+      (result["step_id"] as? NSNumber).flatMap { model.history.item(tensorId: $0.int64Value) }
     }
 
     // A profile in the run's library, listed.
@@ -719,7 +719,7 @@ extension Automation {
     let first = await call(
       "edit_image_look",
       [
-        "history_step": source.id.logicalTime, "reference_path": referenceURL.path, "match_reference": true,
+        "history_step_id": source.tensorId, "reference_path": referenceURL.path, "match_reference": true,
         "options": ["grade": ["temperature": 20], "grain": ["seed": 7]],
       ])
     let firstItem = step(first.result)
@@ -731,20 +731,20 @@ extension Automation {
 
     // That step again: back to the source, its look kept under the new keys.
     if let firstItem {
-      let second = await call("edit_image_look", ["history_step": firstItem.id.logicalTime, "options": ["vignette": ["amount": 0.25]]])
+      let second = await call("edit_image_look", ["history_step_id": firstItem.tensorId, "options": ["vignette": ["amount": 0.25]]])
       let record = step(second.result)?.sidecar.edit
       check(
-        second.error == nil && (second.result["source_step"] as? NSNumber)?.int64Value == source.id.logicalTime
+        second.error == nil && (second.result["source_step_id"] as? NSNumber)?.int64Value == source.tensorId
           && record?.sourceTensorId == source.tensorId && record?.options.grade.temperature == 20 && record?.options.vignette.amount == 0.25
           && record?.realNoise != nil,
         "editing an edited step starts from its look on its source\(second.error.map { ": \($0)" } ?? "")")
     }
 
     // The same background call twice: one job.
-    let sourceStep = source.id.logicalTime
+    let sourceStepId = source.tensorId
     func background() -> Task<String?, Never> {
       Task { @MainActor in
-        let answer = await call("edit_image_look", ["history_step": sourceStep, "options": ["grade": ["exposure": 0.3]], "background": true])
+        let answer = await call("edit_image_look", ["history_step_id": sourceStepId, "options": ["grade": ["exposure": 0.3]], "background": true])
         return answer.result["job_id"] as? String
       }
     }
@@ -753,15 +753,15 @@ extension Automation {
     check(ids[0] != nil && ids[0] == ids[1], "the same edit_image_look call made twice joins one job (\(ids.map { $0 ?? "none" }))")
     if let id = ids[0] {
       let done = await call("get_job", ["job_id": id, "wait_seconds": 30])
-      check(done.result["history_step"] != nil, "get_job returns the background job's step\(done.error.map { ": \($0)" } ?? "")")
+      check(done.result["history_step"] != nil && done.result["step_id"] != nil, "get_job returns the background job's step\(done.error.map { ": \($0)" } ?? "")")
     }
 
     // Bad input.
-    let unknown = await call("edit_image_look", ["history_step": source.id.logicalTime, "options": ["grain": ["bogus": 1]]])
+    let unknown = await call("edit_image_look", ["history_step_id": source.tensorId, "options": ["grain": ["bogus": 1]]])
     check(unknown.error?.contains("bogus") == true, "an unknown option is refused (\(unknown.error ?? "no error"))")
-    let range = await call("edit_image_look", ["history_step": source.id.logicalTime, "options": ["match": ["tint": 2]]])
+    let range = await call("edit_image_look", ["history_step_id": source.tensorId, "options": ["match": ["tint": 2]]])
     check(range.error?.contains("tint") == true, "an option out of range is refused (\(range.error ?? "no error"))")
-    let real = await call("edit_image_look", ["history_step": source.id.logicalTime, "options": ["grain": ["real": 1]]])
+    let real = await call("edit_image_look", ["history_step_id": source.tensorId, "options": ["grain": ["real": 1]]])
     check(real.error?.contains("real") == true, "real noise without a profile is refused (\(real.error ?? "no error"))")
   }
 

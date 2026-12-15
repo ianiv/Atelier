@@ -389,8 +389,8 @@ extension Automation {
         result["merged"] as? Bool == true && size?["width"] as? Int == input.width && size?["height"] as? Int == input.height
           && expected?.merge != nil && expected?.mask != nil,
         "generate use_canvas merges the masked run into the whole image (\(size ?? [:]))")
-      guard let step = (result["history_step"] as? NSNumber)?.int64Value,
-            let item = model.history.items.first(where: { $0.id.logicalTime == step }),
+      guard let stepId = (result["step_id"] as? NSNumber)?.int64Value,
+            let item = model.history.item(tensorId: stepId),
             let image = await model.history.image(for: item)
       else {
         check(false, "the run's step isn't in History")
@@ -417,54 +417,54 @@ extension Automation {
       check(model.canvasMask == mask, "the mask stays on the canvas after the run")
 
       // The result remembers the mask: set_canvas_image brings it back, unless told not to.
-      @MainActor func listed(_ step: Int64) async -> [String: Any]? {
+      @MainActor func listed(_ stepId: Int64) async -> [String: Any]? {
         let text = (try? await tools.call("list_history", arguments: ["limit": 50]) { _ in })
           .flatMap { ($0["content"] as? [[String: Any]])?.first?["text"] as? String }
         let rows = text.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) } as? [[String: Any]]
-        return rows?.first { ($0["history_step"] as? NSNumber)?.int64Value == step }
+        return rows?.first { ($0["step_id"] as? NSNumber)?.int64Value == stepId }
       }
-      check((await listed(step))?["has_mask"] as? Bool == true, "list_history says the masked run's result has a mask")
+      check((await listed(stepId))?["has_mask"] as? Bool == true, "list_history says the masked run's result has a mask")
       _ = try? await call("set_canvas_image", ["image": "data:image/png;base64," + png.base64EncodedString()])
-      placedBack = try? await call("set_canvas_image", ["history_step": step])
+      placedBack = try? await call("set_canvas_image", ["history_step_id": stepId])
       check(
         placedBack?["mask_restored"] as? Bool == true && model.canvasMask == mask,
         "set_canvas_image on the result brings its mask back (mask_restored \(placedBack?["mask_restored"] ?? "?"))")
-      placedBack = try? await call("set_canvas_image", ["history_step": step, "mask": false])
+      placedBack = try? await call("set_canvas_image", ["history_step_id": stepId, "mask": false])
       check(
         placedBack?["mask_restored"] as? Bool == false && model.canvasMask == nil,
         "set_canvas_image with mask: false leaves it off")
-      let stepMask = try? await call("get_canvas_mask", ["history_step": step, "view": "mask"])
+      let stepMask = try? await call("get_canvas_mask", ["history_step_id": stepId, "view": "mask"])
       check(
         stepMask?["has_mask"] as? Bool == true && near(stepMask?["coverage"] as? Double ?? 0, 0.25) && model.canvasMask == nil,
         "get_canvas_mask with history_step shows the step's mask (coverage \(stepMask?["coverage"] ?? "?")), leaving the canvas alone")
-      await expectError("set_canvas_image", ["history_step": step, "mask": "yes"], "true or false", "a mask that isn't a boolean")
+      await expectError("set_canvas_image", ["history_step_id": stepId, "mask": "yes"], "true or false", "a mask that isn't a boolean")
       await expectError("get_canvas_mask", ["history_step": 999_999], "list_history", "a missing step's mask")
 
       // Zoom, then edit, from that History step: the run follows it.
       let quadrant = CGRect(x: 0, y: 0, width: width / 2, height: height / 2)
-      _ = try? await call("set_canvas_image", ["history_step": step, "mask": false])
+      _ = try? await call("set_canvas_image", ["history_step_id": stepId, "mask": false])
       _ = try? await call("set_create_screen", ["prompt": "a watercolor painting"])
       state = try? await call("set_canvas_region", ["region": ["x": 0, "y": 0, "width": width / 2, "height": height / 2]])
       check(model.imageItem == item && same(rect(state?["region"]), quadrant), "set_canvas_image puts the History step on the canvas, and the region zooms onto its quadrant")
       // Zoomed in, the frame is kept at its own density (`CanvasMerge.frameDensity`).
       let zoomedDensity = model.canvasPlacement.map { CanvasMerge.frameDensity(zoom: ($0.zoom.x + $0.zoom.y) / 2) } ?? 120
       guard let zoomed = try? await call("generate", ["use_app_settings": true, "use_canvas": true]),
-            let zoomedStep = (zoomed["history_step"] as? NSNumber)?.int64Value,
-            let zoomedItem = model.history.items.first(where: { $0.id.logicalTime == zoomedStep }),
+            let zoomedStepId = (zoomed["step_id"] as? NSNumber)?.int64Value,
+            let zoomedItem = model.history.item(tensorId: zoomedStepId),
             let zoomedImage = await model.history.image(for: zoomedItem)
       else {
         check(false, "the zoomed run saved nothing")
         return finish()
       }
       check(
-        (zoomed["parent_history_step"] as? NSNumber)?.int64Value == step && zoomed["merged"] as? Bool == true
+        (zoomed["parent_step_id"] as? NSNumber)?.int64Value == stepId && zoomed["merged"] as? Bool == true
           && same(rect(zoomed["region"]), quadrant),
-        "a zoomed run merges and follows the step it refined (parent \(zoomed["parent_history_step"] ?? "none"), step \(step))")
+        "a zoomed run merges and follows the step it refined (parent \(zoomed["parent_history_step"] ?? "none"), step \(item.id.logicalTime))")
       let rest = difference(zoomedImage, image) { $0.x >= width / 2 + margin || $0.y >= height / 2 + margin }
       let changed = difference(zoomedImage, image) { $0.x < width / 2 - margin && $0.y < height / 2 - margin }
       check(rest?.maxDelta == 0, "outside the region nothing changed (max delta \(rest?.maxDelta ?? -1))")
       check((changed?.meanDelta ?? 0) > 1, "the region changed (mean delta \(String(format: "%.1f", changed?.meanDelta ?? 0)))")
-      check((await listed(step))?["has_mask"] as? Bool == true, "leaving the result with mask: false didn't clear the mask it remembers")
+      check((await listed(stepId))?["has_mask"] as? Bool == true, "leaving the result with mask: false didn't clear the mask it remembers")
       // Its detail: a layer at the zoom's density, and get_image full_detail at that density.
       @MainActor func imageText(_ arguments: [String: Any]) async -> String {
         let answer = try? await tools.call("get_image", arguments: arguments) { _ in }
@@ -477,40 +477,40 @@ extension Automation {
         check(
           zoomedLayers.count >= 2 && zoomedLayers.last?.scale == Int32(zoomedDensity),
           "the zoomed run's frame is a layer at \(zoomedDensity) (\(zoomedLayers.map { "\($0.width)×\($0.height)@\($0.scale)" }))")
-        let text = await imageText(["history_step": zoomedStep, "full_detail": true])
+        let text = await imageText(["history_step_id": zoomedStepId, "full_detail": true])
         check(
           text.contains("At full detail: \(fullWidth)×\(fullHeight)"),
           "get_image full_detail returns it at \(fullWidth)×\(fullHeight) (\(text.split(separator: "\n").last ?? ""))")
-        let plain = await imageText(["history_step": zoomedStep])
+        let plain = await imageText(["history_step_id": zoomedStepId])
         check(!plain.contains("At full detail"), "get_image without full_detail is the image's own size")
       } else {
         check(zoomedLayers.last.map { $0.scale == 120 } ?? true, "at or below 1× the zoomed run stays at the image's pixels")
       }
       if layers.last?.scale == 120 {
         check(
-          await imageText(["history_step": step, "full_detail": true]).contains("no finer detail"),
+          await imageText(["history_step_id": stepId, "full_detail": true]).contains("no finer detail"),
           "get_image full_detail on a step with no finer layers says so")
       }
       await expectError("get_image", ["full_detail": "yes"], "true or false", "a full_detail that isn't a boolean")
 
       // set_canvas_mask from_history_step, on the zoomed result (which has no mask of its own).
-      check((await listed(zoomedStep))?["has_mask"] as? Bool == false, "list_history says the zoomed result has no mask")
-      await expectError("set_canvas_mask", ["from_history_step": zoomedStep], "has no mask", "a step with no mask")
+      check((await listed(zoomedStepId))?["has_mask"] as? Bool == false, "list_history says the zoomed result has no mask")
+      await expectError("set_canvas_mask", ["from_history_step_id": zoomedStepId], "has no mask", "a step with no mask")
       await expectError("set_canvas_mask", ["from_history_step": 999_999], "list_history", "a missing step")
       await expectError("set_canvas_mask", ["from_history_step": "one"], "history step number", "a step that isn't a number")
       _ = try? await call("set_canvas_region", ["fit": true])
-      summary = try? await call("set_canvas_mask", ["from_history_step": step])
+      summary = try? await call("set_canvas_mask", ["from_history_step_id": stepId])
       check(
         near(summary?["coverage"] as? Double ?? 0, 0.25) && same(rect(summary?["bounds"]), center)
           && undoManager.undoActionName == CreateModel.agentMaskActionName,
         "from_history_step replaces the mask with that step's (\(summary?["coverage"] ?? "?")), one “Agent Mask” step")
       let leftStrip: [String: Any] = ["shape": "rect", "x": 0, "y": 0, "width": width / 4, "height": height]
       _ = try? await call("set_canvas_mask", ["shapes": [leftStrip]])
-      summary = try? await call("set_canvas_mask", ["from_history_step": step, "mode": "add"])
+      summary = try? await call("set_canvas_mask", ["from_history_step_id": stepId, "mode": "add"])
       check(near(summary?["coverage"] as? Double ?? 0, 0.5), "from_history_step mode add adds it (\(summary?["coverage"] ?? "?"))")
-      summary = try? await call("set_canvas_mask", ["from_history_step": step, "mode": "subtract"])
+      summary = try? await call("set_canvas_mask", ["from_history_step_id": stepId, "mode": "subtract"])
       check(near(summary?["coverage"] as? Double ?? 0, 0.25), "from_history_step mode subtract takes it away (\(summary?["coverage"] ?? "?"))")
-      summary = try? await call("set_canvas_mask", ["from_history_step": step, "invert": true])
+      summary = try? await call("set_canvas_mask", ["from_history_step_id": stepId, "invert": true])
       check(near(summary?["coverage"] as? Double ?? 0, 0.75), "from_history_step with invert flips it (\(summary?["coverage"] ?? "?"))")
       undoManager.undo()
       check(near(coverage(), 0.25), "⌘Z undoes the whole call (\(coverage()))")
@@ -595,7 +595,7 @@ extension Automation {
         "get_moodboard lists an empty board, and says whether the model takes references (\(board?["model_takes_references"] ?? "?"))")
       @MainActor func images(_ board: [String: Any]?) -> [[String: Any]] { board?["images"] as? [[String: Any]] ?? [] }
       board = try? await call(
-        "set_moodboard", ["add": [["image": "data:image/png;base64," + png.base64EncodedString()], ["history_step": step, "weight": 0.5]]])
+        "set_moodboard", ["add": [["image": "data:image/png;base64," + png.base64EncodedString()], ["history_step_id": stepId, "weight": 0.5]]])
       // The canvas, in Edit with an image, is the first picture; the board's follow it.
       let firstPicture = model.effectiveCanvasMode == .edit && model.image != nil ? 2 : 1
       var listedImages = images(board)
@@ -696,8 +696,8 @@ extension Automation {
 
       // edit_image, which edits off the canvas. First, what has to stay: a History image on the
       // canvas, zoomed, with a mask and paint, and an image on the moodboard.
-      let sourceStep = model.history.item(tensorId: item.tensorId)?.id.logicalTime ?? step
-      _ = try? await call("set_canvas_image", ["history_step": sourceStep, "mask": false])
+      let sourceStep = model.history.item(tensorId: item.tensorId)?.id.logicalTime ?? item.id.logicalTime
+      _ = try? await call("set_canvas_image", ["history_step_id": item.tensorId, "mask": false])
       _ = try? await call("set_canvas_mask", ["shapes": [rectShape]])
       _ = try? await call(
         "set_canvas_paint",
@@ -795,7 +795,7 @@ extension Automation {
       let editMaskShape: [String: Any] = ["shape": "rect", "x": editMask.minX, "y": editMask.minY, "width": editMask.width, "height": editMask.height]
       let runSteps = Int(value("--steps") ?? "4") ?? 4
       var editArguments: [String: Any] = [
-        "history_step": sourceStep, "prompt": "a bright blue flower",
+        "history_step_id": item.tensorId, "prompt": "a bright blue flower",
         "region": ["x": editRegion.minX, "y": editRegion.minY, "width": editRegion.width, "height": editRegion.height],
         "width": Int(frame.width), "height": Int(frame.height), "mask": ["shapes": [editMaskShape], "grow": 4],
         "steps": runSteps, "strength": 0.7, "seed": 7, "settings": ["maskBlur": 4, "maskBlurOutset": 0], "include_image": false,
@@ -825,12 +825,12 @@ extension Automation {
       let editedMask = edited?["mask"] as? [String: Any]
       check(
         edited?["merged"] as? Bool == true && editedSize?["width"] as? Int == input.width && editedSize?["height"] as? Int == input.height
-          && (edited?["parent_history_step"] as? NSNumber)?.int64Value == sourceNow?.id.logicalTime && same(rect(edited?["region"]), editRegion)
+          && (edited?["parent_step_id"] as? NSNumber)?.int64Value == sourceNow?.tensorId && same(rect(edited?["region"]), editRegion)
           && same(rect(editedMask?["bounds"]), editMask.insetBy(dx: -4, dy: -4)) && edited?["has_paint"] as? Bool == false
           && edited?["references"] as? Int == 0 && edited?["job_id"] is String,
         "edit_image merges into the whole image and says what it did (parent \(edited?["parent_history_step"] ?? "none"), region \(edited?["region"] ?? "?"), mask \(editedMask?["bounds"] ?? "?"))")
-      if let editedStep = (edited?["history_step"] as? NSNumber)?.int64Value,
-         let found = model.history.items.first(where: { $0.id.logicalTime == editedStep }), let editedImage = await model.history.image(for: found)
+      if let editedStepId = (edited?["step_id"] as? NSNumber)?.int64Value,
+         let found = model.history.item(tensorId: editedStepId), let editedImage = await model.history.image(for: found)
       {
         check(found.inputTensorId == item.tensorId && found.tensorId != item.tensorId, "the edit is a new step whose input is the source step")
         let away = difference(editedImage, image) { !editMask.insetBy(dx: -(4 + margin), dy: -(4 + margin)).contains($0) }
@@ -842,7 +842,7 @@ extension Automation {
       }
 
       // In the background, with the mask filled with paint: get_job collects it, list_jobs shows it.
-      var paintedStep: Int64?
+      var paintedStepId: Int64?
       do {
         var arguments = editArguments
         arguments["paint"] = ["fill_mask": true, "color": "#00FF00"]
@@ -869,8 +869,8 @@ extension Automation {
         check(
           jobID.hasPrefix("job-") && UUID(uuidString: String(jobID.dropFirst(4))) != nil && listedJob?["status"] as? String == "done",
           "the background job's id is job-<UUID> and list_jobs says it's done (\(jobID), \(listedJob?["status"] ?? "no status"))")
-        paintedStep = (ran["history_step"] as? NSNumber)?.int64Value
-        if let paintedStep, let found = model.history.items.first(where: { $0.id.logicalTime == paintedStep }),
+        paintedStepId = (ran["step_id"] as? NSNumber)?.int64Value
+        if let paintedStepId, let found = model.history.item(tensorId: paintedStepId),
            let paintedImage = await model.history.image(for: found)
         {
           // Paint is only the run's input: outside the mask the result has none of it.
@@ -927,30 +927,30 @@ extension Automation {
       // Its errors: each says what's missing.
       await expectError("edit_image", ["prompt": "x"], "`image` or `history_step`", "no image")
       await expectError("edit_image", ["history_step": 999_999, "prompt": "x", "strength": 0.5], "list_history", "a missing step")
-      await expectError("edit_image", ["history_step": sourceStep, "prompt": "x", "strength": 1], "Strength 100% with no mask", "nothing to edit from")
+      await expectError("edit_image", ["history_step_id": item.tensorId, "prompt": "x", "strength": 1], "Strength 100% with no mask", "nothing to edit from")
       if !model.usesReferences {
         await expectError(
-          "edit_image", ["history_step": sourceStep, "prompt": "x", "strength": 0.5, "reference_images": [path]], "doesn't take reference images",
+          "edit_image", ["history_step_id": item.tensorId, "prompt": "x", "strength": 0.5, "reference_images": [path]], "doesn't take reference images",
           "references for a model that takes none")
       }
       await expectError(
         "edit_image",
         [
-          "history_step": sourceStep, "prompt": "x", "region": ["x": 0, "y": 0, "width": width / 4, "height": height / 4],
+          "history_step_id": item.tensorId, "prompt": "x", "region": ["x": 0, "y": 0, "width": width / 4, "height": height / 4],
           "mask": ["shapes": [["shape": "rect", "x": width * 0.75, "y": height * 0.75, "width": 20, "height": 20]]],
         ], "mask is empty", "a mask outside the region")
       await expectError(
-        "edit_image", ["history_step": sourceStep, "prompt": "x", "strength": 0.5, "paint": ["fill_mask": true, "color": "#00FF00"]],
+        "edit_image", ["history_step_id": item.tensorId, "prompt": "x", "strength": 0.5, "paint": ["fill_mask": true, "color": "#00FF00"]],
         "needs a `mask`", "filling no mask")
       await expectError(
         "edit_image",
-        ["history_step": sourceStep, "prompt": "x", "strength": 0.5, "region": ["x": 10, "y": 10, "width": 2, "height": 2], "width": 2048, "height": 2048],
+        ["history_step_id": item.tensorId, "prompt": "x", "strength": 0.5, "region": ["x": 10, "y": 10, "width": 2, "height": 2], "width": 2048, "height": 2048],
         "needs a zoom", "a region too small for the size")
       await expectError(
-        "edit_image", ["history_step": sourceStep, "prompt": "x", "strength": 0.5, "region": ["x": width + 50, "y": 0, "width": 10, "height": 10]],
+        "edit_image", ["history_step_id": item.tensorId, "prompt": "x", "strength": 0.5, "region": ["x": width + 50, "y": 0, "width": 10, "height": 10]],
         "overlap", "a region off the image")
       await expectError(
-        "edit_image", ["history_step": sourceStep, "prompt": "x", "strength": 0.5, "width": 512, "height": 512, "scale": 2], "not both",
+        "edit_image", ["history_step_id": item.tensorId, "prompt": "x", "strength": 0.5, "width": 512, "height": 512, "scale": 2], "not both",
         "a size and a scale")
 
       // Which models read reference images, as list_models says (the face fix needs one that does).
@@ -1015,8 +1015,7 @@ extension Automation {
               "steps": editSteps, "guidance_scale": 1, "include_image": false,
             ])
           let size = fixed["canvas_size"] as? [String: Any]
-          let fixedStep = (fixed["history_step"] as? NSNumber)?.int64Value
-          let fixedItem = model.history.items.first { $0.id.logicalTime == fixedStep }
+          let fixedItem = (fixed["step_id"] as? NSNumber).flatMap { model.history.item(tensorId: $0.int64Value) }
           let fixedImage: CGImage? = if let fixedItem { await model.history.image(for: fixedItem) } else { nil }
           let grownBox = fix.ellipse.insetBy(dx: -Double(grow) - fix.margin, dy: -Double(grow) - fix.margin)
           let away = fixedImage.flatMap { difference($0, faceImage) { !grownBox.contains($0) } }
@@ -1046,23 +1045,23 @@ extension Automation {
 
       // match_colors after a painted edit: its recorded input is the painted frame, so the source
       // is named. (These land on the canvas, as match_colors does: the screen checks are done.)
-      if let paintedStep {
-        let recorded = try? await call("match_colors", ["history_step": paintedStep, "unchanged_only": true])
+      if let paintedStepId {
+        let recorded = try? await call("match_colors", ["history_step_id": paintedStepId, "unchanged_only": true])
         print(
           "note: match_colors on a painted edit against its recorded input (the painted frame): unchanged_fraction \(recorded?["unchanged_fraction"] ?? "none (measured the whole image: another shape, or too little unchanged)"), delta_a \(recorded?["delta_a"] ?? "?"), delta_b \(recorded?["delta_b"] ?? "?")")
-        let sourceStepNow = model.history.item(tensorId: item.tensorId)?.id.logicalTime ?? sourceStep
-        let paintedNow = model.history.items.first { $0.id.logicalTime == paintedStep }
         let named = try? await call(
-          "match_colors", ["history_step": paintedNow?.id.logicalTime ?? paintedStep, "original_history_step": sourceStepNow, "unchanged_only": true])
-        let matched = (named?["history_step"] as? NSNumber).flatMap { step in model.history.items.first { $0.id.logicalTime == step.int64Value } }
+          "match_colors", ["history_step_id": paintedStepId, "original_history_step_id": item.tensorId, "unchanged_only": true])
+        let matched = (named?["step_id"] as? NSNumber).flatMap { model.history.item(tensorId: $0.int64Value) }
         check(
-          (named?["original_history_step"] as? NSNumber)?.int64Value == sourceStepNow && named?["unchanged_fraction"] is NSNumber
+          (named?["original_step_id"] as? NSNumber)?.int64Value == item.tensorId
+            && (named?["original_history_step"] as? NSNumber)?.int64Value == model.history.item(tensorId: item.tensorId)?.id.logicalTime
+            && named?["unchanged_fraction"] is NSNumber
             && matched?.sidecar.colorMatch?.originalTensorId == item.tensorId,
           "match_colors with original_history_step measures the painted edit against the source, where it's unchanged (unchanged_fraction \(named?["unchanged_fraction"] ?? "none"), delta_a \(named?["delta_a"] ?? "?"), delta_b \(named?["delta_b"] ?? "?"))")
         await expectError(
-          "match_colors", ["history_step": paintedStep, "original_history_step": 999_999], "list_history", "a missing original")
+          "match_colors", ["history_step_id": paintedStepId, "original_history_step": 999_999], "list_history", "a missing original")
         await expectError(
-          "match_colors", ["history_step": paintedStep, "original_history_step": paintedStep], "edited from", "itself as the original")
+          "match_colors", ["history_step_id": paintedStepId, "original_history_step_id": paintedStepId], "edited from", "itself as the original")
       }
 
       // While an agent's edit runs off the canvas, the user looks at a History step and presses
@@ -1195,7 +1194,7 @@ extension Automation {
             let answer = try await tools.call(name, arguments: arguments) { _ in }
             let structured = answer["structuredContent"] as? [String: Any]
             let text = (answer["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
-            return (structured?["project"] as? String, (structured?["history_step"] as? NSNumber)?.int64Value, text)
+            return (structured?["project"] as? String, (structured?["step_id"] as? NSNumber)?.int64Value, text)
           }
         }
         let edit = answered("edit_image", arguments)
@@ -1213,7 +1212,7 @@ extension Automation {
         for (name, task) in [("edit_image", edit), ("generate", generate)] {
           do {
             let answer = try await task.value
-            let saved = model.history.items.first { $0.id.logicalTime == answer.step }
+            let saved = answer.step.flatMap { model.history.item(tensorId: $0) }
             let image: CGImage? = if let saved { await model.history.image(for: saved) } else { nil }
             check(
               bothWaiting && answer.project == newName && image != nil && !answer.text.contains("isn't the open one now"),
@@ -1272,8 +1271,7 @@ extension Automation {
           _ = try await call("set_create_screen", ["prompt": faceFixPrompt])
           let ran = try await call("generate", ["use_app_settings": true, "use_canvas": true, "include_image": false])
           let size = ran["canvas_size"] as? [String: Any]
-          let ranStep = (ran["history_step"] as? NSNumber)?.int64Value
-          let ranItem = model.history.items.first { $0.id.logicalTime == ranStep }
+          let ranItem = (ran["step_id"] as? NSNumber).flatMap { model.history.item(tensorId: $0.int64Value) }
           let ranImage: CGImage? = if let ranItem { await model.history.image(for: ranItem) } else { nil }
           let grownBox = fix.ellipse.insetBy(dx: -Double(fix.grow) - fix.margin, dy: -Double(fix.grow) - fix.margin)
           let away = ranImage.flatMap { difference($0, faceImage) { !grownBox.contains($0) } }
@@ -1287,26 +1285,26 @@ extension Automation {
             "on the canvas: it changed the face and nothing away from it (max delta away \(away?.maxDelta ?? -1), mean delta on the face \(String(format: "%.1f", within?.meanDelta ?? 0)))")
           // The source's step: the image as it was put on the canvas, which an edit made with
           // paint doesn't record as its input (that's the painted frame).
-          var sourceStep: Int64?
+          var sourceItem: HistoryItem?
           for candidate in model.history.items.sorted(by: { $0.id.logicalTime > $1.id.logicalTime }).prefix(16)
           where candidate.tensorId != ranItem?.tensorId && !candidate.isVideo && candidate.imageTensorId != nil {
             guard let image = await model.history.image(for: candidate), image.width == faceImage.width, image.height == faceImage.height,
                   difference(image, faceImage, where: { _ in true })?.maxDelta == 0
             else { continue }
-            sourceStep = candidate.id.logicalTime
+            sourceItem = candidate
             break
           }
-          if let ranStep, let sourceStep {
+          if let ranItem, let sourceItem {
             let matched = try await call(
-              "match_colors", ["history_step": ranStep, "original_history_step": sourceStep, "unchanged_only": true])
-            let matchedItem = (matched["history_step"] as? NSNumber).flatMap { step in model.history.items.first { $0.id.logicalTime == step.int64Value } }
+              "match_colors", ["history_step_id": ranItem.tensorId, "original_history_step_id": sourceItem.tensorId, "unchanged_only": true])
+            let matchedItem = (matched["step_id"] as? NSNumber).flatMap { model.history.item(tensorId: $0.int64Value) }
             let matchedImage: CGImage? = if let matchedItem { await model.history.image(for: matchedItem) } else { nil }
             check(
-              (matched["original_history_step"] as? NSNumber)?.int64Value == sourceStep && matched["unchanged_fraction"] is NSNumber
+              (matched["original_step_id"] as? NSNumber)?.int64Value == sourceItem.tensorId && matched["unchanged_fraction"] is NSNumber
                 && matchedImage?.width == faceImage.width && matchedImage?.height == faceImage.height,
-              "on the canvas: match_colors with original_history_step \(sourceStep) and unchanged_only matches the fix to the source, at its size (unchanged_fraction \(matched["unchanged_fraction"] ?? "none"), delta_a \(matched["delta_a"] ?? "?"), delta_b \(matched["delta_b"] ?? "?"))")
+              "on the canvas: match_colors with original_history_step_id \(sourceItem.tensorId) and unchanged_only matches the fix to the source, at its size (unchanged_fraction \(matched["unchanged_fraction"] ?? "none"), delta_a \(matched["delta_a"] ?? "?"), delta_b \(matched["delta_b"] ?? "?"))")
           } else {
-            check(false, "on the canvas: the source image's step is in History, to name as match_colors' original (result step \(ranStep.map { "\($0)" } ?? "none"))")
+            check(false, "on the canvas: the source image's step is in History, to name as match_colors' original (result step \(ranItem.map { "\($0.id.logicalTime)" } ?? "none"))")
           }
         } catch {
           check(false, "the face fix on the canvas with \(editModel) (\(error.localizedDescription))")

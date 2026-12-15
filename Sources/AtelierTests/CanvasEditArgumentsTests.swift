@@ -30,7 +30,9 @@ struct CanvasEditArgumentsTests {
     #expect(parsed.mask == nil && parsed.paint == nil && parsed.references.isEmpty)
     #expect(parsed.merge)
     let step = try CanvasEditArguments.parse(["history_step": 12, "prompt": "", "merge_into_image": false, "scale": 4])
-    #expect(step.source == .historyStep(12) && step.prompt.isEmpty && !step.merge && step.scale == 4)
+    #expect(step.source == .historyStep(.number(12)) && step.prompt.isEmpty && !step.merge && step.scale == 4)
+    let byId = try CanvasEditArguments.parse(["history_step_id": 123_456_789, "prompt": ""])
+    #expect(byId.source == .historyStep(.id(123_456_789)))
   }
 
   @Test func regionAndSize() throws {
@@ -46,9 +48,11 @@ struct CanvasEditArgumentsTests {
   }
 
   @Test func sourceAndPromptErrors() {
-    #expect(Self.message(["history_step": 3]) == "Pass `image` or `history_step`, only one.")
-    #expect(Self.message([:], without: ["image"]) == "Pass `image` or `history_step`, only one.")
-    #expect(Self.message(["image": 7]) == "Pass `image` or `history_step`, only one.")
+    #expect(Self.message(["history_step": 3]) == "Pass `image` or `history_step` (or `history_step_id`), only one.")
+    #expect(Self.message([:], without: ["image"]) == "Pass `image` or `history_step` (or `history_step_id`), only one.")
+    #expect(Self.message(["image": 7]) == "Pass `image` or `history_step` (or `history_step_id`), only one.")
+    #expect(Self.message(["history_step_id": 123_456_789]) == "Pass `image` or `history_step` (or `history_step_id`), only one.")
+    #expect(Self.message(["history_step": 3, "history_step_id": 123_456_789], without: ["image"]) == "Pass `history_step` or `history_step_id`, not both.")
     #expect(Self.message([:], without: ["prompt"]).contains("`prompt` is required"))
     #expect(Self.message(["input_image": "/tmp/in.png"]).contains("not input_image"))
     #expect(Self.message(["use_canvas": true]).contains("generate with use_canvas"))
@@ -60,14 +64,15 @@ struct CanvasEditArgumentsTests {
       Self.base.merging([
         "reference_images": [
           "/tmp/a.png", ["image": "/tmp/b.png", "weight": 0.5], ["history_step": 9], ["image": "/tmp/off.png", "weight": 0],
-          ["history_step": 4, "weight": 3],
+          ["history_step": 4, "weight": 3], ["history_step_id": 123_456_789],
         ],
       ]) { _, new in new })
     // A weight of 0 leaves the image out, as generate does; above 1 is 1.
     #expect(
       parsed.references == [
         .init(source: .image("/tmp/a.png"), weight: 1), .init(source: .image("/tmp/b.png"), weight: 0.5),
-        .init(source: .historyStep(9), weight: 1), .init(source: .historyStep(4), weight: 1),
+        .init(source: .historyStep(.number(9)), weight: 1), .init(source: .historyStep(.number(4)), weight: 1),
+        .init(source: .historyStep(.id(123_456_789)), weight: 1),
       ])
     #expect(Self.message(["reference_images": [["weight": 1]]]).contains("Each reference image"))
     #expect(Self.message(["reference_images": [["image": "/a.png", "history_step": 2]]]).contains("Each reference image"))

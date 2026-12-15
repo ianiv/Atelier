@@ -10,7 +10,7 @@ nonisolated struct CanvasEditArguments: Sendable {
   /// Where an image comes from: a file or data: URL, or a step of the current project.
   enum Source: Equatable, Sendable {
     case image(String)
-    case historyStep(Int)
+    case historyStep(AgentStepName)
   }
 
   struct Reference: Equatable, Sendable {
@@ -64,12 +64,12 @@ nonisolated struct CanvasEditArguments: Sendable {
       throw ToolError("edit_image doesn't read the canvas: pass `image` or `history_step`. To run what's on the canvas, call generate with use_canvas.")
     }
     let path = arguments["image"] as? String
-    let step = AgentTools.int(arguments["history_step"])
-    guard (path == nil) != (step == nil), arguments["image"] == nil || path != nil, arguments["history_step"] == nil || step != nil else {
-      throw ToolError("Pass `image` or `history_step`, only one.")
+    let step = try AgentStepName.parse(arguments, "history_step")
+    guard (path == nil) != (step == nil), arguments["image"] == nil || path != nil else {
+      throw ToolError("Pass `image` or `history_step` (or `history_step_id`), only one.")
     }
     guard let prompt = arguments["prompt"] as? String else { throw ToolError("`prompt` is required (it can be empty).") }
-    var parsed = CanvasEditArguments(source: path.map(Source.image) ?? .historyStep(step ?? 0), prompt: prompt)
+    var parsed = CanvasEditArguments(source: path.map(Source.image) ?? step.map(Source.historyStep) ?? .image(""), prompt: prompt)
 
     if let value = arguments["region"] { parsed.region = try AgentTools.rect(value, named: "region") }
     parsed.width = AgentTools.int(arguments["width"])
@@ -203,17 +203,17 @@ nonisolated struct CanvasEditArguments: Sendable {
 
   private static func references(_ value: Any) throws -> [Reference] {
     let problem = ToolError(
-      "Each reference image is a path, a data: URL, {\"image\": …} or {\"history_step\": N}, with an optional `weight` (0–1).")
+      "Each reference image is a path, a data: URL, {\"image\": …}, {\"history_step\": N} or {\"history_step_id\": ID}, with an optional `weight` (0–1).")
     guard let entries = value as? [Any] else { throw problem }
-    return try entries.compactMap { entry -> Reference? in
+    return try entries.enumerated().compactMap { index, entry -> Reference? in
       let object = entry as? [String: Any]
       let path = (entry as? String) ?? (object?["image"] as? String)
-      let step = AgentTools.int(object?["history_step"])
+      let step = try AgentStepName.parse(object, "history_step", label: "reference_images[\(index + 1)].history_step")
       guard (path == nil) != (step == nil) else { throw problem }
       let weight = Float(AgentTools.double(object?["weight"]) ?? 1)
       // As generate: a weight of 0 leaves the image out.
       guard weight > 0 else { return nil }
-      return Reference(source: path.map(Source.image) ?? .historyStep(step ?? 0), weight: min(weight, 1))
+      return Reference(source: path.map(Source.image) ?? step.map(Source.historyStep) ?? .image(""), weight: min(weight, 1))
     }
   }
 }
@@ -231,7 +231,7 @@ extension AgentTools {
       stay as the user has them, and no preview or result shows on the canvas. It does what \
       set_canvas_image, set_canvas_mask or auto_mask, grow_canvas_mask, set_canvas_paint, \
       set_canvas_frame and generate with use_canvas do together, on its own copy. The image is \
-      `history_step` or `image`; `region` (the image's pixels from its top left; default the \
+      `history_step` (or `history_step_id`) or `image`; `region` (the image's pixels from its top left; default the \
       whole image) is what the model sees and regenerates, at `width`×`height`, or at `scale` \
       frame pixels per image pixel (a 912×1152 region at scale 4 is a 3648×4608 run), or with \
       neither at the model's usual pixel count; a region of another shape than the size is grown \
@@ -248,7 +248,7 @@ extension AgentTools {
       opened before it ends), and outside the mask nothing changes. \
       Settings layer as generate's do (the model's defaults, `preset`, `settings`, then the \
       fields). It runs as a job on this Mac, in the Queue with the rest: it waits, and returns \
-      what generate returns plus merged, parent_history_step, canvas_size (the saved image's \
+      what generate returns plus merged, parent_history_step, parent_step_id, canvas_size (the saved image's \
       size), source_size, extends_past_image, region, scale, mask, has_paint, references and \
       job_id; with background: true it returns a job_id at \
       once for get_job, list_jobs and cancel_job. To match the result's colors to the source \
@@ -260,6 +260,7 @@ extension AgentTools {
       "required": ["prompt"],
       "properties": [
         "history_step": ["type": "integer", "description": "The image to edit: a history step (see list_history; images only). The result is saved after it."],
+        "history_step_id": AgentStepName.idSchema("history_step"),
         "image": ["type": "string", "description": "Instead: path to an image, or a data: URL. It's saved to the project with the result."],
         "prompt": ["type": "string", "description": "Required. For an edit model, say what to change and what to keep; the image is Picture 1, reference images Picture 2 and on."],
         "negative_prompt": ["type": "string"],
@@ -314,7 +315,7 @@ extension AgentTools {
         ],
         "reference_images": [
           "type": "array",
-          "description": "Reference images, in order (Picture 2 and on): paths or data: URLs, {\"image\": …, \"weight\": 0–1} or {\"history_step\": N}. Only for models that take them.",
+          "description": "Reference images, in order (Picture 2 and on): paths or data: URLs, {\"image\": …, \"weight\": 0–1}, {\"history_step\": N} or {\"history_step_id\": ID}. Only for models that take them.",
           "items": ["anyOf": [["type": "string"], ["type": "object"]]],
         ],
         "merge_into_image": ["type": "boolean", "description": "Put the result back into the whole image (the default). False saves just the frame."],
@@ -365,16 +366,15 @@ extension AgentTools {
   private func sourceImage(_ source: CanvasEditArguments.Source, in project: Project) async throws -> (image: CGImage, item: HistoryItem?) {
     switch source {
     case .image(let path): return (try await Self.loadedImage(path), nil)
-    case .historyStep(let step):
+    case .historyStep(let name):
       guard create.history.project === project else {
-        throw ToolError("Another project was opened while edit_image was reading its images, so history step \(step) is no longer the one meant. Call edit_image again.")
+        throw ToolError("Another project was opened while edit_image was reading its images, so its history steps are no longer the ones meant. Call edit_image again.")
       }
-      guard let item = create.history.items.first(where: { $0.id.logicalTime == step }) else {
-        throw ToolError("No history step \(step) in “\(create.history.project.name)”. See list_history.")
-      }
-      guard !item.isVideo else { throw ToolError("History step \(step) is a video; edit_image takes images.") }
+      let item = try resolveStep(name)
+      let number = item.id.logicalTime
+      guard !item.isVideo else { throw ToolError("History step \(number) is a video; edit_image takes images.") }
       guard item.hasImage, let image = await create.history.image(for: item) else {
-        throw ToolError("Couldn't read history step \(step)'s image.")
+        throw ToolError("Couldn't read history step \(number)'s image.")
       }
       return (image, item)
     }
@@ -579,7 +579,8 @@ extension AgentTools {
       notes.append("It was saved to “\(savedIn.name)”, the project it was called in, which isn't the open one now: its history_step is a step there.")
     }
     var extra: [String: Any] = [
-      "parent_history_step": parent?.id.logicalTime ?? NSNull(), "merged": merged, "canvas_size": savedSize,
+      "parent_history_step": parent?.id.logicalTime ?? NSNull(), "parent_step_id": parent?.tensorId ?? NSNull(), "merged": merged,
+      "canvas_size": savedSize,
       "source_size": Self.json(sourceSize), "extends_past_image": extendsPastImage,
       "region": Self.json(region), "scale": (zoom.x + zoom.y) / 2, "has_paint": prepared.hasPaint, "references": references.count,
     ]
@@ -808,7 +809,7 @@ extension AgentTools {
       5:4, 2:3, 3:2, 3:4, 4:3, 9:16, 16:9); or `clear: true` to take the crop off. The crop goes \
       before the look, so a vignette centers on it and grain is sized to the cropped frame. Runs \
       as a job in the Queue on this device: by default it waits and returns history_step, \
-      source_step, crop ({x, y, width, height} in the source's pixels, or null), width, height \
+      step_id, source_step, source_step_id, crop ({x, y, width, height} in the source's pixels, or null), width, height \
       and job_id; with background: true it returns a job_id at once for get_job. The same edit \
       already waiting or running isn't queued twice. Leaves the Edit screen as the user has it. \
       Not for videos.
@@ -817,6 +818,7 @@ extension AgentTools {
       "type": "object",
       "properties": [
         "history_step": ["type": "integer", "description": "A history step from list_history or generate. Omit for the canvas image."],
+        "history_step_id": AgentStepName.idSchema("history_step"),
         "x": ["type": "number", "description": "The crop's left edge, in the source's pixels."],
         "y": ["type": "number", "description": "The crop's top edge, in the source's pixels."],
         "width": ["type": "number", "description": "The crop's width in pixels (at least 16)."],
@@ -833,7 +835,7 @@ extension AgentTools {
   func cropImage(_ arguments: [String: Any], progress: @escaping (Progress) -> Void) async throws -> [String: Any] {
     let change = try CropArguments.parse(arguments)
     var look: [String: Any] = [:]
-    for key in ["history_step", "background"] where arguments[key] != nil { look[key] = arguments[key] }
+    for key in ["history_step", "history_step_id", "background"] where arguments[key] != nil { look[key] = arguments[key] }
     return try await editImageLook(look, crop: change, progress: progress)
   }
 
@@ -981,7 +983,8 @@ extension AgentTools {
       `clear: true` to take them all off). Coordinates are always the source image's pixels from \
       its top left, never a cropped step's: call get_image on the source step (the source_step \
       this tool returns) to find the marks. Radius is in pixels, at most 256. Runs as a job in \
-      the Queue on this device: by default it waits and returns history_step, source_step, spots \
+      the Queue on this device: by default it waits and returns history_step, step_id, \
+      source_step, source_step_id, spots \
       (the step's stroke count), offsets (the new strokes', [dx, dy]), crop and job_id; with \
       background: true it returns a job_id at once for get_job. Leaves the Edit screen as the \
       user has it. Not for videos.
@@ -990,6 +993,7 @@ extension AgentTools {
       "type": "object",
       "properties": [
         "history_step": ["type": "integer", "description": "A history step from list_history or generate. Omit for the canvas image."],
+        "history_step_id": AgentStepName.idSchema("history_step"),
         "spots": [
           "type": "array",
           "description": "Round spots: {x, y, radius, source: [sx, sy]}, in the source's pixels.",
@@ -1025,7 +1029,7 @@ extension AgentTools {
   func healImage(_ arguments: [String: Any], progress: @escaping (Progress) -> Void) async throws -> [String: Any] {
     let change = try HealArguments.parse(arguments)
     var look: [String: Any] = [:]
-    for key in ["history_step", "background"] where arguments[key] != nil { look[key] = arguments[key] }
+    for key in ["history_step", "history_step_id", "background"] where arguments[key] != nil { look[key] = arguments[key] }
     return try await editImageLook(look, heal: change, progress: progress)
   }
 }

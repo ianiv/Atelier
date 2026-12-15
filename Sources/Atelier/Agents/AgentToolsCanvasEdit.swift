@@ -31,6 +31,7 @@ extension AgentTools {
         "type": "object",
         "properties": [
           "history_step": ["type": "integer", "description": "A history step (see list_history; images only). Omit for the canvas image."],
+          "history_step_id": AgentStepName.idSchema("history_step"),
           "region": [
             "type": "object", "required": ["x", "y", "width", "height"],
             "description": "Search only this part of the image (its pixels from the top left). The faces still come back in the whole image's pixels.",
@@ -128,7 +129,7 @@ extension AgentTools {
         Changes the Create screen's moodboard: the reference images sent with the next run \
         (generate with use_canvas, or the user's Generate) on models that take them. Applied in \
         order: `clear`; `remove` (ids, or positions as they were before the call); `add` (each \
-        {"image": a path or data: URL} or {"history_step": N}, with `weight`, default 1, and \
+        {"image": a path or data: URL}, {"history_step": N} or {"history_step_id": ID}, with `weight`, default 1, and \
         `position`, default the end); `weights` ({"id" or "position", "weight"}, positions as \
         before the call); `order` (every image's id, in the new order). The order is what a \
         prompt's Picture numbers count: with an image on the canvas in Edit the canvas is \
@@ -147,14 +148,14 @@ extension AgentTools {
           ],
           "add": [
             "type": "array",
-            "description": "Images to add, in order: {\"image\": path or data: URL} or {\"history_step\": N}, each with an optional `weight` (0–1, default 1) and `position` (where it goes in the board as it then is, 1 is first; default the end). A bare path or data: URL works too.",
+            "description": "Images to add, in order: {\"image\": path or data: URL}, {\"history_step\": N} or {\"history_step_id\": ID}, each with an optional `weight` (0–1, default 1) and `position` (where it goes in the board as it then is, 1 is first; default the end). A bare path or data: URL works too.",
             "items": [
               "anyOf": [
                 ["type": "string"],
                 [
                   "type": "object",
                   "properties": [
-                    "image": ["type": "string"], "history_step": ["type": "integer"],
+                    "image": ["type": "string"], "history_step": ["type": "integer"], "history_step_id": ["type": "integer"],
                     "weight": ["type": "number", "minimum": 0, "maximum": 1], "position": ["type": "integer", "minimum": 1],
                   ],
                 ],
@@ -207,14 +208,9 @@ extension AgentTools {
   // MARK: - find_faces
 
   func findFaces(_ arguments: [String: Any]) async throws -> [String: Any] {
-    if arguments["history_step"] != nil, Self.int(arguments["history_step"]) == nil {
-      throw ToolError("`history_step` is a history step number (see list_history).")
-    }
     let image: CGImage
-    if let step = Self.int(arguments["history_step"]) {
-      guard let item = create.history.items.first(where: { $0.id.logicalTime == step }) else {
-        throw ToolError("No history step \(step) in “\(create.history.project.name)”. See list_history.")
-      }
+    if let item = try namedStep(arguments, "history_step") {
+      let step = item.id.logicalTime
       guard !item.isVideo else { throw ToolError("History step \(step) is a video; find_faces takes images.") }
       guard item.hasImage, let loaded = await create.history.image(for: item) else {
         throw ToolError("Couldn't read history step \(step)'s image.")
@@ -451,8 +447,9 @@ extension AgentTools {
       if let roles, roles.board.indices.contains(index) { entry["label"] = roles.board[index] ?? NSNull() }
       switch item.kind {
       case .clip(let project, let tensorId):
-        entry["history_step"] = project == create.history.project.name
-          ? create.history.item(tensorId: tensorId).map { $0.id.logicalTime as Any } ?? NSNull() : NSNull()
+        let item = project == create.history.project.name ? create.history.item(tensorId: tensorId) : nil
+        entry["history_step"] = item.map { $0.id.logicalTime as Any } ?? NSNull()
+        entry["step_id"] = item.map { $0.tensorId as Any } ?? NSNull()
       case .audio(let audio):
         entry["name"] = audio.name
         entry["seconds"] = audio.duration
@@ -507,23 +504,22 @@ extension AgentTools {
     for (index, entry) in (add ?? []).enumerated() {
       let object = entry as? [String: Any]
       let source = (entry as? String) ?? (object?["image"] as? String)
-      let step = Self.int(object?["history_step"])
-      guard (source == nil) != (step == nil) else {
-        throw ToolError("Image \(index + 1) in `add` is {\"image\": a path or data: URL} or {\"history_step\": N}, with an optional `weight` and `position`.")
+      let named = try AgentStepName.parse(object, "history_step", label: "add[\(index + 1)].history_step")
+      guard (source == nil) != (named == nil) else {
+        throw ToolError(
+          "Image \(index + 1) in `add` is {\"image\": a path or data: URL}, {\"history_step\": N} or {\"history_step_id\": ID}, with an optional `weight` and `position`.")
       }
       let image: CGImage
-      if let source {
-        image = try Self.loadImage(source)
-      } else {
-        let step = step ?? 0
-        guard let item = create.history.items.first(where: { $0.id.logicalTime == step }) else {
-          throw ToolError("No history step \(step) in “\(create.history.project.name)”. See list_history.")
-        }
-        guard !item.isVideo else { throw ToolError("History step \(step) is a video. The moodboard takes images.") }
+      if let named {
+        let item = try resolveStep(named, label: "add[\(index + 1)].history_step")
+        let number = item.id.logicalTime
+        guard !item.isVideo else { throw ToolError("History step \(number) is a video. The moodboard takes images.") }
         guard item.hasImage, let loaded = await create.history.image(for: item) else {
-          throw ToolError("Couldn't read history step \(step)'s image.")
+          throw ToolError("Couldn't read history step \(number)'s image.")
         }
         image = loaded
+      } else {
+        image = try Self.loadImage(source ?? "")
       }
       var position: Int?
       if let value = object?["position"] {

@@ -191,7 +191,7 @@ extension Automation {
       let screen = await structured("get_create_screen").result
       let reference = screen["reference_video"] as? [String: Any]
       check(
-        (reference?["history_step"] as? NSNumber)?.int64Value == clip.id.logicalTime
+        (reference?["history_step"] as? NSNumber)?.int64Value == clip.id.logicalTime && (reference?["step_id"] as? NSNumber)?.int64Value == clip.tensorId
           && (reference?["frames"] as? NSNumber)?.intValue == clipFrames,
         "get_create_screen names the reference video (\(reference.map { "\($0)" } ?? "none"))")
 
@@ -203,10 +203,10 @@ extension Automation {
         "screenRequest sends the clip as the reference video, no canvas, the moodboard image")
 
       // generate's reference_video refuses what the screen refuses, before running anything.
-      let step = Int(clip.id.logicalTime)
+      let step = clip.tensorId
       let base: [String: Any] = [
         "prompt": "x", "model": file, "width": 256, "height": 256, "steps": steps, "num_frames": 22,
-        "reference_video": ["history_step": step],
+        "reference_video": ["history_step_id": step],
       ]
       @MainActor func refusal(_ extra: [String: Any]) async -> String? {
         await structured("generate", base.merging(extra) { _, new in new }).error
@@ -220,11 +220,11 @@ extension Automation {
       check(image?.contains("input_image") == true, "reference_video with input_image is refused (\(image ?? "ran"))")
       let still = model.history.items.first { !$0.isVideo && !$0.isEntry }
       if let still {
-        let notVideo = await refusal(["reference_video": ["history_step": Int(still.id.logicalTime)]])
+        let notVideo = await refusal(["reference_video": ["history_step_id": still.tensorId]])
         check(notVideo?.contains("not a video") == true, "reference_video naming an image is refused (\(notVideo ?? "ran"))")
       }
       // Several clips and audio files: refused past Ref2VA's limits, as the screen refuses them.
-      let tooMany = await refusal(["reference_video": Array(repeating: ["history_step": step], count: 4)])
+      let tooMany = await refusal(["reference_video": Array(repeating: ["history_step_id": step], count: 4)])
       check(tooMany?.contains("at most 3 reference videos") == true, "four reference videos are refused (\(tooMany ?? "ran"))")
       let shortAudio = URL.temporaryDirectory.appending(path: "Atelier-AgentAudio-\(UUID().uuidString).wav")
       try? AudioClip.writeWAV(
@@ -232,7 +232,7 @@ extension Automation {
       let fourAudio = await refusal(["audio": Array(repeating: shortAudio.path, count: 4)])
       check(fourAudio?.contains("at most 3 audio files") == true, "four audio files are refused (\(fourAudio ?? "ran"))")
       let oneSecond = await refusal([
-        "reference_video": [["history_step": step], ["history_step": step]], "audio": [shortAudio.path, shortAudio.path],
+        "reference_video": [["history_step_id": step], ["history_step_id": step]], "audio": [shortAudio.path, shortAudio.path],
       ])
       check(oneSecond?.contains("2 to 15 s") == true, "a 1 s audio file among several is refused (\(oneSecond ?? "ran"))")
       let notBoolean = await refusal(["use_clip_sound": "yes"])

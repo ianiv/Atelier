@@ -247,10 +247,11 @@ extension Automation {
       }
       let sourceStep = history.item(tensorId: step.tensorId)?.id.logicalTime ?? step.id.logicalTime
       do {
-        let answer = try await call("extract_depth_map", ["history_step": sourceStep])
-        let made = (answer["history_step"] as? NSNumber).flatMap { number in history.items.first { $0.id.logicalTime == number.int64Value && $0.sidecar.depthMap != nil } }
+        let answer = try await call("extract_depth_map", ["history_step_id": step.tensorId])
+        let made = (answer["step_id"] as? NSNumber).flatMap { history.item(tensorId: $0.int64Value) }.flatMap { $0.sidecar.depthMap != nil ? $0 : nil }
         check(
           made != nil && made?.tensorId != fromStep.tensorId && (answer["source_step"] as? NSNumber)?.int64Value == sourceStep
+            && (answer["source_step_id"] as? NSNumber)?.int64Value == step.tensorId
             && history.parent(of: made!)?.tensorId == step.tensorId,
           "extract_depth_map waits and returns a new depth map step after the source (\(answer))")
       } catch {
@@ -258,15 +259,15 @@ extension Automation {
       }
       do {
         model.setQueuePaused(true)
-        let first = try await call("extract_depth_map", ["history_step": sourceStep, "background": true])
-        let second = try await call("extract_depth_map", ["history_step": sourceStep, "background": true])
+        let first = try await call("extract_depth_map", ["history_step_id": step.tensorId, "background": true])
+        let second = try await call("extract_depth_map", ["history_step_id": step.tensorId, "background": true])
         let id = first["job_id"] as? String
         check(id != nil && id == second["job_id"] as? String, "a second extract_depth_map call for the same image joins the first's job (\(id ?? "none"), \(second["job_id"] ?? "none"))")
         check(model.queue.waiting.count(where: { $0.request?.depthMap != nil }) == 1, "and the queue holds one job for it")
         model.setQueuePaused(false)
         let done = try await call("get_job", ["job_id": id ?? "", "wait_seconds": 60])
         // A finished job answers with its tool's result.
-        let collected = (done["history_step"] as? NSNumber).flatMap { number in history.items.first { $0.id.logicalTime == number.int64Value } }
+        let collected = (done["step_id"] as? NSNumber).flatMap { history.item(tensorId: $0.int64Value) }
         check(
           collected?.sidecar.depthMap != nil && done["job_id"] as? String == id,
           "get_job collects the background depth map (\(done["history_step"] ?? done["status"] ?? "nothing"))")

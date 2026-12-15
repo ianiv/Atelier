@@ -248,6 +248,7 @@ final class AgentTools {
         "type": "object",
         "properties": [
           "history_step": ["type": "integer", "description": "A history step from list_history or generate (images only; not a video)."],
+          "history_step_id": AgentStepName.idSchema("history_step"),
           "image": ["type": "string", "description": "Instead: path to an image, or a data: URL."],
           "mask": ["type": "boolean", "description": "With history_step: bring back the step's mask (the default). False puts the image there with no mask."],
           "blank": ["type": "string", "enum": ["white"], "description": "Instead: a new sketch, an opaque white image the size of the frame (New Sketch in the app)."],
@@ -327,6 +328,7 @@ final class AgentTools {
             ],
           ],
           "from_history_step": ["type": "integer", "description": "A history step whose mask (the one it last had on the canvas) to use, stretched to fill the canvas image."],
+          "from_history_step_id": AgentStepName.idSchema("from_history_step"),
           "mode": ["type": "string", "enum": ["replace", "add", "subtract"], "description": "What `from_history_step`, `image` and `shapes` do to the mask there is. Default replace."],
           "invert": ["type": "boolean", "description": "Flip the mask over the whole image, last."],
           "clear": ["type": "boolean", "description": "Clear the mask, first. Alone, it just clears it."],
@@ -351,6 +353,7 @@ final class AgentTools {
         "type": "object",
         "properties": [
           "history_step": ["type": "integer", "description": "A history step (see list_history) whose remembered mask to show. Omit for the canvas."],
+          "history_step_id": AgentStepName.idSchema("history_step"),
           "view": ["type": "string", "enum": ["overlay", "mask", "both"]],
           "max_size": ["type": "integer", "description": "Long side of the returned images in pixels, 256–2048. Default 1024."],
           "save_to": ["type": "string", "description": "Also write the full-size PNGs to this file or folder."],
@@ -433,7 +436,7 @@ final class AgentTools {
         canvas does: the file is copied (cloned on the same drive) into the project's media \
         folder and one Imported step, its first frame, stands for it, after `after_step` \
         (default the current step). It becomes the current step. MiniMax H3 Ref2VA can then \
-        take it as generate's reference_video. Returns history_step, frames, \
+        take it as generate's reference_video. Returns history_step, step_id, frames, \
         frames_per_second, width, height and has_audio. Only for agents on this Mac.
         """,
       "inputSchema": [
@@ -442,6 +445,7 @@ final class AgentTools {
         "properties": [
           "path": ["type": "string", "description": "A video file (MOV, MP4, M4V)."],
           "after_step": ["type": "integer", "description": "The history step it follows. Default the current step."],
+          "after_step_id": AgentStepName.idSchema("after_step"),
         ],
       ],
     ],
@@ -449,7 +453,7 @@ final class AgentTools {
       "name": "list_history",
       "title": "List history",
       "description":
-        "Lists the newest images and videos in the current Atelier project, newest first: history step, prompt (shortened), model, seed, size, star rating, whether it's a video, and has_mask (it remembers a mask: set_canvas_image brings it back, set_canvas_mask from_history_step applies it, get_canvas_mask history_step shows it). Includes what the user generated themselves, and input entries (kind \"input\", with a reason: imported, moodboard, cleared, mask or draw): the canvas and moodboard as they were before runs, which aren't runs themselves and have no settings of their own. A video says how long it is (frames, frames_per_second, has_audio); one brought in from outside (import_video) is imported: true, with its source_name, and has no model or settings. Use get_image to look at one.",
+        "Lists the newest images and videos in the current Atelier project, newest first: history step and step_id, prompt (shortened), model, seed, size, star rating, whether it's a video, and has_mask (it remembers a mask: set_canvas_image brings it back, set_canvas_mask from_history_step applies it, get_canvas_mask history_step shows it). Includes what the user generated themselves, and input entries (kind \"input\", with a reason: imported, moodboard, cleared, mask or draw): the canvas and moodboard as they were before runs, which aren't runs themselves and have no settings of their own. A video says how long it is (frames, frames_per_second, has_audio); one brought in from outside (import_video) is imported: true, with its source_name, and has no model or settings. Use get_image to look at one. A step number can name several steps: a new branch takes the numbers its sibling branches have, and deleting a step renumbers the ones after it. step_id names one step for good: every tool taking a step number (history_step, from_history_step, …) takes it as the same name plus _id (history_step_id, …), and a number naming more than one step is refused with each one's step_id.",
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -462,13 +466,14 @@ final class AgentTools {
       "name": "get_image",
       "title": "Get image",
       "description":
-        "Returns an image so you can see it: the image a generate or edit_image job saved (job_id), a History image by step (see list_history), the project's newest image, or what's on the Create screen's canvas (the default), in that order when more than one is given. For a video, its first frame. Comes with its prompt and settings when it's a saved image, and then structured content: project, project_is_open, history_step, lineage, job_id (for a step an agent's job saved), seed, model, width, height and video. A step number can name several branches' steps; job_id names exactly one, in whichever project it was saved, open or not, after a restart too.",
+        "Returns an image so you can see it: the image a generate or edit_image job saved (job_id), a History image by step (see list_history), the project's newest image, or what's on the Create screen's canvas (the default), in that order when more than one is given. For a video, its first frame. Comes with its prompt and settings when it's a saved image, and then structured content: project, project_is_open, history_step, step_id, lineage, job_id (for a step an agent's job saved), seed, model, width, height and video. A step number can name several branches' steps (then it's refused, listing them): history_step_id names exactly one in the open project, and job_id exactly one in whichever project it was saved, open or not, after a restart too.",
       "inputSchema": [
         "type": "object",
         "properties": [
-          "job_id": ["type": "string", "description": "The job_id of a finished generate or edit_image job: the image it saved, found in any project. Takes precedence over history_step and latest."],
+          "job_id": ["type": "string", "description": "The job_id of a finished generate or edit_image job: the image it saved, found in any project. Takes precedence over history_step, history_step_id and latest."],
           "project": ["type": "string", "description": "With job_id: the project to look in first (generate's project). Every project is searched if the image isn't there."],
           "history_step": ["type": "integer", "description": "A history step of the open project, from list_history or generate. Omit for the canvas."],
+          "history_step_id": AgentStepName.idSchema("history_step"),
           "latest": ["type": "boolean", "description": "The project's newest image instead of the canvas."],
           "max_size": ["type": "integer", "description": "Long side of the returned image in pixels, 256–2048. Default 1024."],
           "full_size": ["type": "boolean", "description": "Return the image at full resolution as a PNG (settings embedded) instead of a JPEG preview; max_size is ignored. For agents on another device, which can't use save_to."],
@@ -482,11 +487,12 @@ final class AgentTools {
       "name": "match_colors",
       "title": "Match colors to original",
       "description":
-        "Matches an edited image's colors to the image it was made from (Reinhard color transfer in Lab), taking out the warm or cool shift edit models often add, like Match Colors to Original in the canvas menu. The original is the step's input (the canvas it was edited from), else its first moodboard image, or the step original_history_step names: pass the source image's step for an edit made with paint (edit_image `paint`, set_canvas_paint), whose recorded input is the painted frame, with unchanged_only true. A step this tool made goes back to that same original. Runs as a job in Atelier's Queue on this device, after what's queued there: by default it waits and returns the new history step (saved after it in the step's project, and shown on the canvas when that follows the queue), the shift removed (delta_b > 0: the edit had come out warmer/yellower; delta_a > 0: more magenta) and job_id. With background: true it returns a job_id at once for get_job, list_jobs and cancel_job. By default the colors move fully and the lightness not at all; tint, saturation, brightness and contrast set how far each moves, and unchanged_only measures the two images only where the edit left the picture alone, for edits that add or remove something colorful. A step already waiting or being matched with the same settings isn't queued twice: the call joins that job. Other settings queue another job. Not for videos.",
+        "Matches an edited image's colors to the image it was made from (Reinhard color transfer in Lab), taking out the warm or cool shift edit models often add, like Match Colors to Original in the canvas menu. The original is the step's input (the canvas it was edited from), else its first moodboard image, or the step original_history_step names: pass the source image's step for an edit made with paint (edit_image `paint`, set_canvas_paint), whose recorded input is the painted frame, with unchanged_only true. A step this tool made goes back to that same original. Runs as a job in Atelier's Queue on this device, after what's queued there: by default it waits and returns the new history step and its step_id (saved after it in the step's project, and shown on the canvas when that follows the queue), the shift removed (delta_b > 0: the edit had come out warmer/yellower; delta_a > 0: more magenta) and job_id. With background: true it returns a job_id at once for get_job, list_jobs and cancel_job. By default the colors move fully and the lightness not at all; tint, saturation, brightness and contrast set how far each moves, and unchanged_only measures the two images only where the edit left the picture alone, for edits that add or remove something colorful. A step already waiting or being matched with the same settings isn't queued twice: the call joins that job. Other settings queue another job. Not for videos.",
       "inputSchema": [
         "type": "object",
         "properties": [
           "history_step": ["type": "integer", "description": "A history step from list_history or generate. Omit for the canvas image."],
+          "history_step_id": AgentStepName.idSchema("history_step"),
           "tint": ["type": "number", "minimum": 0, "maximum": 1, "description": "How far the color balance (the average of Lab a and b) moves to the original's, 0–1. Default 1."],
           "saturation": ["type": "number", "minimum": 0, "maximum": 1, "description": "How far the saturation (the spread of Lab a and b) moves to the original's, 0–1. Default 1. Lower it when the edit added or removed something colorful."],
           "brightness": ["type": "number", "minimum": 0, "maximum": 1, "description": "How far the brightness (the average of L) moves to the original's, 0–1. Default 0: edits often mean to change the light."],
@@ -495,6 +501,7 @@ final class AgentTools {
           "use_mask": ["type": "boolean", "description": "Change only what the image's mask paints (the canvas mask for the canvas image, else the mask the step remembers; see set_canvas_mask), matched to the picture just around the mask instead of to the original: for an outpainted or inpainted part that came out a different color from what it was extended from. Default false."],
           "mask_compare": ["type": "string", "enum": ["edge", "whole"], "description": "With use_mask: what the masked area is matched to. `edge` (default): the picture just around the mask's edge, for a part that continues what it touches (a strip of sky). `whole`: all of the picture outside the mask, for a part that should match the rest of it (an outpainted third of a room)."],
           "original_history_step": ["type": "integer", "description": "The history step to match to, instead of the step's own input. Pass the source image's step after an edit made with paint (edit_image `paint`, or set_canvas_paint and use_canvas), whose recorded input is the painted frame: that has the paint's color in it, and zoomed in it's only the region. Use it with unchanged_only true."],
+          "original_history_step_id": AgentStepName.idSchema("original_history_step"),
           "strength": ["type": "number", "minimum": 0, "maximum": 1, "description": "Shortcut: sets tint and saturation together, 0–1. tint and saturation override it."],
           "luminance": [
             "type": ["boolean", "number"], "minimum": 0, "maximum": 1,
@@ -508,11 +515,12 @@ final class AgentTools {
       "name": "extract_depth_map",
       "title": "Extract depth map",
       "description":
-        "Makes a depth map of an image with Depth Anything v2, like Extract Depth Map in the canvas menu, and saves it as a new history step after the image: grey, near white and far black, the same map Draw Things makes for depth control, so it can go back in as a depth ControlNet or depth model's input (set_canvas_image, use_canvas). The image is the step's own (an Imported entry's too) at its full size. Needs the depth model (depth_anything_v2.0_f16.ckpt, 670 MB) in a models folder: this tool doesn't download it; when it's missing the call fails and says so, and choosing Extract Depth Map in Atelier's canvas menu once downloads it. Runs as a job in Atelier's Queue on this device, after what's queued there: by default it waits and returns the new history_step, source_step and job_id (the step is shown on the canvas when that follows the queue). With background: true it returns a job_id at once for get_job, list_jobs and cancel_job. A depth map of the same image already waiting or running isn't queued twice: the call joins that job. Not for videos.",
+        "Makes a depth map of an image with Depth Anything v2, like Extract Depth Map in the canvas menu, and saves it as a new history step after the image: grey, near white and far black, the same map Draw Things makes for depth control, so it can go back in as a depth ControlNet or depth model's input (set_canvas_image, use_canvas). The image is the step's own (an Imported entry's too) at its full size. Needs the depth model (depth_anything_v2.0_f16.ckpt, 670 MB) in a models folder: this tool doesn't download it; when it's missing the call fails and says so, and choosing Extract Depth Map in Atelier's canvas menu once downloads it. Runs as a job in Atelier's Queue on this device, after what's queued there: by default it waits and returns the new history_step and step_id, source_step, source_step_id and job_id (the step is shown on the canvas when that follows the queue). With background: true it returns a job_id at once for get_job, list_jobs and cancel_job. A depth map of the same image already waiting or running isn't queued twice: the call joins that job. Not for videos.",
       "inputSchema": [
         "type": "object",
         "properties": [
           "history_step": ["type": "integer", "description": "A history step from list_history or generate. Omit for the canvas image."],
+          "history_step_id": AgentStepName.idSchema("history_step"),
           "background": ["type": "boolean", "description": "Return a job_id at once instead of waiting. Default false."],
         ],
       ],
@@ -521,11 +529,12 @@ final class AgentTools {
       "name": "edit_image_look",
       "title": "Edit image look",
       "description":
-        "Gives an image a look on Atelier's Edit screen and saves it as a new history step after its source, like the screen's Save to History: film grain (grain.py's random grain and a profile's real noise), color matching to a reference or the step's original (Reinhard Lab and histogram), a grade (exposure, brightness, highlights, shadows, temperature, tint, contrast, saturation, vibrance), a 3D LUT, halation, lens blur and motion smear, and a vignette. Needs no model. Non-destructive: for a step this tool or the Edit screen made, it goes back to that step's source and starts from the look the step records; for any other step it starts from no change. Over that base go, in order: the profile (`profile` from list_grain_profiles, or `profile_path`), or with `match_reference` the profile Match Reference fits to the reference (grain.py --match: grain, size, colour noise, colour size, colour 0.6, its brightness curve, RGB statistics and real noise); the LUT (`lut`, a built-in, or `lut_path`, at strength 1); the reference (`reference_path` or `reference_history_step`, which sets options.match.target to reference); then `options`, where every key left out stays as the layers below set it. The seed is 7 unless the base or options say otherwise. Runs as a job in Atelier's Queue on this device, after what's queued there: by default it waits and returns the new history_step, source_step, the options used, the profile/reference/LUT names, match_report (with match_reference) and job_id. With background: true it returns a job_id at once for get_job, list_jobs and cancel_job. The same edit already waiting or running isn't queued twice: the call joins that job. The saved size snaps to multiples of 64. A step's crop and Heal strokes (crop_image, heal_image, the Edit screen) are kept: the answer gives crop and heal_spots. Leaves the Edit screen as the user has it. Not for videos.",
+        "Gives an image a look on Atelier's Edit screen and saves it as a new history step after its source, like the screen's Save to History: film grain (grain.py's random grain and a profile's real noise), color matching to a reference or the step's original (Reinhard Lab and histogram), a grade (exposure, brightness, highlights, shadows, temperature, tint, contrast, saturation, vibrance), a 3D LUT, halation, lens blur and motion smear, and a vignette. Needs no model. Non-destructive: for a step this tool or the Edit screen made, it goes back to that step's source and starts from the look the step records; for any other step it starts from no change. Over that base go, in order: the profile (`profile` from list_grain_profiles, or `profile_path`), or with `match_reference` the profile Match Reference fits to the reference (grain.py --match: grain, size, colour noise, colour size, colour 0.6, its brightness curve, RGB statistics and real noise); the LUT (`lut`, a built-in, or `lut_path`, at strength 1); the reference (`reference_path` or `reference_history_step`, which sets options.match.target to reference); then `options`, where every key left out stays as the layers below set it. The seed is 7 unless the base or options say otherwise. Runs as a job in Atelier's Queue on this device, after what's queued there: by default it waits and returns the new history_step and step_id, source_step and source_step_id, the options used, the profile/reference/LUT names, match_report (with match_reference) and job_id. With background: true it returns a job_id at once for get_job, list_jobs and cancel_job. The same edit already waiting or running isn't queued twice: the call joins that job. The saved size snaps to multiples of 64. A step's crop and Heal strokes (crop_image, heal_image, the Edit screen) are kept: the answer gives crop and heal_spots. Leaves the Edit screen as the user has it. Not for videos.",
       "inputSchema": [
         "type": "object",
         "properties": [
           "history_step": ["type": "integer", "description": "A history step from list_history or generate. Omit for the canvas image."],
+          "history_step_id": AgentStepName.idSchema("history_step"),
           "options": [
             "type": "object",
             "description": "The look, partial: sections and keys left out are no change from the base. Sections and keys (ranges): match {target: reference|original, tint, saturation, brightness, contrast (0–1, how far each Lab statistic moves to the target's, as match_colors), colour (≥0, grain.py's RGB mean and spread match to the profile's reference; needs a profile)}; histogram {amount 0–1, space: luma|rgb} (CDF match to the target); grade {exposure (stops), brightness (midtones, black and white held), highlights, shadows (up to a stop at the bright or dark end; pure black stays) (−1–1), temperature −100–100, tint (grain.py's green − / magenta +, about −30–30), contrast, saturation, vibrance (−1–1)}; lut {strength 0–1}; halation {amount 0–1, threshold 0–1 (default 0.8), radius 1–200 px (20), warmth 0–1 (0.6)}; lens {motion px (smears above 1), angle degrees, blur px (grain.py's default 3; none below 0.3)}; vignette {amount −1–1, size 0–1, softness 0–1}; grain {lum (grain.py's default 9), size (1), chroma (3), csize (1), real (needs a profile with real noise), seed (7)}. grain also takes grain.py's other flat names, blur, motion, angle, colour, tint and expo, so a grain.py settings dict can go in as it is. Matching to a target needs a reference (or target original with an original). off: an array of stages to turn off (lens, match, grade, lut, halation, vignette, grain; match covers match and histogram): their settings are kept in the saved step but don't render, as the Edit screen's section checkboxes do; it replaces the base's (a step saved with grain off starts with grain off), and [] turns every stage on. look_off: true turns the whole look off (the saved step is the image without it) and leaves off and every setting as they are; false turns it back on; left out, it's the base's. What a stage that's off needs (a reference, a profile) isn't asked for.",
@@ -540,6 +549,7 @@ final class AgentTools {
           "profile_path": ["type": "string", "description": "A .grain.json profile file anywhere (grain.py's or Grain Studio's), instead of profile."],
           "reference_path": ["type": "string", "description": "An image file to match to (options.match, options.histogram) and, with match_reference, to fit grain to."],
           "reference_history_step": ["type": "integer", "description": "A history step of the current project to use as the reference, instead of reference_path."],
+          "reference_history_step_id": AgentStepName.idSchema("reference_history_step"),
           "match_reference": ["type": "boolean", "description": "Measure the reference's grain and use the profile it makes, as grain.py --match does (a second or two). Default false. measure_reference shows the fit without editing."],
           "lut_path": ["type": "string", "description": "A .cube 3D LUT to apply (options.lut.strength sets how strongly)."],
           "lut": ["type": "string", "description": "One of Atelier's built-in LUTs, instead of lut_path: \(BuiltInLUTs.names.joined(separator: ", ")). options.lut.strength sets how strongly."],
@@ -585,6 +595,7 @@ final class AgentTools {
         "properties": [
           "path": ["type": "string", "description": "An image file."],
           "history_step": ["type": "integer", "description": "A history step of the current project, instead of path."],
+          "history_step_id": AgentStepName.idSchema("history_step"),
         ],
       ],
       "annotations": ["readOnlyHint": true],
@@ -648,18 +659,21 @@ final class AgentTools {
           "reference_video": [
             "anyOf": [
               [
-                "type": "object", "required": ["history_step"],
-                "properties": ["history_step": ["type": "integer", "description": "A video step of the current project (see list_history)."]],
+                "type": "object",
+                "properties": [
+                  "history_step": ["type": "integer", "description": "A video step of the current project (see list_history)."],
+                  "history_step_id": AgentStepName.idSchema("history_step"),
+                ],
               ],
               [
                 "type": "array", "maxItems": 3,
                 "items": [
-                  "type": "object", "required": ["history_step"],
-                  "properties": ["history_step": ["type": "integer"]],
+                  "type": "object",
+                  "properties": ["history_step": ["type": "integer"], "history_step_id": ["type": "integer"]],
                 ],
               ],
             ],
-            "description": "MiniMax H3 Ref2VA only: a clip from History as the reference video, <Video 1> in the prompt, or a list of up to 3 (<Video 1>, <Video 2>, …; each 2–15 s at its source, 15 s in all), in the order the model sees them: the clips (each with its sound, see use_clip_sound), then reference_images (Picture 1 and on), then the audio files; generate returns the `labels` each took. Read from its start at the model's 24 fps, up to the video's length and snapped down to 17n+5 frames (a shorter clip is a shorter reference, never padded), at its own aspect ratio on MiniMax's canvas (a 768-pixel short edge, smaller past 1.75:1 to stay within 768 × 1344 pixels); a clip under 22 frames at 24 fps or beyond 1:4 / 4:1 is refused. Needs strength 1 and num_frames of 22 or more; not with input_image. Can go with `audio` (<Audio 1> in the prompt): a voice or sound the model draws from as it makes the video's own audio, not a soundtrack it follows.",
+            "description": "MiniMax H3 Ref2VA only: a clip from History ({\"history_step\": N} or {\"history_step_id\": ID}) as the reference video, <Video 1> in the prompt, or a list of up to 3 (<Video 1>, <Video 2>, …; each 2–15 s at its source, 15 s in all), in the order the model sees them: the clips (each with its sound, see use_clip_sound), then reference_images (Picture 1 and on), then the audio files; generate returns the `labels` each took. Read from its start at the model's 24 fps, up to the video's length and snapped down to 17n+5 frames (a shorter clip is a shorter reference, never padded), at its own aspect ratio on MiniMax's canvas (a 768-pixel short edge, smaller past 1.75:1 to stay within 768 × 1344 pixels); a clip under 22 frames at 24 fps or beyond 1:4 / 4:1 is refused. Needs strength 1 and num_frames of 22 or more; not with input_image. Can go with `audio` (<Audio 1> in the prompt): a voice or sound the model draws from as it makes the video's own audio, not a soundtrack it follows.",
           ],
           "save_to": ["type": "string", "description": "Where to write the PNG or MP4: a file path, or a folder. Defaults to a temporary folder."],
           "include_image": ["type": "boolean", "description": "Return the image inline (scaled to 1024 px on the long side). Default true."],
@@ -1007,7 +1021,7 @@ final class AgentTools {
   ) throws -> [(reference: ReferenceVideo, item: HistoryItem)] {
     guard let value, !(value is NSNull) else { return [] }
     let list = (value as? [Any]) ?? [value]
-    guard !list.isEmpty else { throw ToolError("`reference_video` is {\"history_step\": N} or a list of them.") }
+    guard !list.isEmpty else { throw ToolError("`reference_video` is {\"history_step\": N} (or {\"history_step_id\": ID}) or a list of them.") }
     if list.count > Ref2VAReferences.maximumClips {
       throw ToolError("MiniMax H3 Ref2VA takes at most \(Ref2VAReferences.maximumClips) reference videos; `reference_video` lists \(list.count).")
     }
@@ -1029,7 +1043,7 @@ final class AgentTools {
     var sources: [(source: Ref2VAReferences.Source, from: [String: Any])] = []
     func clip(_ item: HistoryItem, _ index: Int) -> (Ref2VAReferences.Source, [String: Any])? {
       CreateModel.ref2vaClipSource(item, rate: video.framesPerSecond).map {
-        ($0, ["reference_video": index, "history_step": item.id.logicalTime])
+        ($0, ["reference_video": index, "history_step": item.id.logicalTime, "step_id": item.tensorId])
       }
     }
     if let first = clips.first, let canvas = clip(first.item, 0) {
@@ -1062,8 +1076,8 @@ final class AgentTools {
   private func referenceVideo(
     _ value: Any, video: VideoModel?, configuration: PipelineConfiguration, request: GenerationEngine.Request
   ) throws -> ReferenceVideo {
-    guard let object = value as? [String: Any], object["history_step"] != nil else {
-      throw ToolError("`reference_video` is {\"history_step\": N}, a video step (see list_history).")
+    guard let object = value as? [String: Any], try AgentStepName.parse(object, "history_step", label: "reference_video.history_step") != nil else {
+      throw ToolError("`reference_video` is {\"history_step\": N} or {\"history_step_id\": ID}, a video step (see list_history).")
     }
     guard let video, video.takesReferences else {
       throw ToolError("\(request.model) doesn't take a reference video: only MiniMax H3 Ref2VA does. See list_models' video_inputs.")
@@ -1077,7 +1091,7 @@ final class AgentTools {
     if configuration.numFrames < ReferenceVideo.minimumFrames {
       throw ToolError("reference_video needs num_frames of \(ReferenceVideo.minimumFrames) or more (this run makes \(configuration.numFrames)).")
     }
-    let item = try historyItem(object["history_step"], name: "reference_video.history_step", canvas: false)
+    let item = try historyItem(object, label: "reference_video.history_step", canvas: false)
     guard let clip = item.clip else {
       throw ToolError("History step \(item.id.logicalTime) is an image, not a video. See list_history.")
     }
@@ -1258,7 +1272,7 @@ final class AgentTools {
     let seconds = item.sidecar.durationSeconds
     lastResult = "“\(summary)” saved to \(project) in \(GenerationTime.text(seconds))"
     var text =
-      "Saved to Atelier project “\(project)” (step \(item.id.logicalTime))\(url.map { " and \($0.path)" } ?? "").\n"
+      "Saved to Atelier project “\(project)” (step \(item.id.logicalTime), step_id \(item.tensorId))\(url.map { " and \($0.path)" } ?? "").\n"
       + "Model \(model), \(configuration.width)×\(configuration.height), \(configuration.steps) steps, "
       + "guidance \(configuration.guidanceScale), seed \(seed), \(GenerationTime.text(seconds))."
     if let clip = item.clip {
@@ -1273,7 +1287,7 @@ final class AgentTools {
       content.append(["type": "image", "data": preview.base64EncodedString(), "mimeType": "image/jpeg"])
     }
     var structured: [String: Any] = [
-      "project": project, "history_step": item.id.logicalTime, "model": model,
+      "project": project, "history_step": item.id.logicalTime, "step_id": item.tensorId, "model": model,
       "seed": Int(seed), "width": configuration.width, "height": configuration.height,
       "steps": configuration.steps, "duration_seconds": seconds,
     ]
@@ -1409,7 +1423,7 @@ final class AgentTools {
     if merged { notes.append("Merged into the whole image (\(size["width"]!)×\(size["height"]!)).") }
     if let parent { notes.append("It follows history step \(parent.id.logicalTime).") }
     var structured: [String: Any] = [
-      "parent_history_step": parent?.id.logicalTime ?? NSNull(), "merged": merged,
+      "parent_history_step": parent?.id.logicalTime ?? NSNull(), "parent_step_id": parent?.tensorId ?? NSNull(), "merged": merged,
       "selection_added": selectionAdded, "selection_undo_step": selectionStep ?? NSNull(),
       "canvas_size": size,
       "region": region.map(Self.json) ?? NSNull(),
@@ -1636,6 +1650,7 @@ final class AgentTools {
     if let error = job.error { summary["error"] = ToolContext.current.isRemote ? AgentPathGuard.redactingPaths(error) : error }
     if let structured = job.result?["structuredContent"] as? [String: Any] {
       summary["history_step"] = structured["history_step"]
+      summary["step_id"] = structured["step_id"]
       summary["project"] = structured["project"]
       if !ToolContext.current.isRemote { summary["path"] = structured["path"] }
       summary["timings"] = structured["timings"]
@@ -1674,7 +1689,7 @@ final class AgentTools {
       "busy": create.workUnderway ?? NSNull(),
       // The clip on the canvas Generate sends as H3 Ref2VA's reference video.
       "reference_video": create.referenceClip.map {
-        ["history_step": $0.id.logicalTime, "frames": $0.clip?.frameCount ?? 0] as [String: Any]
+        ["history_step": $0.id.logicalTime, "step_id": $0.tensorId, "frames": $0.clip?.frameCount ?? 0] as [String: Any]
       } ?? NSNull(),
       "labels": screenLabels() ?? NSNull(),
     ]
@@ -1915,6 +1930,7 @@ final class AgentTools {
     guard create.canvasShowsImage, let image = create.image else { return state }
     let sourceSize = CGSize(width: image.width, height: image.height)
     state["source_step"] = create.imageItem?.id.logicalTime ?? NSNull()
+    state["source_step_id"] = create.imageItem?.tensorId ?? NSNull()
     state["source_size"] = Self.json(sourceSize)
     if let placement = create.canvasPlacement {
       let crop = placement.cropRect
@@ -1963,7 +1979,7 @@ final class AgentTools {
   }
 
   private func setCanvasImage(_ arguments: [String: Any]) async throws -> [String: Any] {
-    let step = Self.int(arguments["history_step"])
+    let step = try AgentStepName.parse(arguments, "history_step")
     let source = arguments["image"] as? String
     if let blank = arguments["blank"] {
       guard blank as? String == "white" else { throw ToolError("`blank` is \"white\".") }
@@ -1980,7 +1996,9 @@ final class AgentTools {
     let restoresMask = arguments["mask"] as? Bool ?? true
     if let step {
       let item = try historyImage(step)
-      guard await create.placeOnCanvas(item, restoresMask: restoresMask) else { throw ToolError("Couldn't read history step \(step)'s image.") }
+      guard await create.placeOnCanvas(item, restoresMask: restoresMask) else {
+        throw ToolError("Couldn't read history step \(item.id.logicalTime)'s image.")
+      }
     } else if let source {
       create.placeOnCanvas(try Self.loadImage(source))
     }
@@ -1991,27 +2009,23 @@ final class AgentTools {
   }
 
   /// A History step that's an image, or why not.
-  func historyImage(_ step: Int) throws -> HistoryItem {
-    guard let item = create.history.items.first(where: { $0.id.logicalTime == step }) else {
-      throw ToolError("No history step \(step) in “\(create.history.project.name)”. See list_history.")
-    }
-    guard !item.isVideo else { throw ToolError("History step \(step) is a video; the canvas mask and region work on images.") }
+  func historyImage(_ name: AgentStepName, label: String = "history_step") throws -> HistoryItem {
+    let item = try resolveStep(name, label: label)
+    guard !item.isVideo else { throw ToolError("History step \(item.id.logicalTime) is a video; the canvas mask and region work on images.") }
     return item
   }
 
   /// A History step's remembered mask and its image's size, or why there's none.
-  private func historyMask(_ step: Int) async throws -> (mask: CanvasMask, size: CGSize) {
-    let item = try historyImage(step)
+  private func historyMask(_ item: HistoryItem) async throws -> (mask: CanvasMask, size: CGSize) {
     guard create.hasMask(item), let stored = await create.storedMask(of: item) else {
-      throw ToolError("History step \(step) has no mask (see list_history's has_mask).")
+      throw ToolError("History step \(item.id.logicalTime) has no mask (see list_history's has_mask).")
     }
     return stored
   }
 
   private func setCanvasMask(_ arguments: [String: Any]) async throws -> [String: Any] {
     // Another step's mask is read first: it's in that image's pixels, whatever the canvas holds.
-    let fromStep = Self.int(arguments["from_history_step"])
-    if arguments["from_history_step"] != nil, fromStep == nil { throw ToolError("`from_history_step` is a history step number (see list_history).") }
+    let fromStep = try AgentStepName.parse(arguments, "from_history_step").map { try historyImage($0, label: "from_history_step") }
     var stored: (mask: CanvasMask, size: CGSize)?
     if let fromStep { stored = try await historyMask(fromStep) }
     // Before reading the mask it builds on: nothing waits after that, so the mask can't land on
@@ -2050,9 +2064,9 @@ final class AgentTools {
       let how = CreateModel.MaskApplication(rawValue: mode) ?? .replace
       let fitted = CreateModel.strokes(applying: stored.mask, from: stored.size, to: sourceRect.size, how: how)
       if stored.size != sourceRect.size {
-        notes.append("History step \(fromStep)'s mask was made on a \(Int(stored.size.width))×\(Int(stored.size.height)) image; it's stretched to fill this \(size) one.")
+        notes.append("History step \(fromStep.id.logicalTime)'s mask was made on a \(Int(stored.size.width))×\(Int(stored.size.height)) image; it's stretched to fill this \(size) one.")
       }
-      if fitted.isEmpty { notes.append("History step \(fromStep)'s mask paints nothing on this image.") }
+      if fitted.isEmpty { notes.append("History step \(fromStep.id.logicalTime)'s mask paints nothing on this image.") }
       strokes += fitted
     }
     for (index, entry) in (shapes ?? []).enumerated() {
@@ -2385,20 +2399,21 @@ final class AgentTools {
     let view = arguments["view"] as? String ?? "overlay"
     guard ["overlay", "mask", "both"].contains(view) else { throw ToolError("`view` is \"overlay\" (the default), \"mask\" or \"both\".") }
     let maxSide = min(max(Self.int(arguments["max_size"]) ?? 1024, 256), 2048)
-    if arguments["history_step"] != nil, Self.int(arguments["history_step"]) == nil { throw ToolError("`history_step` is a history step number (see list_history).") }
-    let historyStep = Self.int(arguments["history_step"])
+    let historyStep = try AgentStepName.parse(arguments, "history_step")
     // A step's remembered mask over its own image, with no frame; else the canvas's.
     let image: CGImage
     let mask: CanvasMask?
     var summary: [String: Any]
     if let historyStep {
       let item = try historyImage(historyStep)
-      guard let loaded = await create.history.image(for: item) else { throw ToolError("Couldn't read history step \(historyStep)'s image.") }
+      guard let loaded = await create.history.image(for: item) else {
+        throw ToolError("Couldn't read history step \(item.id.logicalTime)'s image.")
+      }
       image = loaded
       mask = await create.mask(of: item)
       let stats = (mask ?? CanvasMask()).stats(sourceSize: CGSize(width: image.width, height: image.height), placement: nil)
       summary = [
-        "history_step": historyStep,
+        "history_step": item.id.logicalTime, "step_id": item.tensorId,
         "has_mask": stats.paintedPixels > 0,
         "source_size": Self.json(CGSize(width: image.width, height: image.height)),
         "painted_pixels": stats.paintedPixels,
@@ -2556,7 +2571,7 @@ final class AgentTools {
       let sidecar = item.sidecar
       if let reason = item.entryReason {
         var entry: [String: Any] = [
-          "history_step": item.id.logicalTime, "kind": "input", "reason": reason.rawValue,
+          "history_step": item.id.logicalTime, "step_id": item.tensorId, "kind": "input", "reason": reason.rawValue,
           "has_image": item.hasImage, "width": sidecar.width, "height": sidecar.height,
           "has_mask": item.entryMask?.mayHavePaint == true, "moodboard": item.entryMoodboard.count,
         ]
@@ -2566,7 +2581,7 @@ final class AgentTools {
       }
       var entry: [String: Any] = [
         "kind": item.isVideo ? "video" : "image",
-        "history_step": item.id.logicalTime, "prompt": Self.shortened(sidecar.prompt),
+        "history_step": item.id.logicalTime, "step_id": item.tensorId, "prompt": Self.shortened(sidecar.prompt),
         "model": sidecar.model, "seed": Int(sidecar.seed), "width": sidecar.width, "height": sidecar.height,
         "rating": create.history.rating(of: item), "video": item.isVideo,
         "has_mask": create.hasMask(item),
@@ -2600,9 +2615,7 @@ final class AgentTools {
     let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
     guard FileManager.default.fileExists(atPath: url.path) else { throw ToolError("No file at \(url.path).") }
     var after = create.history.currentTensorId
-    if arguments["after_step"] != nil {
-      after = try historyItem(arguments["after_step"], name: "after_step", canvas: false).tensorId
-    }
+    if let named = try namedStep(arguments, "after_step") { after = named.tensorId }
     let item: HistoryItem
     let project = create.history.project
     let noted = create.statusNote == nil
@@ -2613,9 +2626,10 @@ final class AgentTools {
     } catch {
       throw ToolError("Couldn't import the video: \(error.localizedDescription)")
     }
-    var structured: [String: Any] = ["history_step": item.id.logicalTime, "project": project.name]
+    var structured: [String: Any] = ["history_step": item.id.logicalTime, "step_id": item.tensorId, "project": project.name]
     structured.merge(Self.videoFields(item)) { _, new in new }
-    var text = "Imported “\(item.clip?.media?.name ?? url.lastPathComponent)” into “\(project.name)” as history step \(item.id.logicalTime): \(item.clip.map(ClipBadge.length) ?? "")."
+    var text =
+      "Imported “\(item.clip?.media?.name ?? url.lastPathComponent)” into “\(project.name)” as history step \(item.id.logicalTime) (step_id \(item.tensorId)): \(item.clip.map(ClipBadge.length) ?? "")."
     // Another project opened meanwhile: the video is in the one it was brought into, not on screen.
     if project === create.history.project {
       create.show(item)
@@ -2630,7 +2644,9 @@ final class AgentTools {
     if let fullDetail = arguments["full_detail"], !Self.isBoolean(fullDetail) { throw ToolError("`full_detail` must be true or false.") }
     if let fullSize = arguments["full_size"], !Self.isBoolean(fullSize) { throw ToolError("`full_size` must be true or false.") }
     if arguments["project"] != nil {
-      guard arguments["job_id"] != nil else { throw ToolError("`project` goes with job_id; history_step and latest are the open project's.") }
+      guard arguments["job_id"] != nil else {
+        throw ToolError("`project` goes with job_id; history_step, history_step_id and latest are the open project's.")
+      }
       guard let name = arguments["project"] as? String, HistoryStore.isValidName(name) else { throw ToolError("`project` is a project name.") }
     }
     let item: HistoryItem?
@@ -2643,10 +2659,7 @@ final class AgentTools {
       let found = try await jobItem(id, hint: arguments["project"] as? String)
       item = found.item
       project = found.project
-    } else if let step = Self.int(arguments["history_step"]) {
-      guard let found = create.history.items.first(where: { $0.id.logicalTime == step }) else {
-        throw ToolError("No history step \(step) in “\(create.history.project.name)”. See list_history.")
-      }
+    } else if let found = try namedStep(arguments, "history_step") {
       item = found
     } else if arguments["latest"] as? Bool == true {
       guard let newest = create.history.items.first(where: { !$0.isEntry }) else { throw ToolError("The project has no images yet.") }
@@ -2675,17 +2688,17 @@ final class AgentTools {
     var text: String
     if let item, item.isSketch {
       text =
-        "History step \(item.id.logicalTime) in “\(project.name)” is a sketch (New Sketch), \(image.width)×\(image.height), with its strokes baked in. It isn't a run, so it has no prompt or settings."
+        "History step \(item.id.logicalTime) (step_id \(item.tensorId)) in “\(project.name)” is a sketch (New Sketch), \(image.width)×\(image.height), with its strokes baked in. It isn't a run, so it has no prompt or settings."
     } else if let item, let reason = item.entryReason {
       text =
-        "History step \(item.id.logicalTime) in “\(project.name)” is an input entry (\(reason.rawValue)): the canvas as it was before a run, \(image.width)×\(image.height), with \(item.entryMoodboard.count) moodboard image\(item.entryMoodboard.count == 1 ? "" : "s"). It isn't a run, so it has no prompt or settings."
+        "History step \(item.id.logicalTime) (step_id \(item.tensorId)) in “\(project.name)” is an input entry (\(reason.rawValue)): the canvas as it was before a run, \(image.width)×\(image.height), with \(item.entryMoodboard.count) moodboard image\(item.entryMoodboard.count == 1 ? "" : "s"). It isn't a run, so it has no prompt or settings."
     } else if let item, let media = item.clip?.media, let clip = item.clip {
       text =
-        "History step \(item.id.logicalTime) in “\(project.name)” is an imported video, “\(media.name)” (\(media.width)×\(media.height), \(ClipBadge.length(clip))): this is its first frame. It was brought in from outside, so it has no model or settings; MiniMax H3 Ref2VA can take it as generate's reference_video."
+        "History step \(item.id.logicalTime) (step_id \(item.tensorId)) in “\(project.name)” is an imported video, “\(media.name)” (\(media.width)×\(media.height), \(ClipBadge.length(clip))): this is its first frame. It was brought in from outside, so it has no model or settings; MiniMax H3 Ref2VA can take it as generate's reference_video."
     } else if let item {
       let sidecar = item.sidecar
       text =
-        "History step \(item.id.logicalTime) in “\(project.name)”\(item.isVideo ? " (a video; this is its first frame)" : "").\n"
+        "History step \(item.id.logicalTime) (step_id \(item.tensorId)) in “\(project.name)”\(item.isVideo ? " (a video; this is its first frame)" : "").\n"
         + "Model \(sidecar.model), \(sidecar.width)×\(sidecar.height), \(sidecar.steps) steps, "
         + "guidance \(sidecar.guidanceScale), seed \(sidecar.seed).\nPrompt: \(sidecar.prompt)"
       if !sidecar.negativePrompt.isEmpty { text += "\nNegative prompt: \(sidecar.negativePrompt)" }
@@ -2730,7 +2743,7 @@ final class AgentTools {
     let sidecar = item.sidecar
     var structured: [String: Any] = [
       "project": project.name, "project_is_open": project === create.history.project,
-      "history_step": item.id.logicalTime, "lineage": item.id.lineage,
+      "history_step": item.id.logicalTime, "step_id": item.tensorId, "lineage": item.id.lineage,
       "seed": Int(sidecar.seed), "model": sidecar.model, "width": sidecar.width, "height": sidecar.height,
       "video": item.isVideo,
     ]
@@ -2816,14 +2829,10 @@ final class AgentTools {
   /// same settings isn't queued again, since the result would be the same: the call joins that job
   /// instead.
   private func matchColors(_ arguments: [String: Any], progress: @escaping (Progress) -> Void) async throws -> [String: Any] {
-    if arguments["history_step"] != nil, Self.int(arguments["history_step"]) == nil { throw ToolError("`history_step` is a history step number (see list_history).") }
     if let background = arguments["background"], !Self.isBoolean(background) { throw ToolError("`background` must be true or false.") }
     let background = arguments["background"] as? Bool == true
     let item: HistoryItem
-    if let step = Self.int(arguments["history_step"]) {
-      guard let found = create.history.items.first(where: { $0.id.logicalTime == step }) else {
-        throw ToolError("No history step \(step) in “\(create.history.project.name)”. See list_history.")
-      }
+    if let found = try namedStep(arguments, "history_step") {
       item = found
     } else {
       guard let onCanvas = create.imageItem else {
@@ -2833,19 +2842,13 @@ final class AgentTools {
     }
     guard !item.isVideo else { throw ToolError("History step \(item.id.logicalTime) is a video; match_colors takes images.") }
     // The original named by the caller, in place of the step's recorded input.
-    var original: (step: Int, tensorId: Int64)?
-    if arguments["original_history_step"] != nil {
-      guard let step = Self.int(arguments["original_history_step"]) else {
-        throw ToolError("`original_history_step` is a history step number (see list_history).")
-      }
-      guard let found = create.history.items.first(where: { $0.id.logicalTime == step }) else {
-        throw ToolError("No history step \(step) in “\(create.history.project.name)”. See list_history.")
-      }
+    var original: (item: HistoryItem, tensorId: Int64)?
+    if let found = try namedStep(arguments, "original_history_step") {
       guard !found.isVideo, let tensorId = found.imageTensorId else {
-        throw ToolError("History step \(step) has no image to match to (a video, or an input entry with an empty canvas).")
+        throw ToolError("History step \(found.id.logicalTime) has no image to match to (a video, or an input entry with an empty canvas).")
       }
       guard tensorId != item.tensorId else { throw ToolError("`original_history_step` is the step being matched; name the image it was edited from.") }
-      original = (step, tensorId)
+      original = (found, tensorId)
     }
     guard original != nil || create.hasOriginal(item) else {
       throw ToolError(
@@ -2917,6 +2920,7 @@ final class AgentTools {
       return try await answer(existing, background: background, progress: progress)
     }
     let matchedStep = item.id.logicalTime
+    let originalStep = original?.item.id.logicalTime
     return try await startJob(
       tool: "match_colors", label: "Match colors of step \(matchedStep)", colorMatch: match, background: background,
       progress: progress
@@ -2934,11 +2938,15 @@ final class AgentTools {
       // `strength` and `luminance` as the step keeps them for older copies: the colors' amount,
       // and whether the lightness moved.
       var result: [String: Any] = [
-        "project": project, "history_step": saved.id.logicalTime, "matched_step": matchedStep,
+        "project": project, "history_step": saved.id.logicalTime, "step_id": saved.tensorId,
+        "matched_step": matchedStep, "matched_step_id": item.tensorId,
         "tint": used.tint, "saturation": used.saturation, "brightness": used.brightness, "contrast": used.contrast,
         "unchanged_only": used.unchangedOnly, "strength": used.tint, "luminance": used.matchesLightness,
       ]
-      if let original { result["original_history_step"] = original.step }
+      if let original, let originalStep {
+        result["original_history_step"] = originalStep
+        result["original_step_id"] = original.item.tensorId
+      }
       if record?.masked == true {
         result["masked"] = true
         result["mask_compare"] = used.maskWhole ? "whole" : "edge"
@@ -2964,14 +2972,10 @@ final class AgentTools {
   // MARK: - Depth maps
 
   private func extractDepthMap(_ arguments: [String: Any], progress: @escaping (Progress) -> Void) async throws -> [String: Any] {
-    if arguments["history_step"] != nil, Self.int(arguments["history_step"]) == nil { throw ToolError("`history_step` is a history step number (see list_history).") }
     if let background = arguments["background"], !Self.isBoolean(background) { throw ToolError("`background` must be true or false.") }
     let background = arguments["background"] as? Bool == true
     let item: HistoryItem
-    if let step = Self.int(arguments["history_step"]) {
-      guard let found = create.history.items.first(where: { $0.id.logicalTime == step }) else {
-        throw ToolError("No history step \(step) in “\(create.history.project.name)”. See list_history.")
-      }
+    if let found = try namedStep(arguments, "history_step") {
       item = found
     } else {
       guard let onCanvas = create.canvasImageStep else {
@@ -3003,8 +3007,8 @@ final class AgentTools {
         update(Progress(step: step, total: 1_000, message: message))
       }
       var result: [String: Any] = [
-        "project": project, "history_step": saved.id.logicalTime, "source_step": sourceStep,
-        "width": saved.sidecar.width, "height": saved.sidecar.height, "model": saved.sidecar.depthMap?.model ?? DepthMap.modelFile,
+        "project": project, "history_step": saved.id.logicalTime, "step_id": saved.tensorId,
+        "source_step": sourceStep, "source_step_id": item.tensorId, "width": saved.sidecar.width, "height": saved.sidecar.height, "model": saved.sidecar.depthMap?.model ?? DepthMap.modelFile,
       ]
       if project != self.create.history.project.name {
         result["note"] = "Saved into “\(project)”, the project the step is in; another project is open now."
@@ -3028,34 +3032,53 @@ final class AgentTools {
     return store
   }
 
-  /// A history step of the current project by its number, else the canvas's step.
-  private func historyItem(_ value: Any?, name: String = "history_step", canvas: Bool = true) throws -> HistoryItem {
-    if value != nil {
-      guard let step = Self.int(value) else { throw ToolError("`\(name)` is a history step number (see list_history).") }
-      guard let found = create.history.items.first(where: { $0.id.logicalTime == step }) else {
-        throw ToolError("No history step \(step) in “\(create.history.project.name)”. See list_history.")
-      }
-      return found
-    }
+  /// How the open project's steps are found by what an agent names them (`AgentStepLookup`).
+  var stepLookup: AgentStepLookup {
+    let history = create.history
+    return AgentStepLookup(
+      items: history.items, projectName: history.project.name,
+      onCanvas: Set([create.imageItem, create.canvasSketchItem, create.canvasClip].compactMap { $0?.tensorId }),
+      currentLine: Set(history.currentLineage.map(\.tensorId)))
+  }
+
+  /// The step of the open project `name` names; `label` is the number's argument.
+  func resolveStep(_ name: AgentStepName, label: String = "history_step") throws -> HistoryItem {
+    try stepLookup.resolve(name, label: label)
+  }
+
+  /// The step `object[key]` (a number) or `object[key_id]` (a step_id) names in the open project,
+  /// nil when neither is given.
+  func namedStep(_ object: [String: Any]?, _ key: String, label: String? = nil) throws -> HistoryItem? {
+    try AgentStepName.parse(object, key, label: label).map { try resolveStep($0, label: label ?? key) }
+  }
+
+  /// A history step of the current project named by `key` or its step_id, else the canvas's step.
+  private func historyItem(_ object: [String: Any]?, _ key: String = "history_step", label: String? = nil, canvas: Bool = true) throws
+    -> HistoryItem
+  {
+    if let found = try namedStep(object, key, label: label) { return found }
     // A sketch on the canvas too: it's an entry, which `imageItem` leaves out.
     guard canvas, let onCanvas = create.imageItem ?? create.canvasSketchItem else {
-      throw ToolError("The canvas doesn't show a saved image. Pass \(name) (see list_history).")
+      throw ToolError("The canvas doesn't show a saved image. Pass \(label ?? key) (see list_history).")
     }
     return onCanvas
   }
 
-  /// An image to measure as a reference: a file (`path`) or a step of the current project.
-  private func referenceImage(path: Any?, step: Any?, pathName: String, stepName: String) async throws -> (
+  /// An image to measure as a reference: a file (`arguments[pathName]`) or a step of the current
+  /// project (`arguments[stepName]` or its step_id).
+  private func referenceImage(_ arguments: [String: Any], pathName: String, stepName: String) async throws -> (
     image: CGImage, name: String, tensorId: Int64?
   )? {
-    if path != nil, step != nil { throw ToolError("Pass `\(pathName)` or `\(stepName)`, not both.") }
+    let path = arguments[pathName]
+    if path != nil, arguments[stepName] != nil || arguments[AgentStepName.idKey(stepName)] != nil {
+      throw ToolError("Pass `\(pathName)` or `\(stepName)`, not both.")
+    }
     if let path {
       guard let path = path as? String, !path.isEmpty else { throw ToolError("`\(pathName)` is an image file's path.") }
       let image = try Self.loadImage(path)
       return (image, URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent, nil)
     }
-    guard step != nil else { return nil }
-    let item = try historyItem(step, name: stepName, canvas: false)
+    guard let item = try namedStep(arguments, stepName) else { return nil }
     // A sketch with its strokes (`Project.image(for:)`), kept as an image: its tensor is the blank base.
     guard !item.isVideo, let tensorId = item.imageTensorId,
           let image = await create.history.project.read({ $0.image(for: item) })
@@ -3316,7 +3339,7 @@ final class AgentTools {
 
   /// measure_reference: Match Reference's measuring alone, nothing rendered or queued.
   private func measureReference(_ arguments: [String: Any]) async throws -> [String: Any] {
-    guard let reference = try await referenceImage(path: arguments["path"], step: arguments["history_step"], pathName: "path", stepName: "history_step")
+    guard let reference = try await referenceImage(arguments, pathName: "path", stepName: "history_step")
     else { throw ToolError("Pass `path` (an image file) or `history_step`.") }
     guard let measured = await Self.grainMatch(of: reference.image) else {
       throw ToolError("“\(reference.name)” has no flat, mid-bright area to measure its grain on.")
@@ -3347,7 +3370,7 @@ final class AgentTools {
     let background = arguments["background"] as? Bool == true
     if let given = arguments["match_reference"], !Self.isBoolean(given) { throw ToolError("`match_reference` must be true or false.") }
     let matchesReference = arguments["match_reference"] as? Bool == true
-    let given = try historyItem(arguments["history_step"])
+    let given = try historyItem(arguments)
     guard !given.isVideo, given.hasImage else {
       throw ToolError("History step \(given.id.logicalTime) is \(given.isVideo ? "a video" : "an input entry with an empty canvas"); \(tool) takes images.")
     }
@@ -3420,8 +3443,7 @@ final class AgentTools {
       options.lut = EditOptions.LUTRef(name: table.name, digest: table.digest, strength: 1)
     }
     var report: [String: Any]?
-    let reference = try await referenceImage(
-      path: arguments["reference_path"], step: arguments["reference_history_step"], pathName: "reference_path", stepName: "reference_history_step")
+    let reference = try await referenceImage(arguments, pathName: "reference_path", stepName: "reference_history_step")
     if let reference {
       progress(Progress(step: 0, total: nil, message: "Measuring the reference", isQueued: true))
       guard let measured = try await EditPipeline.measureReference(reference.image, name: reference.name, source: reference.name, profile: matchesReference)
@@ -3551,13 +3573,19 @@ final class AgentTools {
       }
       // A sketch's edit is saved after its drawing (`CreateModel.sketchDrawing`): that's the source.
       var result: [String: Any] = [
-        "project": savedIn, "history_step": saved.id.logicalTime, "source_step": drawing?.id.logicalTime ?? sourceStep,
+        "project": savedIn, "history_step": saved.id.logicalTime, "step_id": saved.tensorId,
+        "source_step": drawing?.id.logicalTime ?? sourceStep, "source_step_id": (drawing ?? source).tensorId,
         "options": Self.lookJSON(saved.sidecar.edit?.options ?? options), "width": saved.sidecar.width, "height": saved.sidecar.height,
       ]
-      if editedStep != sourceStep { result["edited_step"] = editedStep }
+      if given.tensorId != source.tensorId {
+        result["edited_step"] = editedStep
+        result["edited_step_id"] = given.tensorId
+      }
       if let drawing {
         result["drawing_step"] = drawing.id.logicalTime
+        result["drawing_step_id"] = drawing.tensorId
         result["sketch_step"] = sourceStep
+        result["sketch_step_id"] = source.tensorId
       }
       // The crop in the source's pixels, or null for none: coordinates are always the source's.
       result["crop"] = (saved.sidecar.edit?.crop ?? crop).map { Self.cropJSON($0) as Any } ?? NSNull()

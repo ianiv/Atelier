@@ -615,8 +615,7 @@ extension Automation {
     request.canvasIsImported = true
     guard let source = try? await model.history.save(GenerationEngine.Output(frames: [tensor]), request: request, startedAt: Date(), finishedAt: Date())
     else { return check(false, "tasks: the test image couldn't be added to the project") }
-    let step = Int(source.id.logicalTime)
-    func look(_ amount: Double) -> [String: Any] { ["history_step": step, "options": ["vignette": ["amount": amount]]] }
+    func look(_ amount: Double) -> [String: Any] { ["history_step_id": source.tensorId, "options": ["vignette": ["amount": amount]]] }
 
     let pausedBefore = model.queue.isPaused
     model.setQueuePaused(false)
@@ -627,7 +626,8 @@ extension Automation {
     let plainStructured = plainResult["structuredContent"] as? [String: Any]
     let plainJob = plainStructured?["job_id"] as? String ?? ""
     check(
-      plainResult["resultType"] as? String == "complete" && plainStructured?["history_step"] is Int && plainJob.hasPrefix("job-")
+      plainResult["resultType"] as? String == "complete" && plainStructured?["history_step"] is Int
+        && ((plainStructured?["step_id"] as? NSNumber)?.int64Value ?? 0) > 0 && plainJob.hasPrefix("job-")
         && UUID(uuidString: String(plainJob.dropFirst(4))) != nil,
       "tasks: a call that doesn't declare the extension gets its result, job id \(plainJob)\(plainResult["isError"] as? Bool == true ? " (error: \(plain.raw.prefix(200)))" : "")")
 
