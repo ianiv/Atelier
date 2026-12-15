@@ -317,6 +317,10 @@ extension Automation {
       model.use(second)
       await idle()
       let restored = await settled { model.image.flatMap { pixelDifference($0, firstImage) } }
+      // The input reaches the canvas before its mask is read back, and Edit mode comes after that.
+      for _ in 0..<50 where model.canvasMode != .edit {
+        try? await Task.sleep(for: .milliseconds(100))
+      }
       check(
         restored?.maxDelta == 0 && model.canvasMode == .edit && model.canvas.scale == nil,
         "Use Settings on the second step puts the first result on the canvas, fitted, in Edit mode (image \(restored.map { "max delta \($0.maxDelta)" } ?? "size differs"), zoom \(model.canvas.scale.map { "\($0)" } ?? "fit"), mode \(model.canvasMode.rawValue))")
