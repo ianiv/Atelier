@@ -7,13 +7,13 @@ struct UpscaleSheet: View {
   @Environment(CreateModel.self) private var create
   @Environment(\.dismiss) private var dismiss
   var item: HistoryItem
-  @AppStorage("upscaleMethod") private var method = ClipUpscale.Method.flashVSR
+  @AppStorage("upscaleMethod", store: RunDefaults.store) private var method = ClipUpscale.Method.flashVSR
   /// A factor: ×2.25 is Kandinsky VSR's. Saved by builds before it as a whole number, which reads
   /// back the same.
-  @AppStorage("upscaleScale") private var scale = 2.0
-  @AppStorage("upscaleFlashVSRVariant") private var variant = FlashVSRFiles.Variant.turbo
-  @AppStorage("upscaleReCaVSRWeights") private var weights = ReCaVSRFiles.Weights.full
-  @AppStorage("upscaleSeedVR2Model") private var seedVR2Model = ""
+  @AppStorage("upscaleScale", store: RunDefaults.store) private var scale = 2.0
+  @AppStorage("upscaleFlashVSRVariant", store: RunDefaults.store) private var variant = FlashVSRFiles.Variant.turbo
+  @AppStorage("upscaleReCaVSRWeights", store: RunDefaults.store) private var weights = ReCaVSRFiles.Weights.full
+  @AppStorage("upscaleSeedVR2Model", store: RunDefaults.store) private var seedVR2Model = ""
 
   var body: some View {
     // The frames' size: an imported video's own, a generated one's exact size (`ProjectMapping.size`).
@@ -56,12 +56,12 @@ struct ImageUpscaleSheet: View {
   let width: Int
   let height: Int
   /// An option's tag.
-  @AppStorage("imageUpscaler") private var chosen = ""
-  @AppStorage("imageUpscaleScale") private var scale = 4
+  @AppStorage("imageUpscaler", store: RunDefaults.store) private var chosen = ""
+  @AppStorage("imageUpscaleScale", store: RunDefaults.store) private var scale = 4
   /// Kandinsky ImageSR's creativity, kept per scale: each starts at the official default.
-  @AppStorage("imageUpscaleCreativity1") private var creativity1 = KandinskyImageSRConfig.defaultCreativity
-  @AppStorage("imageUpscaleCreativity2") private var creativity2 = KandinskyImageSRConfig.defaultCreativity
-  @AppStorage("imageUpscaleCreativity4") private var creativity4 = KandinskyImageSRConfig.defaultCreativity
+  @AppStorage("imageUpscaleCreativity1", store: RunDefaults.store) private var creativity1 = KandinskyImageSRConfig.defaultCreativity
+  @AppStorage("imageUpscaleCreativity2", store: RunDefaults.store) private var creativity2 = KandinskyImageSRConfig.defaultCreativity
+  @AppStorage("imageUpscaleCreativity4", store: RunDefaults.store) private var creativity4 = KandinskyImageSRConfig.defaultCreativity
   private let models = ImageUpscale.installed
   private var download = FlashVSRDownload.shared
   private var kandinsky = KandinskyImageSRDownload.shared
@@ -350,12 +350,12 @@ struct VideoExportSheet: View {
   let export: (TimelineUpscale?) -> Void
   @Environment(CreateModel.self) private var create
   /// "none" or a `ClipUpscale.Method`.
-  @AppStorage("exportUpscale") private var upscaleChoice = "none"
+  @AppStorage("exportUpscale", store: RunDefaults.store) private var upscaleChoice = "none"
   /// A factor, as the Upscale Video sheet's.
-  @AppStorage("exportUpscaleScale") private var scale = 2.0
-  @AppStorage("upscaleFlashVSRVariant") private var variant = FlashVSRFiles.Variant.turbo
-  @AppStorage("upscaleReCaVSRWeights") private var weights = ReCaVSRFiles.Weights.full
-  @AppStorage("upscaleSeedVR2Model") private var seedVR2Model = ""
+  @AppStorage("exportUpscaleScale", store: RunDefaults.store) private var scale = 2.0
+  @AppStorage("upscaleFlashVSRVariant", store: RunDefaults.store) private var variant = FlashVSRFiles.Variant.turbo
+  @AppStorage("upscaleReCaVSRWeights", store: RunDefaults.store) private var weights = ReCaVSRFiles.Weights.full
+  @AppStorage("upscaleSeedVR2Model", store: RunDefaults.store) private var seedVR2Model = ""
 
   private var method: ClipUpscale.Method? {
     // Without None, a saved None falls to the method that needs no download.

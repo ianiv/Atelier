@@ -17,7 +17,7 @@ struct ModelsView: View {
   #endif
   @Environment(FileDialogs.self) private var fileDialogs
   @State private var search = ""
-  @AppStorage("modelsFilter") private var filter = Filter.downloaded
+  @AppStorage("modelsFilter", store: RunDefaults.store) private var filter = Filter.downloaded
   @State private var pendingTrash: ModelLibrary.TrashBatch?
   @State private var pendingMove: ModelLibrary.MoveBatch?
   #if os(iOS)

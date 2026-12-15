@@ -55,10 +55,10 @@ struct StylePicker: View {
   @State private var query = ""
   /// Categories you collapsed, remembered across launches (one name per line); every other one
   /// is open, new ones included.
-  @AppStorage("stylePickerCollapsed") private var collapsedStorage = ""
+  @AppStorage("stylePickerCollapsed", store: RunDefaults.store) private var collapsedStorage = ""
   /// The library to list: a library's id or a `RemoteSection`'s; empty, or one that's gone, for all
   /// of them.
-  @AppStorage("stylePickerLibrary") private var libraryStorage = ""
+  @AppStorage("stylePickerLibrary", store: RunDefaults.store) private var libraryStorage = ""
 
   private static let thumbnailSide: CGFloat = 40
 

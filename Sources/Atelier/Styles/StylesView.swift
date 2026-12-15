@@ -38,9 +38,9 @@ struct StylesView: View {
   /// The grid's width, for its column count and thumbnail size.
   @State private var gridWidth: CGFloat = 0
   /// The paired server whose styles are shown; nil for this device's.
-  @AppStorage("stylesSource") private var sourceStorage = ""
+  @AppStorage("stylesSource", store: RunDefaults.store) private var sourceStorage = ""
   /// Which of that server's libraries; empty, or one that's gone, for its first.
-  @AppStorage("stylesSourceLibrary") private var sourceLibraryStorage = ""
+  @AppStorage("stylesSourceLibrary", store: RunDefaults.store) private var sourceLibraryStorage = ""
   @State private var serverSelection: UUID?
   /// The name box for a new library or a rename, while it's up.
   @State private var naming: LibraryNaming?

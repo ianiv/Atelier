@@ -2083,7 +2083,7 @@ final class CreateModel {
       if case .string(let file) = option.value { return file }
       return nil
     }
-    let last = UserDefaults.standard.string(forKey: "lastFile." + descriptor.id)
+    let last = RunDefaults.store.string(forKey: "lastFile." + descriptor.id)
     return files.first { $0 == last } ?? files.first
   }
 
@@ -2591,7 +2591,7 @@ final class CreateModel {
     descriptor.set(&settings, value)
     guard descriptor.get(settings) != descriptor.get(before) else { return }
     if case .file = descriptor.control, case .string(let file) = value {
-      UserDefaults.standard.set(file, forKey: "lastFile." + descriptor.id)
+      RunDefaults.set(file, forKey: "lastFile." + descriptor.id)
     }
     // Text fields keep their own typing undo.
     if !coalescingEdit, !isText(descriptor) {
@@ -4468,7 +4468,7 @@ final class CreateModel {
   // MARK: - Recent prompts
 
   /// Prompts generated with, newest first (⌘↑ and ⌘↓ step through them).
-  private(set) var recentPrompts = UserDefaults.standard.stringArray(forKey: "recentPrompts") ?? []
+  private(set) var recentPrompts = RunDefaults.store.stringArray(forKey: "recentPrompts") ?? []
   /// Where ⌘↑/⌘↓ is in `recentPrompts`; nil while editing a prompt of your own.
   private var recentIndex: Int?
   /// The prompt being written before ⌘↑, restored by ⌘↓ past the newest.
@@ -4480,7 +4480,7 @@ final class CreateModel {
     recentPrompts.removeAll { $0 == prompt }
     recentPrompts.insert(prompt, at: 0)
     recentPrompts = Array(recentPrompts.prefix(50))
-    UserDefaults.standard.set(recentPrompts, forKey: "recentPrompts")
+    RunDefaults.set(recentPrompts, forKey: "recentPrompts")
     recentIndex = nil
   }
 
@@ -4499,18 +4499,7 @@ final class CreateModel {
   /// Forgets the recent prompts; the prompt being written stays.
   func clearRecentPrompts() {
     recentPrompts = []
-    UserDefaults.standard.removeObject(forKey: "recentPrompts")
-    recentIndex = nil
-  }
-
-  /// Puts the list back as it was: scripted checks that generate leave no prompts of theirs behind.
-  func restoreRecentPrompts(_ prompts: [String]) {
-    recentPrompts = prompts
-    if prompts.isEmpty {
-      UserDefaults.standard.removeObject(forKey: "recentPrompts")
-    } else {
-      UserDefaults.standard.set(prompts, forKey: "recentPrompts")
-    }
+    RunDefaults.store.removeObject(forKey: "recentPrompts")
     recentIndex = nil
   }
 

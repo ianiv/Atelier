@@ -76,18 +76,127 @@ nonisolated enum ScratchFolders {
 }
 
 /// Where the app keeps a setting it changes as it's used (the canvas mode, brush sizes, the Add
-/// To folder): the saved settings, or for a scripted run the launch arguments' domain, which is
-/// read ahead of the saved values and never saved, so a check that changes them leaves the
-/// person's settings as they were however it ends, a crash included.
+/// To folder, everything behind an `@AppStorage`): the saved settings, or for a scripted run the
+/// launch arguments' domain, which is read ahead of the saved values and never saved, so a check
+/// that changes them leaves the person's settings as they were however it ends, a crash included.
 nonisolated enum RunDefaults {
+  /// For `@AppStorage(key, store: RunDefaults.store)` and code that reads or writes such a
+  /// setting. It reads what `UserDefaults.standard` does, but for a key it removed. (Unchecked:
+  /// `UserDefaults` is thread-safe, though not marked `Sendable`.)
+  nonisolated(unsafe) static let store: UserDefaults = Automation.isRequested ? ArgumentDomainDefaults.make() : .standard
+
   static func set(_ value: Any?, forKey key: String) {
-    let defaults = UserDefaults.standard
-    guard Automation.isRequested else {
-      defaults.set(value, forKey: key)
-      return
+    store.set(value, forKey: key)
+  }
+}
+
+/// The standard settings, with every write going to the launch arguments' domain instead of the
+/// saved values (`RunDefaults`). A removed key reads as unset (its registered default, if any)
+/// rather than as the saved value under it.
+///
+/// Each write posts `didChangeNotification`, which is how an `@AppStorage` on it hears of the
+/// change: `UserDefaults` itself posts it only for changes the preferences system sees, and a
+/// change to the arguments' domain isn't one.
+private final nonisolated class ArgumentDomainDefaults: UserDefaults, @unchecked Sendable {
+  private struct State {
+    /// The arguments' domain as the app was launched with it.
+    let launch: [String: Any]
+    var written: [String: Any] = [:]
+    var removed = Set<String>()
+    /// Counts writes, so a domain set after a newer one is set again.
+    var version = 0
+
+    var domain: [String: Any] {
+      launch.filter { !removed.contains($0.key) }.merging(written) { $1 }
     }
-    var values = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
-    values[key] = value
-    defaults.setVolatileDomain(values, forName: UserDefaults.argumentDomain)
+  }
+
+  private let lock = NSLock()
+  private nonisolated(unsafe) var state = State(launch: UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain))
+
+  // Every read and write below goes to `UserDefaults.standard`; nothing reaches the suite this is
+  // made with.
+  override init?(suiteName suitename: String?) {
+    super.init(suiteName: suitename)
+  }
+
+  static func make() -> ArgumentDomainDefaults {
+    guard let defaults = ArgumentDomainDefaults(suiteName: nil) else { preconditionFailure("UserDefaults(suiteName: nil) failed") }
+    return defaults
+  }
+
+  override func object(forKey key: String) -> Any? {
+    let (known, value) = lock.withLock { () -> (Bool, Any?) in
+      if state.removed.contains(key) { return (true, nil) }
+      return state.written[key].map { (true, $0) } ?? (false, nil)
+    }
+    guard known else { return UserDefaults.standard.object(forKey: key) }
+    return value ?? UserDefaults.standard.volatileDomain(forName: UserDefaults.registrationDomain)[key]
+  }
+
+  override func set(_ value: Any?, forKey key: String) {
+    var (domain, version) = lock.withLock { () -> ([String: Any], Int) in
+      state.written[key] = value
+      if value == nil { state.removed.insert(key) } else { state.removed.remove(key) }
+      state.version += 1
+      return (state.domain, state.version)
+    }
+    // Set outside the lock: setting the domain posts the standard settings' change notice
+    // synchronously, to observers that may wait for the main thread, which may be reading or
+    // writing here. A writer that set an older domain after a newer one sets the newest again.
+    while true {
+      UserDefaults.standard.setVolatileDomain(domain, forName: UserDefaults.argumentDomain)
+      let newer = lock.withLock { state.version == version ? nil : (state.domain, state.version) }
+      guard let newer else { break }
+      (domain, version) = newer
+    }
+    NotificationCenter.default.post(name: UserDefaults.didChangeNotification, object: self)
+  }
+
+  override func removeObject(forKey key: String) { set(nil, forKey: key) }
+  override func set(_ value: Bool, forKey key: String) { set(value as Any?, forKey: key) }
+  override func set(_ value: Int, forKey key: String) { set(value as Any?, forKey: key) }
+  override func set(_ value: Float, forKey key: String) { set(value as Any?, forKey: key) }
+  override func set(_ value: Double, forKey key: String) { set(value as Any?, forKey: key) }
+  override func set(_ url: URL?, forKey key: String) { set(url?.absoluteString as Any?, forKey: key) }
+
+  /// A number as `UserDefaults` reads one: launch arguments arrive as strings ("12", "YES").
+  private func number(forKey key: String) -> NSNumber? {
+    switch object(forKey: key) {
+    case let number as NSNumber: number
+    case let string as String:
+      switch string.lowercased() {
+      case "yes", "true": NSNumber(value: true)
+      case "no", "false": NSNumber(value: false)
+      default: Double(string).map { NSNumber(value: $0) }
+      }
+    default: nil
+    }
+  }
+
+  override func bool(forKey key: String) -> Bool { number(forKey: key)?.boolValue ?? false }
+  override func integer(forKey key: String) -> Int { number(forKey: key)?.intValue ?? 0 }
+  override func float(forKey key: String) -> Float { number(forKey: key)?.floatValue ?? 0 }
+  override func double(forKey key: String) -> Double { number(forKey: key)?.doubleValue ?? 0 }
+  override func array(forKey key: String) -> [Any]? { object(forKey: key) as? [Any] }
+  override func dictionary(forKey key: String) -> [String: Any]? { object(forKey: key) as? [String: Any] }
+  override func data(forKey key: String) -> Data? { object(forKey: key) as? Data }
+  override func stringArray(forKey key: String) -> [String]? { object(forKey: key) as? [String] }
+
+  override func string(forKey key: String) -> String? {
+    switch object(forKey: key) {
+    case let string as String: string
+    case let number as NSNumber: number.stringValue
+    default: nil
+    }
+  }
+
+  override func url(forKey key: String) -> URL? {
+    switch object(forKey: key) {
+    case let url as URL: url
+    case let string as String: string.contains("://") ? URL(string: string) : URL(fileURLWithPath: (string as NSString).expandingTildeInPath)
+    case let data as Data: try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSURL.self, from: data) as URL?
+    default: nil
+    }
   }
 }

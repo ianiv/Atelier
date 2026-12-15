@@ -145,18 +145,16 @@ extension Automation {
       // `--image`: the smallest image instead, with `--method`, `--upscaler FILE` or the first
       // model installed.
       // `--image-sheet-shots DIR --input-image FILE`: the Upscale Image sheet with each kind of
-      // upscaler selected, as PNGs. What was chosen is put back.
+      // upscaler selected, as PNGs.
       if let directory = value("--image-sheet-shots"), let input = value("--input-image"),
          let image = ImageLoader.image(at: URL(fileURLWithPath: input))
       {
         model.setCanvasImage(image, metadata: nil)
-        let defaults = UserDefaults.standard
-        let saved = defaults.object(forKey: "imageUpscaler")
+        let defaults = RunDefaults.store
         let tags = (ImageUpscale.installed.first.map { ["model:\($0.file)"] } ?? [])
           + ["flashVSR:turbo", "flashVSR:base", "system", "kandinsky:full", "kandinsky:eightBit"]
           + ImageUpscale.seedVR2Models(in: model.modelFiles).prefix(1).map { "seedVR2:\($0.file)" }
         model.upscalingCanvasImage = true
-        let savedScale = defaults.object(forKey: "imageUpscaleScale")
         // Then Kandinsky at 1×, and another upscaler chosen while 1× is stored (it shows 4×).
         let shots = tags.map { ($0, 4) } + [("kandinsky:full", 1), ("system", 1)]
         for (tag, scale) in shots {
@@ -175,12 +173,10 @@ extension Automation {
           log("\(shot ? "PASS" : "FAIL") \(url.path)")
         }
         model.upscalingCanvasImage = false
-        if let saved { defaults.set(saved, forKey: "imageUpscaler") } else { defaults.removeObject(forKey: "imageUpscaler") }
-        if let savedScale { defaults.set(savedScale, forKey: "imageUpscaleScale") } else { defaults.removeObject(forKey: "imageUpscaleScale") }
         return await finishRemovingScratch()
       }
       // `--upscale-sheet-shots DIR [--clip ID]`: Upscale Video and Export Video with each method
-      // chosen, for the clip (or the project's shortest), as PNGs. What was chosen is put back.
+      // chosen, for the clip (or the project's shortest), as PNGs.
       if let directory = value("--upscale-sheet-shots") {
         let clips = model.history.items.filter { $0.isVideo && $0.clip != nil }
         guard
@@ -190,9 +186,7 @@ extension Automation {
           log("FAIL no clip in \(model.history.project.name)")
           return finish()
         }
-        let defaults = UserDefaults.standard
-        let keys = ["upscaleMethod", "exportUpscale", "upscaleReCaVSRWeights", "upscaleScale", "exportUpscaleScale"]
-        let saved = keys.map { defaults.object(forKey: $0) }
+        let defaults = RunDefaults.store
         // Each method at 2× (both weights for those that have them), then Kandinsky VSR at 2.25×
         // and the others' Max.
         let shots: [(ClipUpscale.Method, ReCaVSRFiles.Weights?, Double)] =
@@ -222,9 +216,6 @@ extension Automation {
               size: CGSize(width: 500, height: 550), to: exportURL)
             log("\(exportShot ? "PASS" : "FAIL") \(exportURL.path)")
           }
-        }
-        for (key, value) in zip(keys, saved) {
-          if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
         }
         return await finishRemovingScratch()
       }

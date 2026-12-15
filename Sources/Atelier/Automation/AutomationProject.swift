@@ -216,8 +216,7 @@ extension Automation {
   /// to the result with a note. Then text-to-image runs after showing an earlier image branch
   /// from it. Without `--strength` the run uses 0.6 when the model's default would be 1 (a model
   /// that doesn't take references needs less than 1 to be an Edit); the check fails at once if the
-  /// canvas image doesn't put the Create screen in Edit mode. The recent prompts are put back as
-  /// they were when it ends.
+  /// canvas image doesn't put the Create screen in Edit mode.
   ///
   ///   Atelier --edit-input-check --project NAME --input FILE [--model M] [--steps N]
   ///           [--width W --height H] [--strength S] [--seed N] [--quit]
@@ -227,7 +226,6 @@ extension Automation {
       guard let index = args.firstIndex(of: name), index + 1 < args.count else { return nil }
       return args[index + 1]
     }
-    let recentPromptsBefore = model.recentPrompts
     Task { @MainActor in
       var failures = 0
       func check(_ ok: Bool, _ message: String) {
@@ -236,7 +234,6 @@ extension Automation {
         fflush(stdout)
       }
       @MainActor func finish() {
-        model.restoreRecentPrompts(recentPromptsBefore)
         print(failures == 0 ? "edit input check: all passed" : "edit input check: \(failures) failed")
         fflush(stdout)
         if args.contains("--quit") { AppLifecycle.quit() }

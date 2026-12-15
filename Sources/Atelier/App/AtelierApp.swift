@@ -26,8 +26,8 @@ struct AtelierApp: App {
   /// The Edit screen's state; it lives as long as the app so the image and look survive
   /// switching screens.
   @State private var edit: EditModel
-  @AppStorage("inspectorShown") private var inspectorShown = true
-  @AppStorage("moodboardShown") private var moodboardShown = true
+  @AppStorage("inspectorShown", store: RunDefaults.store) private var inspectorShown = true
+  @AppStorage("moodboardShown", store: RunDefaults.store) private var moodboardShown = true
 
   init() {
     #if os(iOS)

@@ -380,9 +380,9 @@ let inspectorPopoverEdge: Edge? = {
 
     init(key: String, minSize: CGSize, idealSize: CGSize) {
       self.minSize = minSize
-      _width = AppStorage(wrappedValue: 0, Self.widthKey(key))
-      _height = AppStorage(wrappedValue: 0, Self.heightKey(key))
-      let defaults = UserDefaults.standard
+      _width = AppStorage(wrappedValue: 0, Self.widthKey(key), store: RunDefaults.store)
+      _height = AppStorage(wrappedValue: 0, Self.heightKey(key), store: RunDefaults.store)
+      let defaults = RunDefaults.store
       let stored = CGSize(width: defaults.double(forKey: Self.widthKey(key)), height: defaults.double(forKey: Self.heightKey(key)))
       let wanted = stored.width > 0 && stored.height > 0 ? stored : idealSize
       _opening = State(initialValue: Self.fitted(wanted, minSize: minSize, screen: ScreenSpace.visibleSize))

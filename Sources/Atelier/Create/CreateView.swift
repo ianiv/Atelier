@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 struct CreateView: View {
   @Environment(CreateModel.self) private var model
-  @AppStorage("inspectorShown") private var inspectorShown = true
+  @AppStorage("inspectorShown", store: RunDefaults.store) private var inspectorShown = true
   #if os(iOS)
     /// The window is too narrow for the canvas beside the inspector.
     @State private var narrow = false
@@ -173,7 +173,7 @@ struct CanvasView: View {
   /// The Lasso being drawn, in image pixels.
   @State private var selectLasso: [CGPoint]?
   /// Whether a video run's preview plays (`AppSettings.playsVideoPreviewsKey`).
-  @AppStorage(AppSettings.playsVideoPreviewsKey) private var playsVideoPreviews = false
+  @AppStorage(AppSettings.playsVideoPreviewsKey, store: RunDefaults.store) private var playsVideoPreviews = false
   /// The pointer is over the frame, so a playing preview shows its control (as a clip does).
   @State private var hoveringFrame = false
   /// The pointer over the canvas (or the stroke's end while painting), for the brush cursor: read
@@ -1445,7 +1445,7 @@ struct LiveThumbnail: View {
 struct PromptSplitter: View {
   static let linesKey = "promptLines"
   static let lines = 1...30
-  @AppStorage(linesKey) private var promptLines = 3
+  @AppStorage(linesKey, store: RunDefaults.store) private var promptLines = 3
   @State private var startLines: Int?
 
   var body: some View {
@@ -1480,9 +1480,9 @@ struct RecentStrip: View {
   @Environment(CreateModel.self) private var model
   @Environment(HistoryStore.self) private var history
   @Environment(\.undoManager) private var undoManager
-  @AppStorage("recentStripMode") private var mode = Mode.chronological
+  @AppStorage("recentStripMode", store: RunDefaults.store) private var mode = Mode.chronological
   /// Shared with History's Show Inputs.
-  @AppStorage(EntryBadge.showsEntriesKey) private var showsEntries = true
+  @AppStorage(EntryBadge.showsEntriesKey, store: RunDefaults.store) private var showsEntries = true
 
   enum Mode: String {
     case chronological, lineage
@@ -1638,8 +1638,8 @@ struct PromptComposer: View {
   @Environment(CreateModel.self) private var model
   /// For a Select selection Generate adds to the mask first (one undo step).
   @Environment(\.undoManager) private var undoManager
-  @AppStorage("showNegativePrompt") private var showNegative = false
-  @AppStorage(PromptSplitter.linesKey) private var promptLines = 3
+  @AppStorage("showNegativePrompt", store: RunDefaults.store) private var showNegative = false
+  @AppStorage(PromptSplitter.linesKey, store: RunDefaults.store) private var promptLines = 3
   @FocusState private var promptFocused: Bool
   /// The focused box while a style shows one per tag.
   @FocusState private var focusedTag: String?
@@ -2201,14 +2201,14 @@ private struct CanvasImageViewer: View {
 /// Settings ▸ Images: what saved images carry, how videos are written, the output folder, and
 /// notifications.
 struct ImagesSettingsView: View {
-  @AppStorage(AppSettings.embedsSettingsKey) private var embedsSettings = true
-  @AppStorage(AppSettings.exportsFullDetailKey) private var exportsFullDetail = true
-  @AppStorage(VideoCodec.key) private var videoCodec = VideoCodec.h264
-  @AppStorage(AppSettings.savesToOutputFolderKey) private var savesToOutputFolder = false
-  @AppStorage(AppSettings.outputFolderKey) private var outputFolder = AppSettings.defaultOutputFolder
-  @AppStorage(AppSettings.notifiesKey) private var notifies = true
+  @AppStorage(AppSettings.embedsSettingsKey, store: RunDefaults.store) private var embedsSettings = true
+  @AppStorage(AppSettings.exportsFullDetailKey, store: RunDefaults.store) private var exportsFullDetail = true
+  @AppStorage(VideoCodec.key, store: RunDefaults.store) private var videoCodec = VideoCodec.h264
+  @AppStorage(AppSettings.savesToOutputFolderKey, store: RunDefaults.store) private var savesToOutputFolder = false
+  @AppStorage(AppSettings.outputFolderKey, store: RunDefaults.store) private var outputFolder = AppSettings.defaultOutputFolder
+  @AppStorage(AppSettings.notifiesKey, store: RunDefaults.store) private var notifies = true
   #if os(macOS)
-    @AppStorage(AppSettings.keepsAwakeKey) private var keepsAwake = AppSettings.keepsAwakeDefault
+    @AppStorage(AppSettings.keepsAwakeKey, store: RunDefaults.store) private var keepsAwake = AppSettings.keepsAwakeDefault
   #endif
   @State private var choosingOutputFolder = false
 
@@ -2264,7 +2264,7 @@ struct ImagesSettingsView: View {
             useDefault: {
               FolderBookmarks.forget(outputFolder)
               // Unsaved rather than saved as the default's path, which can change on iPad.
-              UserDefaults.standard.removeObject(forKey: AppSettings.outputFolderKey)
+              RunDefaults.store.removeObject(forKey: AppSettings.outputFolderKey)
             })
         #endif
       } header: {
@@ -2308,7 +2308,7 @@ struct ImagesSettingsView: View {
 
 /// Settings ▸ Performance: Draw Things' Machine Settings.
 struct PerformanceSettingsView: View {
-  @AppStorage(PerformanceSetting.highResolutionPreviewKey)
+  @AppStorage(PerformanceSetting.highResolutionPreviewKey, store: RunDefaults.store)
   private var highResolutionPreview = PerformanceSetting.highResolutionPreview
 
   var body: some View {
@@ -2374,7 +2374,7 @@ private struct PerformancePicker: View {
 
   init(setting: PerformanceSetting) {
     self.setting = setting
-    _value = AppStorage(wrappedValue: PerformanceSetting.automatic, setting.defaultsKey)
+    _value = AppStorage(wrappedValue: PerformanceSetting.automatic, setting.defaultsKey, store: RunDefaults.store)
   }
 
   var body: some View {

@@ -687,7 +687,7 @@ nonisolated enum MoodboardDrop {
 struct MoodboardColumn: View {
   @Environment(CreateModel.self) private var model
   @Environment(FileDialogs.self) private var fileDialogs
-  @AppStorage("moodboardShown") private var shown = true
+  @AppStorage("moodboardShown", store: RunDefaults.store) private var shown = true
   @State private var isTargeted = false
 
   private static let thumbnail: CGFloat = 72

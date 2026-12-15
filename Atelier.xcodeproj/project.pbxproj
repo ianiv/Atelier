@@ -321,6 +321,7 @@
 		D1E7DE1E0000000000000008 /* JobQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E7DE1E0000000000000007 /* JobQueueTests.swift */; };
 		D1E2F3A4B5C682C98498EB8C /* MOSSImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6E527578EEB1D /* MOSSImportTests.swift */; };
 		BF8BCF281E1B9712A4DB22D1 /* ModelMergeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2340B1C297258701BAC3C463 /* ModelMergeTests.swift */; };
+		3F829F82A1E5C82BAD2FC4D1 /* RunDefaultsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9295660C99E15CE01E0E83E1 /* RunDefaultsTests.swift */; };
 		875C44A9DAA4EC8A64DC691A /* HuggingFaceLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F780B8CE85BD9AA1C111BB8 /* HuggingFaceLinkTests.swift */; };
 		5DF297A8ABBB463BBC570CF9 /* SafetensorsMergeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 026306C88E862992DD06EA78 /* SafetensorsMergeTests.swift */; };
 		E17E00000000000000000003 /* InputEntryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E17E00000000000000000004 /* InputEntryTests.swift */; };
@@ -768,6 +769,7 @@
 		D1E7DE1E0000000000000007 /* JobQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobQueueTests.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6E527578EEB1D /* MOSSImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MOSSImportTests.swift; sourceTree = "<group>"; };
 		2340B1C297258701BAC3C463 /* ModelMergeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelMergeTests.swift; sourceTree = "<group>"; };
+		9295660C99E15CE01E0E83E1 /* RunDefaultsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunDefaultsTests.swift; sourceTree = "<group>"; };
 		0F780B8CE85BD9AA1C111BB8 /* HuggingFaceLinkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HuggingFaceLinkTests.swift; sourceTree = "<group>"; };
 		026306C88E862992DD06EA78 /* SafetensorsMergeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SafetensorsMergeTests.swift; sourceTree = "<group>"; };
 		E17E00000000000000000004 /* InputEntryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputEntryTests.swift; sourceTree = "<group>"; };
@@ -1341,6 +1343,7 @@
 				D1E7DE1E0000000000000007 /* JobQueueTests.swift */,
 				D1E2F3A4B5C6E527578EEB1D /* MOSSImportTests.swift */,
 				2340B1C297258701BAC3C463 /* ModelMergeTests.swift */,
+				9295660C99E15CE01E0E83E1 /* RunDefaultsTests.swift */,
 				0F780B8CE85BD9AA1C111BB8 /* HuggingFaceLinkTests.swift */,
 				026306C88E862992DD06EA78 /* SafetensorsMergeTests.swift */,
 				E17E00000000000000000004 /* InputEntryTests.swift */,
@@ -2113,6 +2116,7 @@
 				D1E7DE1E0000000000000008 /* JobQueueTests.swift in Sources */,
 				D1E2F3A4B5C682C98498EB8C /* MOSSImportTests.swift in Sources */,
 				BF8BCF281E1B9712A4DB22D1 /* ModelMergeTests.swift in Sources */,
+				3F829F82A1E5C82BAD2FC4D1 /* RunDefaultsTests.swift in Sources */,
 				875C44A9DAA4EC8A64DC691A /* HuggingFaceLinkTests.swift in Sources */,
 				5DF297A8ABBB463BBC570CF9 /* SafetensorsMergeTests.swift in Sources */,
 				E17E00000000000000000003 /* InputEntryTests.swift in Sources */,

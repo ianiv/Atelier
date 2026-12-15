@@ -9,7 +9,7 @@ struct InspectorView: View {
   @Environment(LayoutStore.self) private var layouts
   @Environment(\.undoManager) private var undoManager
   @State private var optionHeld = false
-  @AppStorage("changedExpanded") private var changedExpanded = true
+  @AppStorage("changedExpanded", store: RunDefaults.store) private var changedExpanded = true
   private var showAll: Bool { layouts.showAll || optionHeld }
   private var query: String { layouts.searchText.trimmingCharacters(in: .whitespaces) }
 

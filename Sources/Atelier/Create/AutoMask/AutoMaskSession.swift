@@ -131,9 +131,9 @@ final class AutoMaskSession {
 
   /// Which SAM 2.1 to use (Small unless picked otherwise). Changing it starts over: a selection
   /// is the model's (`setSize` makes that an undo step).
-  var size = UserDefaults.standard.string(forKey: AutoMaskSession.sizeKey).flatMap(SAMFiles.Size.init(rawValue:)) ?? .small {
+  var size = RunDefaults.store.string(forKey: AutoMaskSession.sizeKey).flatMap(SAMFiles.Size.init(rawValue:)) ?? .small {
     didSet {
-      UserDefaults.standard.set(size.rawValue, forKey: Self.sizeKey)
+      RunDefaults.set(size.rawValue, forKey: Self.sizeKey)
       reset()
     }
   }

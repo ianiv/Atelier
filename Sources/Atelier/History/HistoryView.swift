@@ -28,7 +28,7 @@ struct HistoryView: View {
   @State private var ratingFilter = RatingFilter.any
   /// Whether input entries (the canvas and moodboard before runs) are listed; shared with the
   /// Create strip.
-  @AppStorage(EntryBadge.showsEntriesKey) private var showsEntries = true
+  @AppStorage(EntryBadge.showsEntriesKey, store: RunDefaults.store) private var showsEntries = true
   @State private var pendingDelete: [HistoryItem]?
   @State private var deleteError: String?
   @State private var columns = 1
@@ -44,10 +44,10 @@ struct HistoryView: View {
   /// Export Video… is choosing how.
   @State private var exportingVideo: HistoryItem?
   @FocusState private var gridFocused: Bool
-  @AppStorage("historyLayout") private var layout = Layout.grid
+  @AppStorage("historyLayout", store: RunDefaults.store) private var layout = Layout.grid
   /// The grid's thumbnail width, in points. Cells stay this size and the column count follows,
   /// so every move of the slider shows; a stretching adaptive grid only changed at new columns.
-  @AppStorage("historyThumbnailSize") private var thumbnailSize = Self.defaultThumbnailSize
+  @AppStorage("historyThumbnailSize", store: RunDefaults.store) private var thumbnailSize = Self.defaultThumbnailSize
   /// The size when a pinch began.
   @State private var pinchStart: Double?
 

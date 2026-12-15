@@ -895,7 +895,7 @@ struct AgentSettingsView: View {
   @State private var portText = ""
   @State private var httpsPortText = ""
   @State private var showsToken = false
-  @AppStorage("agentClient") private var client = AgentClient.claudeCode
+  @AppStorage("agentClient", store: RunDefaults.store) private var client = AgentClient.claudeCode
   /// The address the setup below uses: this Mac's, or one of its network addresses.
   @State private var address = ""
   @State private var importingCertificate = false

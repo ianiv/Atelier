@@ -8,7 +8,7 @@ struct SizeButton: View {
   @State private var showing = false
   /// The aspect lock is a preference of this device, not a setting: presets, projects and other
   /// devices never carry it.
-  @AppStorage("sizeAspectLocked") private var aspectLocked = false
+  @AppStorage("sizeAspectLocked", store: RunDefaults.store) private var aspectLocked = false
   /// The locked ratio, kept here so it outlives the popover; see `SizePopover.lockedRatio`.
   @State private var lockedRatio: Double?
 

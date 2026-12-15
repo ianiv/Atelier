@@ -34,17 +34,17 @@ struct ColorMatchSheet: View {
   /// the match keeps to it. Nil for the whole image.
   var mask: CanvasMask?
   /// Last used, the amounts as fractions from 0 to 1. The one-click menu item doesn't read them.
-  @AppStorage("colorMatchTint") private var tint = 1.0
-  @AppStorage("colorMatchSaturation") private var saturation = 1.0
-  @AppStorage("colorMatchBrightness") private var brightness = 0.0
-  @AppStorage("colorMatchContrast") private var contrast = 0.0
+  @AppStorage("colorMatchTint", store: RunDefaults.store) private var tint = 1.0
+  @AppStorage("colorMatchSaturation", store: RunDefaults.store) private var saturation = 1.0
+  @AppStorage("colorMatchBrightness", store: RunDefaults.store) private var brightness = 0.0
+  @AppStorage("colorMatchContrast", store: RunDefaults.store) private var contrast = 0.0
   /// On here, though off for the one-click item: the sheet is where an edit that added or
   /// removed something gets matched, which is what it's for.
-  @AppStorage("colorMatchUnchangedOnly") private var unchangedOnly = true
-  @AppStorage("colorMatchCompareMode") private var compareMode = CompareMode.sideBySide
+  @AppStorage("colorMatchUnchangedOnly", store: RunDefaults.store) private var unchangedOnly = true
+  @AppStorage("colorMatchCompareMode", store: RunDefaults.store) private var compareMode = CompareMode.sideBySide
   /// With a mask: match the masked area to all the rest of the picture rather than to its edge
   /// (`ColorMatch.Options.maskWhole`).
-  @AppStorage("colorMatchMaskWhole") private var maskWhole = false
+  @AppStorage("colorMatchMaskWhole", store: RunDefaults.store) private var maskWhole = false
   /// The size the sheet opens at until it's been dragged to another, and the smallest it goes.
   static let defaultSize = CGSize(width: 1000, height: 800)
   static let minSize = CGSize(width: 640, height: 560)

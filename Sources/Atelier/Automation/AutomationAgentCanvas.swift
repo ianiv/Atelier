@@ -51,8 +51,8 @@ extension Automation {
   /// with original_history_step), after which the model, settings and prompt are put back.
   /// Prints PASS/FAIL lines.
   ///
-  /// The canvas tools' remembered settings, Merge into Image, the canvas mode, the moodboard and
-  /// the recent prompts are put back as they were when it ends.
+  /// The canvas tools' remembered settings, Merge into Image, the canvas mode and the moodboard
+  /// are put back as they were when it ends.
   ///
   ///   Atelier --agent-canvas-check --project NAME --input FILE [--subject-input FILE]
   ///           [--subject-point x,y] [--face-input FILE] [--edit-model M] [--edit-scale S]
@@ -62,7 +62,6 @@ extension Automation {
     let restoreCanvasSettings = keepCanvasSettings(model)
     let mergeBefore = model.mergeIntoImage, modeBefore = model.canvasMode
     let moodboardBefore = model.moodboard.items
-    let recentPromptsBefore = model.recentPrompts
     let storedBefore = ["mergeIntoImage", "canvasMode"].map { ($0, UserDefaults.standard.object(forKey: $0)) }
     let args = CommandLine.arguments
     func value(_ name: String) -> String? {
@@ -83,8 +82,6 @@ extension Automation {
         // Exactly as they were: a key that wasn't set stays unset (the app's default).
         for (key, value) in storedBefore { RunDefaults.set(value, forKey: key) }
         model.moodboard.replace(with: moodboardBefore.map { ($0.image, $0.weight) })
-        // Its own Generate presses would otherwise stay in ⌘↑'s list.
-        model.restoreRecentPrompts(recentPromptsBefore)
         print(failures == 0 ? "agent canvas check: all passed" : "agent canvas check: \(failures) failed")
         fflush(stdout)
         if args.contains("--quit") { AppLifecycle.quit() }

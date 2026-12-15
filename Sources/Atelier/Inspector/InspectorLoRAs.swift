@@ -271,7 +271,7 @@ struct LoRAPicker: View {
   var allUsed = false
   let pick: (ModelLibrary.LoRA) -> Void
   @State private var query = ""
-  @AppStorage("loraPickerShowAll") private var showAll = false
+  @AppStorage("loraPickerShowAll", store: RunDefaults.store) private var showAll = false
 
   var body: some View {
     let matching = query.isEmpty

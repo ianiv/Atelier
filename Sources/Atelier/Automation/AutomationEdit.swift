@@ -52,9 +52,8 @@ extension Automation {
   ///
   ///   Atelier --edit-screen-check --project NAME [--snapshot-dir DIR] [--quit]
   ///
-  /// Always pass a scratch `--project`: it adds steps to it. The screen's look, comparison mode,
-  /// the sidebar section and the Edit settings in UserDefaults are put back at the end (a
-  /// scripted run doesn't save them anyway).
+  /// Always pass a scratch `--project`: it adds steps to it. The screen's look, comparison mode
+  /// and the sidebar section are put back at the end; a scripted run saves no settings.
   ///
   ///   Atelier --grain-reference [FILE] --project NAME [--quit]
   ///
@@ -74,9 +73,7 @@ extension Automation {
         print("\(ok ? "PASS" : "FAIL") \(message)")
         fflush(stdout)
       }
-      // What the check changes on the screen, and the settings that keep it, as they are now.
-      let defaults = UserDefaults.standard
-      let storedKeys = ["editOptions", "editCompareMode", "editSession", AppSettings.embedsSettingsKey].map { ($0, defaults.object(forKey: $0)) }
+      // What the check changes on the screen, as it is now.
       let optionsBefore = editModel?.options, compareBefore = editModel?.compareMode, sectionBefore = navigation.section
       let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("Atelier edit check \(UUID().uuidString)")
       @MainActor func finish() {
@@ -86,8 +83,6 @@ extension Automation {
           if let compareBefore { edit.compareMode = compareBefore }
         }
         navigation.section = sectionBefore
-        // Exactly as they were: a key that wasn't set stays unset.
-        for (key, value) in storedKeys { defaults.set(value, forKey: key) }
         try? FileManager.default.removeItem(at: scratch)
         print(failures == 0 ? "edit screen check: all passed" : "edit screen check: \(failures) failed")
         fflush(stdout)
@@ -218,7 +213,7 @@ extension Automation {
       }
 
       // Export's metadata is the look at the start, though the look changes while it renders.
-      defaults.set(true, forKey: AppSettings.embedsSettingsKey)
+      RunDefaults.set(true, forKey: AppSettings.embedsSettingsKey)
       do {
         let atStart = edit.options
         let export = Task { try await edit.exportPNG() }

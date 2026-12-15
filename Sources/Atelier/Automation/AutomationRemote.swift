@@ -1271,14 +1271,12 @@ extension Automation {
           hostStyles.setThumbnail(Self.checkImage(), for: style.id)
         }
         host.styles = hostStyles
-        let saved = UserDefaults.standard.string(forKey: "stylesSource")
         await model.refreshRemoteStyles(server: record.id)
-        UserDefaults.standard.set(record.id.uuidString, forKey: "stylesSource")
+        RunDefaults.set(record.id.uuidString, forKey: "stylesSource")
         navigation.section = .styles
         try? await Task.sleep(for: .seconds(2))
         shot("styles-server.png")
         await capture("styles-server-window", window: AutomationWindows.mainWindowNumber)
-        UserDefaults.standard.set(saved, forKey: "stylesSource")
         navigation.section = .create
       }
 

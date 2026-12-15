@@ -47,12 +47,13 @@ extension Automation {
         fflush(stdout)
       }
       // What the sheet last used, set away from the defaults for the run: the one-click match
-      // mustn't read them. They go in the launch arguments' domain, which is read ahead of the
-      // saved values and is never saved itself, so the user's own are untouched however the run
-      // ends, a crash included.
+      // mustn't read them. A scripted run's settings are never saved (`RunDefaults`), so the
+      // user's own are untouched however the run ends, a crash included.
       let defaults = UserDefaults.standard
-      let launchValues = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
-      var runValues = launchValues
+      var runValues: [String: Any] = [:]
+      func setRunValues() {
+        for (key, value) in runValues { RunDefaults.set(value, forKey: key) }
+      }
       for key in ["colorMatchTint", "colorMatchSaturation", "colorMatchBrightness", "colorMatchContrast"] { runValues[key] = 0.5 }
       runValues["colorMatchUnchangedOnly"] = true
       runValues["colorMatchCompareMode"] = ColorMatchSheet.CompareMode.sideBySide.rawValue
@@ -60,7 +61,7 @@ extension Automation {
       let sizeKeys = [RememberedSheetSize.widthKey(ColorMatchSheet.sizeKey), RememberedSheetSize.heightKey(ColorMatchSheet.sizeKey)]
       runValues[sizeKeys[0]] = Double(ColorMatchSheet.defaultSize.width)
       runValues[sizeKeys[1]] = Double(ColorMatchSheet.defaultSize.height)
-      defaults.setVolatileDomain(runValues, forName: UserDefaults.argumentDomain)
+      setRunValues()
       /// What the settings file holds for the sheet's size, which the run must leave as it is.
       func savedSize() -> [Double?] {
         let saved = Bundle.main.bundleIdentifier.flatMap { defaults.persistentDomain(forName: $0) } ?? [:]
@@ -68,7 +69,6 @@ extension Automation {
       }
       let savedSizeBefore = savedSize()
       @MainActor func finish() {
-        defaults.setVolatileDomain(launchValues, forName: UserDefaults.argumentDomain)
         print(failures == 0 ? "color match check: all passed" : "color match check: \(failures) failed")
         fflush(stdout)
         if args.contains("--quit") { AppLifecycle.quit() }
@@ -355,7 +355,7 @@ extension Automation {
             model.colorMatchSheetItem = nil
             try? await Task.sleep(for: .seconds(1))
             runValues["colorMatchCompareMode"] = mode.rawValue
-            defaults.setVolatileDomain(runValues, forName: UserDefaults.argumentDomain)
+            setRunValues()
             model.colorMatchSheetItem = edit
           }
           // Once its preview is drawn.
@@ -380,7 +380,7 @@ extension Automation {
         try? await Task.sleep(for: .seconds(1))
         runValues[sizeKeys[0]] = Double(size.width)
         runValues[sizeKeys[1]] = Double(size.height)
-        defaults.setVolatileDomain(runValues, forName: UserDefaults.argumentDomain)
+        setRunValues()
         model.colorMatchSheetItem = edit
         try? await Task.sleep(for: .seconds(2))
         return AutomationWindows.sheetSize
@@ -410,7 +410,7 @@ extension Automation {
             && (expected.height <= room.height || expected.height == ColorMatchSheet.minSize.height),
           "a remembered size larger than the screen (\(text(huge)) on \(text(screen))) opens fitted to it: \(text(opened))")
         check(
-          defaults.double(forKey: sizeKeys[0]) == Double(huge.width) && defaults.double(forKey: sizeKeys[1]) == Double(huge.height),
+          RunDefaults.store.double(forKey: sizeKeys[0]) == Double(huge.width) && RunDefaults.store.double(forKey: sizeKeys[1]) == Double(huge.height),
           "and the remembered size is still what it was")
       } else {
         print("skipped: no screen to fit the sheet to")

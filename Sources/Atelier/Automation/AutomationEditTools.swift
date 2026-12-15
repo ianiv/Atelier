@@ -3,21 +3,17 @@ import CoreGraphics
 import Foundation
 
 extension Automation {
-  /// What the Edit screen's tool checks change on the screen and in UserDefaults, as they are now;
-  /// the closure puts them back exactly (a key that wasn't set stays unset), as
-  /// `keepCanvasSettings` does for the Create canvas. Scripted runs share the user's UserDefaults.
+  /// What the Edit screen's tool checks change on the screen, as it is now; the closure puts it
+  /// back, as `keepCanvasSettings` does for the Create canvas. Settings a scripted run writes are
+  /// never saved (`RunDefaults`).
   static func keepEditSettings(_ edit: EditModel) -> @MainActor () -> Void {
     let tool = edit.tool, compareMode = edit.compareMode, options = edit.options, healBrushSize = edit.healBrushSize
-    let defaults = UserDefaults.standard
-    let stored = ["editOptions", "editCompareMode", "editSession", EditModel.healBrushSizeKey, AppSettings.embedsSettingsKey]
-      .map { ($0, defaults.object(forKey: $0)) }
     return {
       edit.tool = tool
       edit.reset()
       edit.options = options
       edit.compareMode = compareMode
       edit.healBrushSize = healBrushSize
-      for (key, value) in stored { defaults.set(value, forKey: key) }
     }
   }
 
@@ -62,8 +58,8 @@ extension Automation {
   ///
   ///   Atelier --edit-tools-check --project NAME [--quit]
   ///
-  /// Always pass a scratch `--project`: it adds steps to it. The Edit screen's tool, comparison,
-  /// look and the Edit settings in UserDefaults are put back at the end (`keepEditSettings`).
+  /// Always pass a scratch `--project`: it adds steps to it. The Edit screen's tool, comparison
+  /// and look are put back at the end (`keepEditSettings`); a scripted run saves no settings.
   static func editToolsCheck(_ model: CreateModel, navigation: Navigation, presets: PresetStore) {
     let args = CommandLine.arguments
     Task { @MainActor in
