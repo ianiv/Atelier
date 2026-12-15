@@ -18,7 +18,11 @@ struct ModelRewriteGuardTests {
   @Test func onlyAPlainStoreOutsideTemporaryFoldersIsRefused() {
     #expect(ModelRewriteGuard.wouldRewrite(Self.unsafe))
     var state = Self.unsafe
+    // `makeExternalData` would create it.
     state.exists = false
+    state.isSQLite = false
+    #expect(ModelRewriteGuard.wouldRewrite(state))
+    state.isTemporary = true
     #expect(!ModelRewriteGuard.wouldRewrite(state))
     state = Self.unsafe
     state.isTemporary = true
@@ -81,7 +85,9 @@ struct ModelRewriteGuardTests {
     try Data(repeating: 7, count: 64).write(to: URL(fileURLWithPath: other))
     #expect(!ModelRewriteGuard.wouldRewrite(ModelRewriteGuard.state(of: other, isTemporary: outside)))
     let missing = folder.appendingPathComponent("missing.ckpt").path
-    #expect(!ModelRewriteGuard.wouldRewrite(ModelRewriteGuard.state(of: missing, isTemporary: outside)))
+    #expect(ModelRewriteGuard.wouldRewrite(ModelRewriteGuard.state(of: missing, isTemporary: outside)))
+    #expect(!ModelRewriteGuard.wouldRewrite(ModelRewriteGuard.state(of: missing)))
+    #expect(ModelRewriteGuard.refusal(missing, exists: false).contains("isn't there"))
   }
 
   /// As `LocalImageGenerator` names them for FLUX.1 [schnell]: the text encoder its encoder
@@ -134,6 +140,16 @@ struct ModelRewriteGuardTests {
     for part in [ModelRewriteGuard.Part.textEncoder, .autoencoder, .control, .diffusionMapping] {
       #expect(!ModelRewriteGuard.loadsOnDemand(part, version: .zImage, scale: scale, jit: .never, is8BitModel: false))
     }
+  }
+
+  /// With JIT Weights Loading off, a partial offload still takes the model by the device's memory
+  /// (`externalOnDemandPartially`): MiniMax H3 Image's at 24 to 31 GB, not above; Z Image's not at 24 to 31 GB.
+  @Test func partialOffloadTakesTheModel() {
+    let scale = DeviceCapability.Scale(widthScale: 16, heightScale: 16)
+    #expect(ModelRewriteGuard.loadsOnDemand(.model, version: .minimaxH3Image, scale: scale, jit: .never, is8BitModel: false, memoryCapacity: .high))
+    #expect(!ModelRewriteGuard.loadsOnDemand(.model, version: .minimaxH3Image, scale: scale, jit: .never, is8BitModel: false, memoryCapacity: .veryHigh))
+    #expect(!ModelRewriteGuard.loadsOnDemand(.model, version: .zImage, scale: scale, jit: .never, is8BitModel: false, memoryCapacity: .high))
+    #expect(!ModelRewriteGuard.loadsOnDemand(.autoencoder, version: .minimaxH3Image, scale: scale, jit: .never, is8BitModel: false, memoryCapacity: .high))
   }
 
   @Test func stampsSeeChangedNewAndGoneModelFiles() throws {

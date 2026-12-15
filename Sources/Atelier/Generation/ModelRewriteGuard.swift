@@ -16,8 +16,8 @@ import Synchronization
 /// encoder, the controls, the VAEs and the diffusion mapping when it loads them on demand. It
 /// passes over a file whose weights are already mostly in `-tensordata`
 /// (`TensorData.externalStoreExists`) and trailer stores (`DynamicGraph.Store.isTrailerStore`),
-/// which are read only. A scripted run refuses to load any other such file outside a temporary
-/// folder, before the engine sees it.
+/// which are read only, and makes a store where a file is missing. A scripted run refuses to load
+/// any file outside a temporary folder that would be rewritten or made, before the engine sees it.
 nonisolated enum ModelRewriteGuard {
   /// What decides whether a load can rewrite a file.
   struct FileState: Equatable {
@@ -28,10 +28,13 @@ nonisolated enum ModelRewriteGuard {
     var hasExternalStore: Bool
   }
 
-  /// Whether the engine's first load of the file would rewrite it in a folder a scripted run must
-  /// leave alone. A file that isn't there can't be rewritten, nor anything but a SQLite store.
+  /// Whether the engine's first load of the file would write it in a folder a scripted run must
+  /// leave alone: rewrite a SQLite store, or make one where there's no file (`makeExternalData`
+  /// opens the path writable, which creates it). Any other file it leaves alone.
   static func wouldRewrite(_ state: FileState) -> Bool {
-    state.exists && !state.isTemporary && state.isSQLite && !state.isTrailerStore && !state.hasExternalStore
+    guard !state.isTemporary else { return false }
+    guard state.exists else { return true }
+    return state.isSQLite && !state.isTrailerStore && !state.hasExternalStore
   }
 
   static func state(of path: String, isTemporary: (String) -> Bool = ScratchFolders.isTemporary) -> FileState {
@@ -67,12 +70,13 @@ nonisolated enum ModelRewriteGuard {
   /// Whether a run loads `part` on demand, which first moves its weights into `-tensordata`:
   /// `ModelPreloader.externalOnDemand` with JIT Weights Loading at `jit`, and for the model, its
   /// stage models and the refiner `externalOnDemandPartially` too (`LocalImageGenerator`'s
-  /// `generateTextOnly`). `is8BitModel` as the generator passes it for the model.
+  /// `generateTextOnly`). `is8BitModel` as the generator passes it, which it does for the model only.
   static func loadsOnDemand(
-    _ part: Part, version: ModelVersion, scale: DeviceCapability.Scale, jit: JITWeightsLoading, is8BitModel: Bool
+    _ part: Part, version: ModelVersion, scale: DeviceCapability.Scale, jit: JITWeightsLoading, is8BitModel: Bool,
+    memoryCapacity: MemoryCapacity = DeviceCapability.memoryCapacity
   ) -> Bool {
     func device(force: Bool) -> Bool {
-      DeviceCapability.externalOnDemand(version: version, scale: scale, force: force, is8BitModel: is8BitModel)
+      DeviceCapability.externalOnDemand(version: version, scale: scale, force: force, is8BitModel: part == .model && is8BitModel)
     }
     let onDemand: Bool
     switch jit {
@@ -102,7 +106,7 @@ nonisolated enum ModelRewriteGuard {
     }
     guard part == .model, !onDemand else { return onDemand }
     return externalOnDemandPartially(
-      version: version, memoryCapacity: DeviceCapability.memoryCapacity, externalOnDemand: false,
+      version: version, memoryCapacity: memoryCapacity, externalOnDemand: false,
       isPartialOffloadPreferred: jit == .alwaysPartially)
   }
 
@@ -156,7 +160,7 @@ nonisolated enum ModelRewriteGuard {
     var files: [String] = []
     if onDemand(.model) {
       files += [model] + ModelZoo.stageModelsForModel(model)
-      if let refiner { files.append(refiner) }
+      if let refiner, refiner != model, isDownloaded(refiner) { files.append(refiner) }
     }
     let textEncoders =
       [ModelZoo.textEncoderForModel(model).flatMap { isDownloaded($0) ? $0 : nil } ?? ImageGeneratorUtils.defaultTextEncoder]
@@ -189,27 +193,36 @@ nonisolated enum ModelRewriteGuard {
     ).map { ModelZoo.filePathForModelDownloaded($0) }
   }
 
-  static func refusal(_ path: String) -> String {
+  static func refusal(_ path: String, exists: Bool = true) -> String {
     let name = (path as NSString).lastPathComponent
+    guard exists else {
+      return "FAIL scripted run: refusing to load \(path): it isn't there, and the engine would create it as it loads it. "
+        + "Install it, or run with a temporary models folder (-modelsDirectory or -additionalModelsDirectories). Nothing was loaded."
+    }
     return "FAIL scripted run: refusing to load \(path): the engine would rewrite it on its first load, moving its weights into \(name)-tensordata. "
       + "Load the model once in Atelier, or run on a copy in a temporary models folder (-modelsDirectory or -additionalModelsDirectories). Nothing was loaded."
   }
 
   /// In a scripted run, ends the run (status 2) before the engine loads any of `paths` when it
-  /// would rewrite one of them.
-  static func refuseRewritesInScriptedRun(_ paths: [String]) {
+  /// would write one of them. `paths` is worked out only in a scripted run.
+  static func refuseRewritesInScriptedRun(_ paths: @autoclosure () -> [String]) {
     guard Automation.isRequested else { return }
-    let refused = refused(paths)
+    let refused = refused(paths())
     guard !refused.isEmpty else { return }
-    for path in refused { print(refusal(path)) }
+    for path in refused { print(refusal(path, exists: FileManager.default.fileExists(atPath: path))) }
     fflush(stdout)
+    // Nothing was loaded, so the exit check has nothing to report.
+    ModelFileStamps.reportsUnchanged(false)
     exit(2)
   }
 }
 
 /// The size and date of every model file in the models folders outside a temporary folder, taken
-/// when a scripted run starts and compared when it exits: anything that loaded or wrote a model
-/// file there is reported (`FAIL model file changed`) and the run exits with status 1. Stats only.
+/// when a scripted run starts and compared when it exits (`exit`, which quitting also calls): a
+/// change to any of them, by the run or by anything else writing there meanwhile (Atelier or Draw
+/// Things open, a download), is reported (`FAIL model file changed during the run`) and the run
+/// exits with status 1. A crash, a signal (a timeout's SIGTERM) or `_exit` skips the check. Stats
+/// only.
 nonisolated enum ModelFileStamps {
   struct Stamp: Equatable {
     var size: Int64
@@ -257,6 +270,12 @@ nonisolated enum ModelFileStamps {
   }
 
   private static let watched = Mutex<(folders: [String], stamps: [String: Stamp])?>(nil)
+  private static let printsUnchanged = Atomic<Bool>(true)
+
+  /// Whether the exit check says so when nothing changed (a FAIL is always printed).
+  static func reportsUnchanged(_ reports: Bool) {
+    printsUnchanged.store(reports, ordering: .relaxed)
+  }
 
   /// Stamps the files in `folders` (those outside a temporary folder) and compares them at exit.
   /// Called once a run.
@@ -271,11 +290,13 @@ nonisolated enum ModelFileStamps {
     guard let (folders, before) = watched.withLock({ $0 }) else { return }
     let changed = changes(from: before, to: take(in: folders))
     guard !changed.isEmpty else {
-      print("PASS model files unchanged (\(before.count) files in \(folders.count) models folders)")
-      fflush(stdout)
+      if printsUnchanged.load(ordering: .relaxed) {
+        print("PASS model files unchanged (\(before.count) files in \(folders.count) models folders)")
+        fflush(stdout)
+      }
       return
     }
-    for path in changed { print("FAIL model file changed: \(path)") }
+    for path in changed { print("FAIL model file changed during the run: \(path)") }
     fflush(stdout)
     // Status 1 whatever the run's own was; `_exit`, as `exit` can't be called again from here.
     _exit(1)
