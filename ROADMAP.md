@@ -12,6 +12,10 @@ Planned work that isn't built yet. Items marked **User request** or **User-repor
 - **Up to three reference videos (H3 Ref2VA).** **User request.** The model takes up to 3 clips as `<Video 1>`–`<Video 3>` (2–15 s each, ≤ 15 s in total, ≤ 12 reference files overall); today only the canvas clip goes in, as `<Video 1>`. Needs an engine change: the port reads a reference clip only from the canvas tensor, so moodboard clips would go in as further videos, each with its own length, 24 fps resampling, 17n+5 snap and `resolve_canvas_size` canvas, placed on the clock before the target like the first. Then: video entries on the moodboard (imported media and History clips), labels, the refusal rules per clip, SavedQueue / remote / agent plumbing, docs.
 - **Video plus audio references.** **User request.** Atelier refuses a reference clip together with an audio input, copying the engine CLI. MiniMax's pipeline accepts both: the clip's own soundtrack (or another file) goes in as `<Audio N>`, which an edit that keeps the original sound needs. Check what the engine port does with a canvas clip and an audio tensor together, lift the refusal once it works, and offer the clip's own soundtrack as the audio reference. Related exactness gaps from the same comparison: frames go to the text encoder as images, not video tokens, and are resized bilinear, not Lanczos.
 
+## Inspector
+
+- **Paste Settings changes only what the JSON names.** **User request.** Users paste partial Draw Things configurations, such as LoRA-only JSON to swap character or style LoRAs, and expect every other setting to stay as it is, which is what Draw Things does. Atelier's `CreateModel.paste` applies the pasted dump on top of `recommended` (the model's defaults plus its default preset), so every setting the JSON leaves out goes back to the default. Paste should change only the settings in the clipboard, whatever they are, and leave every other setting as it is, including when the pasted model switches models (`pendingSettings`). Load Settings from Image is different: it keeps loading every setting the image carries, so it must stop sharing Paste's path where they'd diverge (its doc comment says it works like Paste Settings). Presets stay as they are.
+
 ## Canvas
 
 - **Select by description.** Type what you want selected ("the red car", "her hair") and Segment Anything selects it. The Select tool had a placeholder **Select:** text field for this, removed in 6423498 because the feature was never finished.
@@ -26,6 +30,11 @@ Planned work that isn't built yet. Items marked **User request** or **User-repor
 ## Projects
 
 - **Configurable projects folder.** Projects always live in `~/Pictures/Atelier/Projects/`. Let Settings choose the folder, like the models folder. Decide what happens to the projects already there (move them, or leave them and just switch), and handle a folder that goes missing (an unmounted external drive). The current project, session state and queued jobs, which name projects, must follow the change. On iPad the folder needs a security-scoped bookmark.
+
+## Agents (MCP)
+
+- **Agents can switch the open project.** Agents work in the open project and can't change it: `list_history`, `history_step` and the Create screen tools all mean the current project, and only `get_image` (with `job_id`) looks in others. Add tools to list projects and to open one (`HistoryStore.open`), as choosing a project in the app does. Decide what happens to queued and running jobs (they stay pinned to the project they were queued in) and to the Create screen's canvas and moodboard, and whether an agent can also create a project.
+- **Agents can rate images.** `list_history` reports each step's star rating, but nothing sets it. Add a tool (or an argument on an existing one) taking `history_step`, or several, and 0–5 stars, through `HistoryStore.setRating` like the History screen's Rating menu. Steps by `history_step` can be ambiguous (see Known failures: Agent tools can pick the wrong step).
 
 ## Samplers
 
