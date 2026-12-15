@@ -6,8 +6,8 @@ import Testing
 
 /// How agents name History steps (`AgentStepName`, `AgentStepLookup`): a number names a step only
 /// while no other step has it, a step_id (the step's tensor) names one step through forks and
-/// deletes, and a number naming several steps is refused with each one's step_id.
-@Suite(.tags(.smoke))
+/// deletes, and a number naming several steps is refused with each one's step_id; a step_id
+/// several steps share is refused with each one's number.
 struct AgentStepLookupTests {
   private static func folder() throws -> URL {
     let folder = FileManager.default.temporaryDirectory.appending(path: "AgentStepLookupTests-\(UUID().uuidString)")
@@ -89,9 +89,9 @@ struct AgentStepLookupTests {
     #expect(gone.contains("No step with step_id \(middle.tensorId) in “Delete”"))
   }
 
-  /// Two steps with one tensor (a Draw Things project can have them): the step_id finds the
-  /// newest, as `HistoryStore.item(tensorId:)` does.
-  @Test func aSharedTensorFindsTheNewest() async throws {
+  /// Two steps with one tensor (a Draw Things project can have them): the step_id is refused,
+  /// listing both by number, and each number still names its own.
+  @Test func aSharedTensorIsRefused() async throws {
     let folder = try Self.folder()
     defer { try? FileManager.default.removeItem(at: folder) }
     let project = Project(url: folder.appending(path: "Twice.sqlite3"))
@@ -102,8 +102,11 @@ struct AgentStepLookupTests {
     var copy = try #require(items.last)
     copy.tensorId = next.tensorId
     let lookup = AgentStepLookup(items: [items[0], copy], projectName: "Twice")
-    let found = try lookup.resolve(.id(next.tensorId))
-    #expect(found.id == items[0].id)
+    let refusal = try #require(Self.message { try lookup.resolve(.id(next.tensorId)) })
+    #expect(refusal.contains("step_id \(next.tensorId) in “Twice” is 2 steps"))
+    #expect(refusal.contains("- history_step \(items[0].id.logicalTime): image"))
+    #expect(refusal.contains("- history_step \(copy.id.logicalTime): image"))
+    #expect(try lookup.resolve(.number(Int(copy.id.logicalTime))).id == copy.id)
   }
 
   @Test func unknownStepsAreRefused() {

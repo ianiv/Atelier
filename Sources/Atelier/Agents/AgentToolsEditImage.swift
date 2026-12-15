@@ -16,6 +16,8 @@ nonisolated struct CanvasEditArguments: Sendable {
   struct Reference: Equatable, Sendable {
     var source: Source
     var weight: Float
+    /// What messages call a History step's argument: its place in `reference_images`.
+    var label = "history_step"
   }
 
   /// `mask.select`: what `auto_mask` takes, on the image being edited.
@@ -208,12 +210,14 @@ nonisolated struct CanvasEditArguments: Sendable {
     return try entries.enumerated().compactMap { index, entry -> Reference? in
       let object = entry as? [String: Any]
       let path = (entry as? String) ?? (object?["image"] as? String)
-      let step = try AgentStepName.parse(object, "history_step", label: "reference_images[\(index + 1)].history_step")
+      let label = "reference_images[\(index + 1)].history_step"
+      let step = try AgentStepName.parse(object, "history_step", label: label)
       guard (path == nil) != (step == nil) else { throw problem }
       let weight = Float(AgentTools.double(object?["weight"]) ?? 1)
       // As generate: a weight of 0 leaves the image out.
       guard weight > 0 else { return nil }
-      return Reference(source: path.map(Source.image) ?? step.map(Source.historyStep) ?? .image(""), weight: min(weight, 1))
+      return Reference(
+        source: path.map(Source.image) ?? step.map(Source.historyStep) ?? .image(""), weight: min(weight, 1), label: step == nil ? "history_step" : label)
     }
   }
 }
@@ -363,14 +367,16 @@ extension AgentTools {
 
   /// An image named by a caller, at its own size. A History step is one of `project`'s, the
   /// project the call started in: the steps of another opened since have other numbers.
-  private func sourceImage(_ source: CanvasEditArguments.Source, in project: Project) async throws -> (image: CGImage, item: HistoryItem?) {
+  private func sourceImage(
+    _ source: CanvasEditArguments.Source, label: String = "history_step", in project: Project
+  ) async throws -> (image: CGImage, item: HistoryItem?) {
     switch source {
     case .image(let path): return (try await Self.loadedImage(path), nil)
     case .historyStep(let name):
       guard create.history.project === project else {
         throw ToolError("Another project was opened while edit_image was reading its images, so its history steps are no longer the ones meant. Call edit_image again.")
       }
-      let item = try resolveStep(name)
+      let item = try resolveStep(name, label: label)
       let number = item.id.logicalTime
       guard !item.isVideo else { throw ToolError("History step \(number) is a video; edit_image takes images.") }
       guard item.hasImage, let image = await create.history.image(for: item) else {
@@ -493,7 +499,7 @@ extension AgentTools {
     // Reference images, as the moodboard holds them.
     var references: [GenerationEngine.Reference] = []
     for reference in parsed.references {
-      let image = try await sourceImage(reference.source, in: project).image
+      let image = try await sourceImage(reference.source, label: reference.label, in: project).image
       references.append(.init(image: await Self.reference(image, maxSide: Moodboard.maxSide), weight: reference.weight))
     }
 

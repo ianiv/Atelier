@@ -71,8 +71,9 @@ struct CanvasEditArgumentsTests {
     #expect(
       parsed.references == [
         .init(source: .image("/tmp/a.png"), weight: 1), .init(source: .image("/tmp/b.png"), weight: 0.5),
-        .init(source: .historyStep(.number(9)), weight: 1), .init(source: .historyStep(.number(4)), weight: 1),
-        .init(source: .historyStep(.id(123_456_789)), weight: 1),
+        .init(source: .historyStep(.number(9)), weight: 1, label: "reference_images[3].history_step"),
+        .init(source: .historyStep(.number(4)), weight: 1, label: "reference_images[5].history_step"),
+        .init(source: .historyStep(.id(123_456_789)), weight: 1, label: "reference_images[6].history_step"),
       ])
     #expect(Self.message(["reference_images": [["weight": 1]]]).contains("Each reference image"))
     #expect(Self.message(["reference_images": [["image": "/a.png", "history_step": 2]]]).contains("Each reference image"))

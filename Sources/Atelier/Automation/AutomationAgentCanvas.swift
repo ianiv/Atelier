@@ -885,7 +885,7 @@ extension Automation {
       // From a file: the whole image at the frame's size, masked.
       do {
         var arguments = editArguments
-        arguments["history_step"] = nil
+        arguments["history_step_id"] = nil
         arguments["region"] = nil
         arguments["image"] = path
         arguments["mask"] = ["shapes": [rectShape]]

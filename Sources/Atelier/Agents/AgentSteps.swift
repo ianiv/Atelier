@@ -73,11 +73,13 @@ nonisolated struct AgentStepLookup {
   func resolve(_ name: AgentStepName, label: String = "history_step") throws -> HistoryItem {
     switch name {
     case .id(let id):
-      // The newest, as `HistoryStore.item(tensorId:)`: a Draw Things project can hold two steps with one tensor.
-      guard let found = items.first(where: { $0.tensorId == id }) else {
+      let matches = items.filter { $0.tensorId == id }
+      guard let found = matches.first else {
         throw AgentTools.ToolError(
           "No step with step_id \(id) in “\(projectName)”: it was deleted, or it's in another project. See list_history.")
       }
+      // A Draw Things project can hold one image at several steps.
+      guard matches.count == 1 else { throw AgentTools.ToolError(sharedID(id, matches, label: label)) }
       return found
     case .number(let number):
       let matches = items.filter { $0.id.logicalTime == number }
@@ -91,18 +93,29 @@ nonisolated struct AgentStepLookup {
 
   /// Why a number that names several steps is refused, with each one's step_id.
   func ambiguity(_ number: Int, _ matches: [HistoryItem], label: String) -> String {
-    let lines = matches.map { item -> String in
-      var line = "step_id \(item.tensorId): \(Self.kind(of: item))"
-      let prompt = Self.shortened(item.sidecar.prompt)
-      if !item.isEntry, !prompt.isEmpty { line += ", “\(prompt)”" }
-      let marks = [onCanvas.contains(item.tensorId) ? "on the canvas" : nil, currentLine.contains(item.tensorId) ? "on the current line" : nil]
-        .compactMap(\.self)
-      if !marks.isEmpty { line += " (\(marks.joined(separator: ", ")))" }
-      return "- " + line
-    }
+    let lines = matches.map { "- step_id \($0.tensorId): \(describe($0))" }
     return
       "History step \(number) in “\(projectName)” is \(matches.count) steps on different branches (a branch shares its siblings' step numbers). Pass `\(AgentStepName.idKey(label))` instead, with the step_id of the one you mean, newest first:\n"
       + lines.joined(separator: "\n")
+  }
+
+  /// Why a step_id that several steps share is refused, with each one's number.
+  func sharedID(_ id: Int64, _ matches: [HistoryItem], label: String) -> String {
+    let lines = matches.map { "- history_step \($0.id.logicalTime): \(describe($0))" }
+    return
+      "step_id \(id) in “\(projectName)” is \(matches.count) steps (the project holds one image at each). Pass `\(label)` instead, with the number of the one you mean, newest first:\n"
+      + lines.joined(separator: "\n")
+  }
+
+  /// A step for a refusal: what it is, the start of its prompt, and where it is.
+  private func describe(_ item: HistoryItem) -> String {
+    var line = Self.kind(of: item)
+    let prompt = Self.shortened(item.sidecar.prompt)
+    if !item.isEntry, !prompt.isEmpty { line += ", “\(prompt)”" }
+    let marks = [onCanvas.contains(item.tensorId) ? "on the canvas" : nil, currentLine.contains(item.tensorId) ? "on the current line" : nil]
+      .compactMap(\.self)
+    if !marks.isEmpty { line += " (\(marks.joined(separator: ", ")))" }
+    return line
   }
 
   /// What list_history calls a step.

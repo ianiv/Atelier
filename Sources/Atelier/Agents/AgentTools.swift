@@ -1020,13 +1020,15 @@ final class AgentTools {
     _ value: Any?, video: VideoModel?, configuration: PipelineConfiguration, request: GenerationEngine.Request
   ) throws -> [(reference: ReferenceVideo, item: HistoryItem)] {
     guard let value, !(value is NSNull) else { return [] }
+    let isList = value is [Any]
     let list = (value as? [Any]) ?? [value]
     guard !list.isEmpty else { throw ToolError("`reference_video` is {\"history_step\": N} (or {\"history_step_id\": ID}) or a list of them.") }
     if list.count > Ref2VAReferences.maximumClips {
       throw ToolError("MiniMax H3 Ref2VA takes at most \(Ref2VAReferences.maximumClips) reference videos; `reference_video` lists \(list.count).")
     }
-    return try list.map { entry in
-      let reference = try referenceVideo(entry, video: video, configuration: configuration, request: request)
+    return try list.enumerated().map { index, entry in
+      let label = isList ? "reference_video[\(index + 1)].history_step" : "reference_video.history_step"
+      let reference = try referenceVideo(entry, label: label, video: video, configuration: configuration, request: request)
       guard let id = reference.sourceTensorId, let item = create.history.item(tensorId: id) else {
         throw ToolError("A reference_video's step is no longer in the project.")
       }
@@ -1074,9 +1076,9 @@ final class AgentTools {
   /// Ref2VA, refused with the reason the Create screen gives (`ReferenceVideo.problem`), in the
   /// arguments' own words. Its frames are read when the job starts (`CreateModel.run`).
   private func referenceVideo(
-    _ value: Any, video: VideoModel?, configuration: PipelineConfiguration, request: GenerationEngine.Request
+    _ value: Any, label: String, video: VideoModel?, configuration: PipelineConfiguration, request: GenerationEngine.Request
   ) throws -> ReferenceVideo {
-    guard let object = value as? [String: Any], try AgentStepName.parse(object, "history_step", label: "reference_video.history_step") != nil else {
+    guard let object = value as? [String: Any], try AgentStepName.parse(object, "history_step", label: label) != nil else {
       throw ToolError("`reference_video` is {\"history_step\": N} or {\"history_step_id\": ID}, a video step (see list_history).")
     }
     guard let video, video.takesReferences else {
@@ -1091,7 +1093,7 @@ final class AgentTools {
     if configuration.numFrames < ReferenceVideo.minimumFrames {
       throw ToolError("reference_video needs num_frames of \(ReferenceVideo.minimumFrames) or more (this run makes \(configuration.numFrames)).")
     }
-    let item = try historyItem(object, label: "reference_video.history_step", canvas: false)
+    let item = try historyItem(object, label: label, canvas: false)
     guard let clip = item.clip else {
       throw ToolError("History step \(item.id.logicalTime) is an image, not a video. See list_history.")
     }
@@ -3069,16 +3071,18 @@ final class AgentTools {
   private func referenceImage(_ arguments: [String: Any], pathName: String, stepName: String) async throws -> (
     image: CGImage, name: String, tensorId: Int64?
   )? {
-    let path = arguments[pathName]
-    if path != nil, arguments[stepName] != nil || arguments[AgentStepName.idKey(stepName)] != nil {
-      throw ToolError("Pass `\(pathName)` or `\(stepName)`, not both.")
+    let path = arguments[pathName].flatMap { $0 is NSNull ? nil : $0 }
+    let step = try AgentStepName.parse(arguments, stepName)
+    if path != nil, step != nil {
+      throw ToolError("Pass `\(pathName)` or `\(stepName)` (or `\(AgentStepName.idKey(stepName))`), not both.")
     }
     if let path {
       guard let path = path as? String, !path.isEmpty else { throw ToolError("`\(pathName)` is an image file's path.") }
       let image = try Self.loadImage(path)
       return (image, URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent, nil)
     }
-    guard let item = try namedStep(arguments, stepName) else { return nil }
+    guard let step else { return nil }
+    let item = try resolveStep(step, label: stepName)
     // A sketch with its strokes (`Project.image(for:)`), kept as an image: its tensor is the blank base.
     guard !item.isVideo, let tensorId = item.imageTensorId,
           let image = await create.history.project.read({ $0.image(for: item) })
