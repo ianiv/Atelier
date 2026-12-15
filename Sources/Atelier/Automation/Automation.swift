@@ -139,8 +139,20 @@ enum Automation {
   /// Opens the Settings window, set once a window is up (`openSettings` comes from a view).
   static var openSettingsWindow: (() -> Void)?
 
-  /// Whether this launch is a scripted run (any of the flags `runIfRequested` acts on).
+  /// Whether this launch is a scripted run (any of the flags `runIfRequested` acts on), or the unit
+  /// tests'.
   nonisolated static var isRequested: Bool {
+    // The unit tests run inside the app. Like a scripted run, that leaves the user's data alone: no
+    // cleanup at launch, no saving the session or queue.
+    let environment = ProcessInfo.processInfo.environment
+    if ["ATELIER_UNIT_TESTS", "XCTestConfigurationFilePath", "XCTestBundlePath"].contains(where: { environment[$0] != nil }) {
+      return true
+    }
+    return hasScriptedRunFlag
+  }
+
+  /// Whether the command line asks for a scripted run.
+  nonisolated static var hasScriptedRunFlag: Bool {
     let flags = [
       "--show", "--resize-bench", "--inspector-check", "--library-check", "--project-check",
       "--reuse", "--generate", "--ux-check", "--edit-input-check", "--refine-check", "--agent-canvas-check", "--agent-net-check", "--agent-skills-check",
@@ -154,12 +166,6 @@ enum Automation {
       "--input-entries-check", "--entries-freeze-check", "--tab-switch-bench", "--delete-project-check", "--compact-check", "--project-pin-check",
       "--paint-check", "--edit-screen-check", "--edit-tools-check", "--grain-reference", "--edit-render-bench", "--edit-ui-bench",
     ]
-    // The unit tests run inside the app. Like a scripted run, that leaves the user's data alone: no
-    // cleanup at launch, no saving the session or queue.
-    let environment = ProcessInfo.processInfo.environment
-    if ["ATELIER_UNIT_TESTS", "XCTestConfigurationFilePath", "XCTestBundlePath"].contains(where: { environment[$0] != nil }) {
-      return true
-    }
     return CommandLine.arguments.contains { flags.contains($0) }
   }
 
@@ -169,6 +175,12 @@ enum Automation {
   ) {
     self.library = library
     let args = CommandLine.arguments
+    // Before anything can load a model: whatever changes a model file in the person's folders
+    // from here on fails the run when it exits (`ModelRewriteGuard` refuses the loads it can see
+    // coming).
+    if hasScriptedRunFlag {
+      ModelFileStamps.watch([model.modelsDirectory] + model.additionalModelsDirectories + [ModelFileStamps.documentsModels])
+    }
     // Forcing JIT Weights Loading makes the engine rewrite model files in place: only in
     // temporary models folders (copies), never the person's.
     if isRequested, forcesModelRewrite {

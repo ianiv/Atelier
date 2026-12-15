@@ -333,6 +333,11 @@ actor GenerationEngine {
         throw MediaGenerationKitError.generationFailed(error.localizedDescription)
       }
     }
+    ModelRewriteGuard.refuseRewritesInScriptedRun(ModelRewriteGuard.enginePaths(
+      model: request.model, refiner: request.configuration.refinerModel,
+      controls: request.configuration.controls.compactMap(\.file), vae: vae,
+      width: Int(request.configuration.width), height: Int(request.configuration.height),
+      hasLoRAs: !request.configuration.loras.isEmpty))
     try await checkModelFiles(Self.files(
       models: [request.model] + (request.configuration.refinerModel.map { [$0] } ?? []),
       loras: request.configuration.loras.compactMap(\.file), vaes: [vae.decoding, vae.encoding].compactMap(\.self)))
@@ -1297,6 +1302,7 @@ actor GenerationEngine {
   func checkReflectedFields(model: String, steps: Int) async throws -> [ReflectedField] {
     await waitForTurn()
     defer { endTurn() }
+    ModelRewriteGuard.refuseRewritesInScriptedRun(ModelRewriteGuard.enginePaths(model: model, refiner: nil, width: 512, height: 512, hasLoRAs: false))
     try await checkModelFiles(Self.files(models: [model], loras: []))
     var pipeline = try await pipeline(for: model)
     await applyPerformanceSettings(using: pipeline)
