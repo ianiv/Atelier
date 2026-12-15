@@ -242,9 +242,14 @@ nonisolated enum ModelDefaults {
     // its own sigma grid. The engine samples that grid with Euler only for DDIM Trailing at a step
     // count that has one (`LocalImageGenerator.sampler(from:)`, `MiniMaxH3Layout.sigmaGrids`), so
     // these defaults are the native schedule; any other sampler or step count runs as on other
-    // flow models. Shift 1 runs that grid as trained; other values shift it, as Draw Things does
-    // (ComfyUI ignores Shift for this model). Tuned for about 2,048 x 2,048 pixels of
-    // area; the size popover offers up to 48 megapixels for it (`SizePreset.largeMegapixels`).
+    // flow models, except that no schedule goes below the grid's last nonzero sigma (about 0.23),
+    // the lowest noise the model takes: Karras and Exponential end on it, and every other
+    // schedule, the sampler's own or a scheduler's, has its nonzero sigmas remapped onto
+    // [that point, top] before the shift (`ScheduledDiscretization.floored(_:at:)`) when it would
+    // go lower, so it ends there. Shift 1 runs that grid as trained; other values
+    // shift it, as Draw Things does (ComfyUI ignores Shift for this model). Tuned for about
+    // 2,048 x 2,048 pixels of area; the size popover offers up to 48 megapixels for it
+    // (`SizePreset.largeMegapixels`).
     // Sol attention at tau 1 (from step 2) cut 16 MP sampling by about 18% with a clean image at
     // 1:1 on an M5 Max; 0.5 saves about half that, and 2 or more breaks the image into blocks.
     Fallback(
