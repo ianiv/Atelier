@@ -289,6 +289,9 @@ final class ModelLibrary {
   var modelSortOrder: [KeyPathComparator<ModelTableRow>] = []
 
   private var downloadTasks: [String: Task<Void, Never>] = [:]
+  /// Whether this launch has cleared out stale unfinished files (`StalePartials`), done once the
+  /// models folders are first read.
+  @ObservationIgnored private var sweptPartials = false
   var importTask: Task<Void, Never>?
   var modelImportTask: Task<Void, Never>?
   var moveTask: Task<Void, Never>?
@@ -303,6 +306,10 @@ final class ModelLibrary {
     create.onModelsReloaded = { [weak self] in
       guard let self else { return }
       await reloadLoRAs()
+      if !sweptPartials {
+        sweptPartials = true
+        Task { await self.removeStalePartials([StalePartials.merges, StalePartials.copiesAndDownloads]) }
+      }
       // A catalog read before the folders (and their model lists) were loaded leaves out every
       // imported model, and the Models screen only rereads an empty catalog. Once one has been
       // asked for, reread it whenever the folders are.
@@ -340,7 +347,7 @@ final class ModelLibrary {
   /// `fetchingCatalog` fetches the community list now, however recently it was tried: both are
   /// the Refresh button.
   func refresh(rereadingModelLists: Bool = false, fetchingCatalog: Bool = false) async {
-    if !catalogRequested, merging == nil { await removeStaleMergePartials() }
+    if !catalogRequested { await removeStalePartials([StalePartials.merges]) }
     catalogRequested = true
     let refresh = refreshRuns.begin()
     isLoadingCatalog = true

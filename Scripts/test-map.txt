@@ -69,6 +69,7 @@ Sources/Atelier/Library/H3VideoVAEImporter.swift | H3VideoVAEImporterTests,VAEIm
 Sources/Atelier/Library/LinkDownload.swift | HuggingFaceLinkTests,VAEImporterTests | --hf-link-check
 Sources/Atelier/Library/ModelMerge.swift | ModelMergeTests,ModelMergeNamingTests,MOSSImportTests,ModelRegistryTests | --merge-lora-check
 Sources/Atelier/Library/ModelLibrary+Merge.swift | ModelMergeTests,ModelMergeNamingTests,ModelRegistryTests | --merge-lora-check,--library-check
+Sources/Atelier/Library/StalePartials.swift | ModelMergeTests,MOSSImportTests | --merge-lora-check
 Sources/Atelier/Library/ModelMergeSheet.swift | ModelMergeTests,ModelMergeNamingTests | --merge-lora-check
 Sources/Atelier/Library/ModelRegistry.swift | ModelRegistryTests,ModelRegistryMigrationTests,DrawThingsListsTests,VAEArchitectureTests | --registry-check,--vae-check
 Sources/Atelier/Library/     | Hadamard8Tests,CommunityCatalogTests,H3ImageVAEImporterTests,EightBitSHRepairTests,ModelFileChecksTests,DrawThingsImportTests,LoRACopiesTests,H3VideoVariantTests,MOSSImportTests,ModelMoveTests,LibraryBatchTests,ModelFolderTests,OrphanTests,HuggingFaceLinkTests,SafetensorsMergeTests,LoRAVersionsTests,ModelMergeTests,Ideogram46Tests | --library-check,--model-folders-check,--model-move-check,--library-batch-check,--add-folder-check,--catalog-retry-check,--hf-link-check,--registry-check

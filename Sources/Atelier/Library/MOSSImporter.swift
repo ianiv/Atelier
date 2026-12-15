@@ -203,6 +203,8 @@ nonisolated enum MOSSImporter {
   ) throws {
     let fileManager = FileManager.default
     let partial = partialPath(for: output)
+    StalePartials.beginWriting(output)
+    defer { StalePartials.endWriting(output) }
     if !fileManager.fileExists(atPath: partial), fileManager.fileExists(atPath: output) {
       // Before partial files the copy was written at `output` itself; that file is only here
       // unregistered, as an interrupted copy (the caller makes copies only of models without one).

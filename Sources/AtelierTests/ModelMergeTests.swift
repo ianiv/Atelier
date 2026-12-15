@@ -614,24 +614,92 @@ struct ModelMergeNamingTests {
     #expect(ModelMerge.fileName(stem: "", taken: { _ in false }) == "merged_f16.ckpt")
   }
 
-  @Test func stalePartialsAreRemovedAndNothingElse() throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ModelMergePartials-" + UUID().uuidString)
+  /// A new temporary folder with a one-byte file for each name, last changed that many seconds ago.
+  private func partialsFolder(_ ages: [String: TimeInterval]) throws -> URL {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("StalePartials-" + UUID().uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let old = Date(timeIntervalSinceNow: -3_600)
-    let names = [
-      "a_f16.ckpt.merging", "a_f16.ckpt.merging-tensordata", "a_f16.ckpt.merging-journal", "b_i8x.ckpt.partial",
-      "c_f16.ckpt", "c_f16.ckpt-tensordata", "d.ckpt.merging.txt", "e_f16.ckpt.merging",
-    ]
-    for name in names {
+    for (name, age) in ages {
       let path = folder.appendingPathComponent(name).path
       FileManager.default.createFile(atPath: path, contents: Data([1]))
-      if !name.hasPrefix("e_") { try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: path) }
+      try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -age)], ofItemAtPath: path)
     }
-    let removed = ModelMerge.removeStalePartials(in: [folder])
+    return folder
+  }
+
+  private func names(in folder: URL) throws -> Set<String> {
+    try Set(FileManager.default.contentsOfDirectory(atPath: folder.path))
+  }
+
+  @Test func staleMergesAreRemovedAndNothingElse() throws {
+    let hour: TimeInterval = 3_600
+    let folder = try partialsFolder([
+      "a_f16.ckpt.merging": hour, "a_f16.ckpt.merging-tensordata": hour, "a_f16.ckpt.merging-journal": hour,
+      "b_i8x.ckpt.partial": hour, "c_f16.ckpt": hour, "c_f16.ckpt-tensordata": hour, "d.ckpt.merging.txt": hour,
+      "e_f16.ckpt.merging": 0, "f.safetensors.merging": hour,
+    ])
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let removed = StalePartials.remove(in: [folder], rules: [StalePartials.merges])
     #expect(Set(removed) == ["a_f16.ckpt.merging", "a_f16.ckpt.merging-tensordata", "a_f16.ckpt.merging-journal"])
-    let left = try Set(FileManager.default.contentsOfDirectory(atPath: folder.path))
-    #expect(left == ["b_i8x.ckpt.partial", "c_f16.ckpt", "c_f16.ckpt-tensordata", "d.ckpt.merging.txt", "e_f16.ckpt.merging"])
+    #expect(try names(in: folder) == [
+      "b_i8x.ckpt.partial", "c_f16.ckpt", "c_f16.ckpt-tensordata", "d.ckpt.merging.txt", "e_f16.ckpt.merging",
+      "f.safetensors.merging",
+    ])
+  }
+
+  /// 8-bit copies (with their store's sidecars) and downloads (with their `.partial.map`) are
+  /// kept for three days, so they can resume, and go whole after that.
+  @Test func staleCopiesAndDownloadsGoAfterThreeDays() throws {
+    let day: TimeInterval = 86_400
+    let folder = try partialsFolder([
+      // An 8-bit copy left four days ago, with every sidecar a store can have.
+      "old_i8x.ckpt.partial": 4 * day, "old_i8x.ckpt.partial-journal": 4 * day, "old_i8x.ckpt.partial-wal": 4 * day,
+      "old_i8x.ckpt.partial-shm": 4 * day, "old_i8x.ckpt.partial-tensordata": 4 * day,
+      // One two days old, and one whose data changed two days ago though the store is older.
+      "young_q8p.ckpt.partial": 2 * day, "mixed_i8xh.ckpt.partial": 4 * day, "mixed_i8xh.ckpt.partial-tensordata": 2 * day,
+      // Downloads: old with its map, young with its map, and an old map alone.
+      "download_f16.ckpt.partial": 4 * day, "download_f16.ckpt.partial.map": 4 * day,
+      "fresh.safetensors.partial": 2 * day, "fresh.safetensors.partial.map": 2 * day,
+      "orphan_f16.ckpt.partial.map": 5 * day,
+      // Another app's downloads, which aren't model files.
+      "foreign.dmg.partial": 9 * day, "foreign.dmg.partial.map": 9 * day, "movie.mov.partial": 9 * day,
+      // Not partials: models, other sidecar-like names, Kandinsky/ReCaVSR parts, and a bare name.
+      "model_f16.ckpt": 9 * day, "model_f16.ckpt-tensordata": 9 * day, "kvae.safetensors.part": 9 * day,
+      "notes.partial.txt": 9 * day, "x.partial.bak": 9 * day, ".partial": 9 * day, "custom.json": 9 * day,
+    ])
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let removed = StalePartials.remove(in: [folder], rules: [StalePartials.merges, StalePartials.copiesAndDownloads])
+    #expect(Set(removed) == [
+      "old_i8x.ckpt.partial", "old_i8x.ckpt.partial-journal", "old_i8x.ckpt.partial-wal", "old_i8x.ckpt.partial-shm",
+      "old_i8x.ckpt.partial-tensordata", "download_f16.ckpt.partial", "download_f16.ckpt.partial.map",
+      "orphan_f16.ckpt.partial.map",
+    ])
+    #expect(try names(in: folder) == [
+      "young_q8p.ckpt.partial", "mixed_i8xh.ckpt.partial", "mixed_i8xh.ckpt.partial-tensordata",
+      "fresh.safetensors.partial", "fresh.safetensors.partial.map", "model_f16.ckpt", "model_f16.ckpt-tensordata",
+      "kvae.safetensors.part", "notes.partial.txt", "x.partial.bak", ".partial", "custom.json",
+      "foreign.dmg.partial", "foreign.dmg.partial.map", "movie.mov.partial",
+    ])
+  }
+
+  /// A file being written now, by this app or named by the library, stays whatever its age.
+  @Test func stalePartialsBeingWrittenStay() throws {
+    let day: TimeInterval = 86_400
+    let folder = try partialsFolder([
+      "copying_i8x.ckpt.partial": 4 * day, "downloading_f16.ckpt.partial": 4 * day,
+      "downloading_f16.ckpt.partial.map": 4 * day, "merging_f16.ckpt.merging": 4 * day, "idle_i8x.ckpt.partial": 4 * day,
+    ])
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let copy = folder.appendingPathComponent("copying_i8x.ckpt").path
+    StalePartials.beginWriting(copy)
+    StalePartials.beginWriting(copy)
+    StalePartials.endWriting(copy)
+    #expect(StalePartials.writingNow.contains("copying_i8x.ckpt"))
+    let removed = StalePartials.remove(
+      in: [folder], rules: [StalePartials.merges, StalePartials.copiesAndDownloads],
+      inUse: ["downloading_f16.ckpt", "merging_f16.ckpt"])
+    StalePartials.endWriting(copy)
+    #expect(!StalePartials.writingNow.contains("copying_i8x.ckpt"))
+    #expect(removed == ["idle_i8x.ckpt.partial"])
   }
 
   @Test func weightsAreGroupedByLayer() {

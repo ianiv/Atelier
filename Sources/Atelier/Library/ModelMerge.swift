@@ -539,6 +539,8 @@ nonisolated enum ModelMerge {
       throw MergeError.outputExists(outputName)
     }
     let partial = partialPath(for: output)
+    StalePartials.beginWriting(output)
+    defer { StalePartials.endWriting(output) }
     MOSSImporter.removeStore(partial)
     do {
       try cloneOrCopy(base, to: partial, progress: progress, isCancelled: isCancelled)
@@ -567,28 +569,6 @@ nonisolated enum ModelMerge {
   /// copy picks up from.
   static func partialPath(for output: String) -> String {
     output + ".merging"
-  }
-
-  /// Removes what merges stopped by a quit or a crash left in `folders`: `partialPath` files and
-  /// their sidecars, unless changed in the last `minimumAge` seconds (another copy of the app may
-  /// be merging into the same folder). Returns the names removed.
-  @discardableResult
-  static func removeStalePartials(in folders: [URL], minimumAge: TimeInterval = 600, now: Date = Date()) -> [String] {
-    let fileManager = FileManager.default
-    var removed = [String]()
-    for folder in folders {
-      let names = (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? []
-      for name in names {
-        guard let range = name.range(of: ".ckpt.merging"),
-              ["", "-journal", "-wal", "-shm", "-tensordata"].contains(String(name[range.upperBound...]))
-        else { continue }
-        let path = folder.appendingPathComponent(name).path
-        let modified = (try? fileManager.attributesOfItem(atPath: path)[.modificationDate] as? Date) ?? .distantPast
-        guard now.timeIntervalSince(modified) >= minimumAge else { continue }
-        if (try? fileManager.removeItem(atPath: path)) != nil { removed.append(name) }
-      }
-    }
-    return removed
   }
 
   /// Clones `source`'s SQLite file (APFS, same volume), else copies it in chunks. Its

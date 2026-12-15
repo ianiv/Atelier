@@ -106,6 +106,8 @@ extension ModelLibrary {
     progress: @escaping @Sendable (_ written: Int64, _ expected: Int64) -> Void,
     finishing: @escaping @Sendable (_ cancelPending: Bool) -> Void = { _ in }
   ) async throws {
+    StalePartials.beginWriting(destination.path)
+    defer { StalePartials.endWriting(destination.path) }
     let downloader = ResumableDownloader(
       remoteUrl: url, localUrl: destination, sha256: sha256, headers: headers)
     // A cancel waits while the downloader finalizes: once every byte is in, the backends hash the

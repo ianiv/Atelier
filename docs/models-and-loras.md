@@ -177,7 +177,7 @@ A model made by [Merge LoRAs into a Model](#merge-loras-into-a-model) from one o
 
 The copy is saved in the folder chosen in **Add To** and listed as "<name> (8-bit)", "<name> (8-bit S)", "<name> (8-bit SH)" or "<name> (6-bit SH)" with the same settings. Pick it in Create like any other model. Once a copy exists, its button goes away. You can keep the full-precision model or move it to the Trash.
 
-While it's being written the copy has a `.partial` name, so it isn't listed or picked before it's finished. If it stops part way (a quit, a full drive), make it again: it picks up where it was. If a tensor of the full-precision model can't be read, the copy stops with an error and isn't listed.
+While it's being written the copy has a `.partial` name, so it isn't listed or picked before it's finished. If it stops part way (a quit, a full drive), make it again: it picks up where it was. Unfinished copies and downloads are kept for 3 days; Atelier deletes them when it starts after that. If a tensor of the full-precision model can't be read, the copy stops with an error and isn't listed.
 
 ### Merge LoRAs into a Model
 
