@@ -214,7 +214,10 @@ extension Automation {
   /// must put the first result back on the canvas in Edit mode and rerunning must reproduce the
   /// second, as a branch from the first; after deleting the first result, Use Settings falls back
   /// to the result with a note. Then text-to-image runs after showing an earlier image branch
-  /// from it.
+  /// from it. Without `--strength` the run uses 0.6 when the model's default would be 1 (a model
+  /// that doesn't take references needs less than 1 to be an Edit); the check fails at once if the
+  /// canvas image doesn't put the Create screen in Edit mode. The recent prompts are put back as
+  /// they were when it ends.
   ///
   ///   Atelier --edit-input-check --project NAME --input FILE [--model M] [--steps N]
   ///           [--width W --height H] [--strength S] [--seed N] [--quit]
@@ -224,6 +227,7 @@ extension Automation {
       guard let index = args.firstIndex(of: name), index + 1 < args.count else { return nil }
       return args[index + 1]
     }
+    let recentPromptsBefore = model.recentPrompts
     Task { @MainActor in
       var failures = 0
       func check(_ ok: Bool, _ message: String) {
@@ -232,6 +236,7 @@ extension Automation {
         fflush(stdout)
       }
       @MainActor func finish() {
+        model.restoreRecentPrompts(recentPromptsBefore)
         print(failures == 0 ? "edit input check: all passed" : "edit input check: \(failures) failed")
         fflush(stdout)
         if args.contains("--quit") { AppLifecycle.quit() }
@@ -275,12 +280,20 @@ extension Automation {
       settings.steps = value("--steps").flatMap(Int.init) ?? 4
       if let width = value("--width").flatMap(Int.init) { settings.width = width }
       if let height = value("--height").flatMap(Int.init) { settings.height = height }
-      if let strength = value("--strength").flatMap(Float.init) { settings.strength = strength }
+      if let strength = value("--strength").flatMap(Float.init) {
+        settings.strength = strength
+      } else if !model.usesReferences, settings.strength >= 1 {
+        settings.strength = 0.6
+      }
       model.settings = settings
       model.seed = value("--seed").flatMap(UInt32.init) ?? 42
       model.seedLocked = true
       model.prompt = "make it a watercolor painting"
       model.setCanvasImage(input)
+      guard model.effectiveCanvasMode == .edit else {
+        check(false, "the canvas image puts Create in Edit mode (strength \(settings.strength))")
+        return finish()
+      }
 
       guard let first = await run() else {
         check(false, "first Edit run saved nothing")
