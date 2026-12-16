@@ -236,7 +236,7 @@ extension Automation {
         check(false, "tasks: --project NAME is given (the tasks section saves steps, so it's skipped)")
       }
       // After the tasks section, so the scratch project has images to list.
-      await galleryChecks(started, lan: lan, port: port, mcpToken: token, project: args.firstIndex(of: "--project").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }, check: check)
+      await galleryChecks(started, history: model.history, lan: lan, port: port, mcpToken: token, project: args.firstIndex(of: "--project").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }, check: check)
 
       started.regenerateToken()
       let old = await post(lan, list, token: token)
@@ -441,11 +441,13 @@ extension Automation {
   /// with MCP's 401, and the LAN address (another device, not through the tailnet's HTTPS) 403 even with it;
   /// MCP refuses the gallery token; a POST is 405; /info offers ratings. With `project`, its
   /// images, a thumbnail (then 304 for its ETag), a HEAD of an original, and a rating set (then
-  /// seen in the image and its page), cleared and refused when it's wrong (400, 405, 413, 404).
+  /// seen in the image and its page), cleared and refused when it's wrong (400, 405, 413, 404),
+  /// then a rating in a second project, made for the check beside it and deleted after: one that
+  /// isn't current, whose page shows the rating and whose /projects entry still counts its image.
   /// The image's rating is put back, and Gallery App is off again, afterwards.
   @MainActor
   static func galleryChecks(
-    _ server: AgentServer, lan: String, port: Int, mcpToken: String, project: String?, check: (Bool, String) -> Void
+    _ server: AgentServer, history: HistoryStore, lan: String, port: Int, mcpToken: String, project: String?, check: (Bool, String) -> Void
   ) async {
     let session = URLSession(configuration: .ephemeral)
     func get(
@@ -498,6 +500,40 @@ extension Automation {
       check(unknown.status == 404 && code(unknown.body) == "image_not_found", "gallery: rating an unknown image 404 image_not_found (got \(unknown.status))")
       let restored = await put(#"{"rating":\#(was)}"#)
       check(restored.status == 200, "gallery: rating \(was) put back (got \(restored.status))")
+    }
+    /// Rates the one image of a project made beside `current`, then deletes that project.
+    func otherProjectRatingChecks(besides current: String, token: String) async {
+      let name = history.availableName("\(current) gallery rating")
+      await Project(url: HistoryStore.url(for: name)).close()
+      await rateInOtherProject(named: name, token: token)
+      if let trashed = try? await history.delete(name) { try? FileManager.default.removeItem(at: trashed) }
+      check(history.project(named: name) == nil, "gallery: \(name) deleted after the check")
+    }
+    func rateInOtherProject(named name: String, token: String) async {
+      guard let other = history.project(named: name), other !== history.project, let picture = testImage(width: 64, height: 64),
+            let tensor = ImageTensor.tensor(from: picture),
+            let item = try? await other.append(
+              tensor: tensor, model: "", prompt: "gallery rating check", negativePrompt: "", seed: 1, settings: [:], createdAt: Date(), duration: 0)
+      else { return check(false, "gallery: made a second project, \(name), with an image") }
+      let id = GalleryAPI.projectID(name: name)
+      let image = GalleryAPI.imageID(item.tensorId)
+      func listed() async -> (status: Int, rating: Int?, total: Int?) {
+        let page = await get("127.0.0.1", "/projects/\(id)/images", token: token)
+        let images = json(page.body)["images"] as? [[String: Any]]
+        return (page.status, images?.first { $0["id"] as? String == image }?["rating"] as? Int, json(page.body)["total"] as? Int)
+      }
+      let before = await listed()
+      check(before.status == 200 && before.rating == 0 && before.total == 1, "gallery: \(name), not current, lists its image unrated (got \(before))")
+      let set = await get(
+        "127.0.0.1", "/projects/\(id)/images/\(image)/rating", token: token, method: "PUT", headers: jsonType, body: Data(#"{"rating":3}"#.utf8))
+      check(set.status == 200 && json(set.body)["rating"] as? Int == 3, "gallery: PUT rating 3 in a project that isn't current 200 (got \(set.status))")
+      let after = await listed()
+      check(after.rating == 3 && after.total == 1, "gallery: its page lists rating 3 (got \(after))")
+      let projects = await get("127.0.0.1", "/projects", token: token)
+      let summary = (json(projects.body)["projects"] as? [[String: Any]])?.first { $0["id"] as? String == id }
+      check(
+        summary?["image_count"] as? Int == 1,
+        "gallery: /projects still counts its 1 image after the rating (got \(summary?["image_count"].map { "\($0)" } ?? "none"))")
     }
 
     server.galleryEnabled = false
@@ -560,6 +596,7 @@ extension Automation {
         body: Data(#"{"rating":3}"#.utf8))
       check(goneRating.status == 404 && code(goneRating.body) == "project_not_found", "gallery: rating in an unknown project 404 project_not_found")
       check(gone.status == 404 && (json(gone.body)["error"] as? [String: Any])?["code"] as? String == "project_not_found", "gallery: unknown project 404 project_not_found")
+      await otherProjectRatingChecks(besides: project, token: token)
     }
     server.galleryEnabled = false
   }
