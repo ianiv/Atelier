@@ -263,7 +263,8 @@ final class GalleryService {
   /// (`written`, with `newest` read after it), so that write alone doesn't make it read again;
   /// nil leaves the list's date, to be read again. Only a list that was current just before the
   /// write (`listed`) and to which no step was added since: every new step becomes the newest.
-  /// What else writes to a project that isn't current saves steps (jobs that finish into it).
+  /// `newest` catches only new steps (a job finishing into the project), not other writes made
+  /// meanwhile.
   nonisolated static func stamp(afterRating list: (stamp: Date, newest: StepID?), listed: Date, written: Date, newest: StepID?) -> Date? {
     list.stamp == listed && list.newest == newest ? written : nil
   }

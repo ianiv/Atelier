@@ -176,8 +176,8 @@ struct LoopbackHTTPServerTests {
     }
     #expect(replies[0]?.contains("Connection: keep-alive") == true && replies[0]?.hasSuffix("/one") == true)
     #expect(replies[1]?.contains("Content-Length: 4") == true && replies[1]?.hasSuffix("\r\n\r\n") == true, "a HEAD has the length but no body")
-    #expect(replies[2]?.hasSuffix("/three") == true)
-    #expect(replies[3]?.hasSuffix("/four") == true)
+    #expect(replies[2]?.hasPrefix("HTTP/1.1 200") == true && replies[2]?.hasSuffix("/three") == true)
+    #expect(replies[3]?.hasPrefix("HTTP/1.1 200") == true && replies[3]?.hasSuffix("/four") == true)
     #expect(replies[4]?.contains("Connection: close") == true && replies[4]?.hasSuffix("/five") == true)
     #expect(replies[5] == "closed", "a POST's answer ends the connection")
   }

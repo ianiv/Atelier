@@ -500,6 +500,7 @@ struct GalleryAPITests {
     var saved: HistoryItem?
     let alongside = try await rate(4) { saved = try await Self.append(project, after: first.tensorId) }
     #expect(saved != nil && alongside.newest != tree.newest)
+    #expect(alongside.listed == next.stamp)
     #expect(GalleryService.stamp(afterRating: next, listed: alongside.listed, written: alongside.written, newest: alongside.newest) == nil)
 
     let behind = (stamp: Date.distantPast, newest: alongside.newest)
