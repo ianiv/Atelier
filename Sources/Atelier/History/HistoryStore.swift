@@ -177,7 +177,11 @@ final class HistoryStore {
   /// Project names (file names without `.sqlite3`), sorted.
   private(set) var projectNames: [String] = []
   /// Every generated step on every branch, newest first.
-  private(set) var items: [HistoryItem] = []
+  private(set) var items: [HistoryItem] = [] {
+    didSet { itemsRevision &+= 1 }
+  }
+  /// Changes whenever `items` is set, for what's made from them and kept (`GalleryService`).
+  @ObservationIgnored private(set) var itemsRevision = 0
   /// The current project's steps and how they connect.
   private(set) var tree = ProjectTree()
   /// The current step's image; nil until the project loads (then the recorded or newest step).

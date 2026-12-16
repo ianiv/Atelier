@@ -9,8 +9,10 @@ import Foundation
 /// phone scrolling one project asks for many thumbnails), each let go after `idleRelease`, since an
 /// open project's -wal isn't checkpointed into its file.
 ///
-/// Resolving runs here on the main actor; reading steps, decoding and encoding run in
-/// `Project.read`, off it.
+/// Resolving runs here on the main actor, kept to lookups: the current project's list is remade
+/// only when History's items change, and the project folder is listed at most once a second.
+/// Reading steps, decoding and encoding images run in `Project.read`, and JSON pages are encoded,
+/// off it.
 @MainActor
 final class GalleryService {
   private let history: HistoryStore
@@ -30,6 +32,12 @@ final class GalleryService {
   private var releaseTask: Task<Void, Never>?
   private var indexes: [String: (stamp: Date, index: Index, lastUsed: ContinuousClock.Instant)] = [:]
   private var loading: [String: (stamp: Date, task: Task<Index, Never>)] = [:]
+  /// The current project's list without its ratings, made from `HistoryStore.items` as of
+  /// `HistoryStore.itemsRevision`.
+  private var current: (revision: Int, project: ObjectIdentifier, index: Index)?
+  /// The project folder's names, listed at most once in `namesLifetime`.
+  private var scanned: (names: [String], at: ContinuousClock.Instant)?
+  static let namesLifetime: Duration = .seconds(1)
 
   init(history: HistoryStore) {
     self.history = history
@@ -39,8 +47,8 @@ final class GalleryService {
     releaseTask?.cancel()
   }
 
-  /// One project's listable images in listing order: generated steps and videos, never input
-  /// entries (sketches, imports, moodboard changes).
+  /// One project's listable images in listing order: every step but input entries (sketches,
+  /// imported images, moodboard changes), so generated images, videos and imported videos.
   nonisolated struct Index: Sendable {
     var entries: [Entry]
     var byTensor: [Int64: Int]
@@ -71,7 +79,11 @@ final class GalleryService {
     var body = Data()
 
     static func json(_ value: some Encodable, status: Int = 200) -> Response {
-      Response(status: status, contentType: "application/json", headers: ["Cache-Control": "no-store"], body: GalleryAPI.json(value))
+      encoded(GalleryAPI.json(value), status: status)
+    }
+
+    static func encoded(_ body: Data, status: Int = 200) -> Response {
+      Response(status: status, contentType: "application/json", headers: ["Cache-Control": "no-store"], body: body)
     }
 
     static func failure(_ failure: GalleryAPI.Failure) -> Response {
@@ -88,22 +100,18 @@ final class GalleryService {
             serverName: RemoteNetworkInfo.deviceName,
             appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"))
       case .projects:
-        return .json(await projects())
+        return .encoded(await Self.json(await projects()))
       case .images(let projectID):
         let limit = try GalleryAPI.limit(query["limit"])
         let cursor = try query["cursor"].map { cursor throws(GalleryAPI.Failure) in try GalleryAPI.key(cursor: cursor) }
         let (_, index) = try await resolve(projectID)
-        let page = GalleryAPI.page(index.entries, key: \.key, after: cursor, limit: limit)
-        return .json(
-          GalleryAPI.ImagePage(
-            images: page.items.map { GalleryAPI.Image(item: $0.item, rating: index.ratings[$0.item.tensorId] ?? 0) },
-            nextCursor: page.next.map(GalleryAPI.cursor), total: index.entries.count))
+        return .encoded(await Self.page(of: index, after: cursor, limit: limit))
       case .image(let projectID, let imageID):
-        let (_, index, item) = try await resolve(projectID, imageID)
-        return .json(GalleryAPI.Image(item: item, rating: index.ratings[item.tensorId] ?? 0))
+        let (_, item, rating) = try await resolve(projectID, imageID)
+        return .json(GalleryAPI.Image(item: item, rating: rating))
       case .thumbnail(let projectID, let imageID):
         let size = try GalleryAPI.thumbnailSize(query["size"])
-        let (project, _, item) = try await resolve(projectID, imageID)
+        let (project, item, _) = try await resolve(projectID, imageID)
         let etag = GalleryAPI.thumbnailETag(project: projectID, image: imageID, size: size)
         let caching = ["ETag": etag, "Cache-Control": GalleryAPI.immutable]
         if GalleryAPI.matches(ifNoneMatch: ifNoneMatch, etag: etag) { return Response(status: 304, headers: caching) }
@@ -117,7 +125,7 @@ final class GalleryService {
         guard let data else { throw GalleryAPI.Failure.imageNotFound }
         return Response(contentType: GalleryAPI.imageContentType(data), headers: caching, body: data)
       case .original(let projectID, let imageID):
-        let (project, _, item) = try await resolve(projectID, imageID)
+        let (project, item, _) = try await resolve(projectID, imageID)
         let embeds = AppSettings.embedsSettings
         let fullDetail = AppSettings.exportsFullDetail
         let etag = GalleryAPI.originalETag(project: projectID, image: imageID, embedsSettings: embeds, fullDetail: fullDetail)
@@ -168,31 +176,74 @@ final class GalleryService {
   }
 
   private func knownIndex(_ name: String, stamp: Date) -> Index? {
-    if name == history.project.name, history.isLoaded { return Index(items: history.items, ratings: history.ratings) }
+    if name == history.project.name, let index = currentIndex() { return index }
     guard let cached = indexes[name], cached.stamp == stamp else { return nil }
     return cached.index
   }
 
+  /// The project an id names, open.
+  private func project(id projectID: String) async throws(GalleryAPI.Failure) -> Project {
+    // Only exact names of projects there are, so an id can't reach outside the projects folder:
+    // the open ones first, then the folder's.
+    let open = [history.project.name] + held.filter(\.value.project.isOpen).keys
+    var name = GalleryAPI.projectName(id: projectID, in: open)
+    if name == nil { name = GalleryAPI.projectName(id: projectID, in: await projectNames()) }
+    guard let name, let project = self.open(name) else { throw .projectNotFound }
+    return project
+  }
+
   /// The project an id names, open, and its images.
   private func resolve(_ projectID: String) async throws(GalleryAPI.Failure) -> (Project, Index) {
-    guard let name = GalleryAPI.projectName(id: projectID, in: HistoryStore.scanProjectNames()), let project = open(name) else {
-      throw .projectNotFound
-    }
+    let project = try await project(id: projectID)
     return (project, await index(of: project))
   }
 
-  private func resolve(_ projectID: String, _ imageID: String) async throws(GalleryAPI.Failure) -> (Project, Index, HistoryItem) {
-    let (project, index) = try await resolve(projectID)
-    guard let tensorId = GalleryAPI.tensorId(imageID: imageID), let item = index.item(tensorId: tensorId) else { throw .imageNotFound }
-    return (project, index, item)
+  /// The project, one of its listed images and the image's rating. The current project's image is
+  /// History's own, not looked up in a list.
+  private func resolve(_ projectID: String, _ imageID: String) async throws(GalleryAPI.Failure) -> (Project, HistoryItem, Int) {
+    let project = try await project(id: projectID)
+    guard let tensorId = GalleryAPI.tensorId(imageID: imageID) else { throw .imageNotFound }
+    if project === history.project, history.isLoaded, let item = history.item(tensorId: tensorId), !item.isEntry {
+      return (project, item, history.ratings[tensorId] ?? 0)
+    }
+    let index = await index(of: project)
+    guard let item = index.item(tensorId: tensorId) else { throw .imageNotFound }
+    return (project, item, index.ratings[tensorId] ?? 0)
+  }
+
+  /// The project folder's names, listed again once they're `namesLifetime` old.
+  private func projectNames() async -> [String] {
+    let now = ContinuousClock.now
+    if let scanned, now - scanned.at < Self.namesLifetime { return scanned.names }
+    let names = await Self.scanProjectNames()
+    scanned = (names, now)
+    return names
+  }
+
+  @concurrent private nonisolated static func scanProjectNames() async -> [String] {
+    HistoryStore.scanProjectNames()
+  }
+
+  /// The current project's list: remade only when History's items change, with History's ratings.
+  private func currentIndex() -> Index? {
+    guard history.isLoaded else { return nil }
+    let revision = history.itemsRevision
+    let project = ObjectIdentifier(history.project)
+    var index: Index
+    if let current, current.revision == revision, current.project == project {
+      index = current.index
+    } else {
+      index = Index(items: history.items, ratings: [:])
+      current = (revision, project, index)
+    }
+    index.ratings = history.ratings
+    return index
   }
 
   /// The current project's from History, which keeps it up to date; another's read once and kept
   /// until its file or -wal is written.
   private func index(of project: Project) async -> Index {
-    if project === history.project, history.isLoaded {
-      return Index(items: history.items, ratings: history.ratings)
-    }
+    if project === history.project, let index = currentIndex() { return index }
     let name = project.name
     let stamp = HistoryStore.lastWrite(ofProjectAt: project.url)
     let now = ContinuousClock.now
@@ -210,6 +261,19 @@ final class GalleryService {
       indexes[oldest] = nil
     }
     return index
+  }
+
+  /// A page of images as JSON, made off the main actor: a page may hold 500.
+  @concurrent private nonisolated static func page(of index: Index, after cursor: GalleryAPI.Key?, limit: Int) async -> Data {
+    let page = GalleryAPI.page(index.entries, key: \.key, after: cursor, limit: limit)
+    return GalleryAPI.json(
+      GalleryAPI.ImagePage(
+        images: page.items.map { GalleryAPI.Image(item: $0.item, rating: index.ratings[$0.item.tensorId] ?? 0) },
+        nextCursor: page.next.map(GalleryAPI.cursor), total: index.entries.count))
+  }
+
+  @concurrent private nonisolated static func json(_ value: some Encodable & Sendable) async -> Data {
+    GalleryAPI.json(value)
   }
 
   // MARK: - Open projects
