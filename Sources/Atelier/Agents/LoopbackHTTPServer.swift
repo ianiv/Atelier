@@ -381,7 +381,9 @@ final nonisolated class LoopbackHTTPServer: Sendable {
       headers[line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()] =
         line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
     }
-    if headers["transfer-encoding"]?.lowercased().contains("chunked") == true { return .malformed }
+    // Bodies are framed only by Content-Length: a body sent with any transfer coding would be
+    // misread, its bytes taken for the next request on a kept-alive connection.
+    if headers["transfer-encoding"] != nil { return .malformed }
     let length = Int(headers["content-length"] ?? "0") ?? -1
     guard length >= 0 else { return .malformed }
     guard length <= maxBodySize else { return .tooLarge }

@@ -35,10 +35,12 @@ struct LoopbackHTTPServerTests {
     _ = request.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
   }
 
-  /// Reads one response whose body is `Content-Length` long (none for a HEAD or a 304).
+  /// Reads one response whose body is `Content-Length` long (none for a HEAD or a 304), a byte at
+  /// a time: answers to pipelined requests can arrive together, and the next one's bytes must be
+  /// left for its own read.
   private static func readResponse(_ fd: Int32, bodyless: Bool = false) -> String? {
     var reply = Data()
-    var buffer = [UInt8](repeating: 0, count: 4096)
+    var buffer = [UInt8](repeating: 0, count: 1)
     while true {
       if let end = reply.firstRange(of: Data("\r\n\r\n".utf8)) {
         let head = String(decoding: reply[..<end.lowerBound], as: UTF8.self)
@@ -220,6 +222,31 @@ struct LoopbackHTTPServerTests {
     }
     #expect(replies[0]?.hasSuffix("true true") == true)
     #expect(replies[1]?.hasPrefix("HTTP/1.1 401") == true)
+  }
+
+  /// A body is framed only by Content-Length, so any Transfer-Encoding is a bad request, never
+  /// handled: chunked or not, with or without a length.
+  @Test func transferEncodingIsRefused() async throws {
+    let handled = Mutex(0)
+    let (server, port) = try await Self.start { request, responder in
+      handled.withLock { $0 += 1 }
+      Self.echo(request, responder)
+    }
+    defer { server.stop() }
+    let replies = await Self.onThread {
+      [
+        "Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n",
+        "Transfer-Encoding: gzip\r\nContent-Length: 2\r\n\r\n{}",
+        "Transfer-Encoding: identity\r\n\r\n",
+      ].map { rest -> String? in
+        let fd = Self.connect(port: port)
+        defer { Darwin.close(fd) }
+        Self.send(fd, "PUT /rating HTTP/1.1\r\nHost: 127.0.0.1\r\n" + rest)
+        return Self.readResponse(fd)
+      }
+    }
+    for reply in replies { #expect(reply?.hasPrefix("HTTP/1.1 400") == true) }
+    #expect(handled.withLock { $0 } == 0)
   }
 
   @Test func idleOrClosingConnectionsEnd() async throws {
