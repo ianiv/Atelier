@@ -9,8 +9,10 @@ import Testing
 /// cancels a 2026-07-28 call's wait (`AgentServer.callTool`'s `onClientClose`).
 struct LoopbackHTTPServerTests {
   /// A server on a free loopback port (the bridge binding takes port 0) running `handler`.
-  private static func start(_ handler: @escaping LoopbackHTTPServer.Handler) async throws -> (LoopbackHTTPServer, UInt16) {
-    let server = LoopbackHTTPServer(port: 0, binding: .tailnetBridge, handler: handler)
+  private static func start(
+    idleTimeout: TimeInterval = 30, _ handler: @escaping LoopbackHTTPServer.Handler
+  ) async throws -> (LoopbackHTTPServer, UInt16) {
+    let server = LoopbackHTTPServer(port: 0, binding: .tailnetBridge, idleTimeout: idleTimeout, handler: handler)
     let failure = await withCheckedContinuation { continuation in
       let once = Mutex(false)
       server.start { failure in
@@ -23,6 +25,42 @@ struct LoopbackHTTPServerTests {
 
   /// A socket connected to the server that has sent one POST.
   private static func connectAndPost(port: UInt16) -> Int32 {
+    let fd = connect(port: port)
+    send(fd, "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}")
+    return fd
+  }
+
+  private static func send(_ fd: Int32, _ text: String) {
+    let request = Array(text.utf8)
+    _ = request.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+  }
+
+  /// Reads one response whose body is `Content-Length` long (none for a HEAD or a 304).
+  private static func readResponse(_ fd: Int32, bodyless: Bool = false) -> String? {
+    var reply = Data()
+    var buffer = [UInt8](repeating: 0, count: 4096)
+    while true {
+      if let end = reply.firstRange(of: Data("\r\n\r\n".utf8)) {
+        let head = String(decoding: reply[..<end.lowerBound], as: UTF8.self)
+        let length = bodyless ? 0 : head.split(separator: "\r\n").compactMap { line -> Int? in
+          let parts = line.split(separator: ":", maxSplits: 1)
+          return parts.count == 2 && parts[0].lowercased() == "content-length" ? Int(parts[1].trimmingCharacters(in: .whitespaces)) : nil
+        }.first ?? 0
+        if reply.count - end.upperBound >= length { return String(decoding: reply, as: UTF8.self) }
+      }
+      let count = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+      guard count > 0 else { return reply.isEmpty ? nil : String(decoding: reply, as: UTF8.self) }
+      reply.append(contentsOf: buffer[0..<count])
+    }
+  }
+
+  /// Whether the server has closed `fd`: a read that ends rather than times out.
+  private static func isClosed(_ fd: Int32) -> Bool {
+    var byte: UInt8 = 0
+    return Darwin.read(fd, &byte, 1) == 0
+  }
+
+  private static func connect(port: UInt16) -> Int32 {
     let fd = socket(AF_INET, SOCK_STREAM, 0)
     var timeout = timeval(tv_sec: 10, tv_usec: 0)
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
@@ -34,10 +72,8 @@ struct LoopbackHTTPServerTests {
     address.sin_addr.s_addr = inet_addr("127.0.0.1")
     address.sin_port = port.bigEndian
     _ = withUnsafePointer(to: &address) {
-      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
     }
-    let request = Array("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 2\r\n\r\n{}".utf8)
-    _ = request.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
     return fd
   }
 
@@ -109,5 +145,111 @@ struct LoopbackHTTPServerTests {
     }
     #expect(reply.contains("200 OK") && reply.contains(#"{"answer":true}"#), "the whole answer after a half-close")
     #expect(!closed.withLock { $0 }, "a FIN after the request isn't a hang-up")
+  }
+
+  /// Answers every request with its own path, so a test can tell the answers apart.
+  private static func echo(_ request: LoopbackHTTPServer.Request, _ responder: LoopbackHTTPServer.Responder) {
+    responder.send(status: 200, contentType: "text/plain", body: Data(request.path.utf8), omitBody: request.method == "HEAD")
+  }
+
+  /// A GET keeps its connection for the next request (the gallery app's thumbnails, through the
+  /// tailnet bridge, which only passes bytes on), pipelined ones included; a POST closes it.
+  @Test func getKeepsTheConnectionOpen() async throws {
+    let (server, port) = try await Self.start(Self.echo)
+    defer { server.stop() }
+    let replies = await Self.onThread {
+      let fd = Self.connect(port: port)
+      defer { Darwin.close(fd) }
+      Self.send(fd, "GET /one HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      let first = Self.readResponse(fd)
+      Self.send(fd, "HEAD /two HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      let second = Self.readResponse(fd, bodyless: true)
+      // Two at once, before either answer.
+      Self.send(fd, "GET /three HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\nGET /four HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      let third = Self.readResponse(fd)
+      let fourth = Self.readResponse(fd)
+      Self.send(fd, "POST /five HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n")
+      let fifth = Self.readResponse(fd)
+      return [first, second, third, fourth, fifth, Self.isClosed(fd) ? "closed" : "open"]
+    }
+    #expect(replies[0]?.contains("Connection: keep-alive") == true && replies[0]?.hasSuffix("/one") == true)
+    #expect(replies[1]?.contains("Content-Length: 4") == true && replies[1]?.hasSuffix("\r\n\r\n") == true, "a HEAD has the length but no body")
+    #expect(replies[2]?.hasSuffix("/three") == true)
+    #expect(replies[3]?.hasSuffix("/four") == true)
+    #expect(replies[4]?.contains("Connection: close") == true && replies[4]?.hasSuffix("/five") == true)
+    #expect(replies[5] == "closed", "a POST's answer ends the connection")
+  }
+
+  @Test func idleOrClosingConnectionsEnd() async throws {
+    let (server, port) = try await Self.start(idleTimeout: 0.3, Self.echo)
+    defer { server.stop() }
+    let replies = await Self.onThread {
+      let idle = Self.connect(port: port)
+      defer { Darwin.close(idle) }
+      Self.send(idle, "GET /idle HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      let first = Self.readResponse(idle)
+      // Nothing more within the idle timeout: the server closes it.
+      let idleClosed = Self.isClosed(idle)
+
+      let asked = Self.connect(port: port)
+      defer { Darwin.close(asked) }
+      Self.send(asked, "GET /bye HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+      let bye = Self.readResponse(asked)
+      let askedClosed = Self.isClosed(asked)
+
+      let old = Self.connect(port: port)
+      defer { Darwin.close(old) }
+      Self.send(old, "GET /old HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+      let oldReply = Self.readResponse(old)
+      let oldClosed = Self.isClosed(old)
+      return (first, idleClosed, bye, askedClosed, oldReply, oldClosed)
+    }
+    #expect(replies.0?.contains("keep-alive") == true && replies.1, "an idle connection is closed after the timeout")
+    #expect(replies.2?.contains("Connection: close") == true && replies.3, "Connection: close is honored")
+    #expect(replies.4?.contains("Connection: close") == true && replies.5, "HTTP/1.0 isn't kept alive")
+  }
+
+  @Test func stoppingClosesIdleConnections() async throws {
+    let (server, port) = try await Self.start(Self.echo)
+    let fd = await Self.onThread {
+      let fd = Self.connect(port: port)
+      Self.send(fd, "GET /a HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      _ = Self.readResponse(fd)
+      return fd
+    }
+    server.stop()
+    let closed = await Self.onThread { Self.isClosed(fd) }
+    Darwin.close(fd)
+    #expect(closed, "a kept-alive connection doesn't outlive its server")
+  }
+
+  @Test func reasonPhrases() {
+    #expect(LoopbackHTTPServer.Responder.reason(for: 304) == "Not Modified")
+    #expect(LoopbackHTTPServer.Responder.reason(for: 429) == "Too Many Requests")
+    #expect(LoopbackHTTPServer.Responder.reason(for: 500) == "Internal Server Error")
+    #expect(LoopbackHTTPServer.Responder.reason(for: 503) == "Service Unavailable")
+  }
+
+  /// A 304 has no body and no length, and the connection stays for the next request.
+  @Test func notModifiedHasNoBody() async throws {
+    let (server, port) = try await Self.start { request, responder in
+      if request.path == "/cached" {
+        responder.send(status: 304, headers: ["ETag": "\"x\""], body: Data("ignored".utf8))
+      } else {
+        Self.echo(request, responder)
+      }
+    }
+    defer { server.stop() }
+    let replies = await Self.onThread {
+      let fd = Self.connect(port: port)
+      defer { Darwin.close(fd) }
+      Self.send(fd, "GET /cached HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      let cached = Self.readResponse(fd, bodyless: true)
+      Self.send(fd, "GET /next HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      return (cached, Self.readResponse(fd))
+    }
+    #expect(replies.0?.hasPrefix("HTTP/1.1 304 Not Modified") == true)
+    #expect(replies.0?.contains("Content-Length") == false && replies.0?.hasSuffix("\r\n\r\n") == true)
+    #expect(replies.1?.hasSuffix("/next") == true, "the body wasn't sent, so the next answer reads cleanly")
   }
 }

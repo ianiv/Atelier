@@ -97,7 +97,7 @@ extension Automation {
   /// 2026-07-28 client's (headers and `_meta`) and the rules between the two, and `taskChecks`
   /// the Tasks extension. Needs no model, and leaves the user's settings and Keychain alone; the
   /// tasks section adds a test image and its edits to the project, so always pass a scratch
-  /// `--project`.
+  /// `--project`. `galleryChecks` covers the gallery API (`GalleryAPI`) on the same server.
   ///
   ///   Atelier --agent-net-check --project NAME [--quit]
   static func agentNetCheck(_ model: CreateModel, presets: PresetStore) {
@@ -235,6 +235,8 @@ extension Automation {
       } else {
         check(false, "tasks: --project NAME is given (the tasks section saves steps, so it's skipped)")
       }
+      // After the tasks section, so the scratch project has images to list.
+      await galleryChecks(started, lan: lan, port: port, mcpToken: token, project: args.firstIndex(of: "--project").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }, check: check)
 
       started.regenerateToken()
       let old = await post(lan, list, token: token)
@@ -442,7 +444,93 @@ extension Automation {
   /// (401), no paths in what another device gets, and beside them the 2025 forms: initialize
   /// asking for 2026-07-28 answered with 2025-11-25, resources and the skills extension
   /// declared, and tools/list without modern fields.
+  /// The gallery API on `server` (plain HTTP on every interface, as the check starts it): 404
+  /// while it's off; on, this Mac with the gallery token gets /info and /projects, without it or
+  /// with MCP's 401, and the LAN address (another device, not through the tailnet's HTTPS) 403 even with it;
+  /// MCP refuses the gallery token; a POST is 405. With `project`, its images, a thumbnail (then
+  /// 304 for its ETag) and a HEAD of an original. Gallery App is off again afterwards.
   @MainActor
+  static func galleryChecks(
+    _ server: AgentServer, lan: String, port: Int, mcpToken: String, project: String?, check: (Bool, String) -> Void
+  ) async {
+    let session = URLSession(configuration: .ephemeral)
+    func get(
+      _ host: String, _ path: String, token: String?, method: String = "GET", headers: [String: String] = [:]
+    ) async -> (status: Int, body: Data, headers: [String: String]) {
+      var request = URLRequest(url: URL(string: AgentAuth.endpoint(host: host, port: port, path: GalleryAPI.basePath + path))!)
+      request.httpMethod = method
+      request.timeoutInterval = 30
+      // Thumbnails are cacheable for good: without this the second one comes from the cache.
+      request.cachePolicy = .reloadIgnoringLocalCacheData
+      if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+      for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+      guard let (data, response) = try? await session.data(for: request), let http = response as? HTTPURLResponse else { return (0, Data(), [:]) }
+      var fields: [String: String] = [:]
+      for (name, value) in http.allHeaderFields {
+        if let name = name as? String, let value = value as? String { fields[name.lowercased()] = value }
+      }
+      return (http.statusCode, data, fields)
+    }
+    func json(_ data: Data) -> [String: Any] { (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:] }
+
+    server.galleryEnabled = false
+    let off = await get("127.0.0.1", "/info", token: server.ensureGalleryToken())
+    check(off.status == 404, "gallery off: /gallery/v1/info 404 (got \(off.status))")
+    server.galleryEnabled = true
+    guard let token = server.galleryToken else { return check(false, "gallery: made its token") }
+    check(token != mcpToken, "gallery: its token isn't MCP's")
+
+    let info = await get("127.0.0.1", "/info", token: token)
+    check(info.status == 200 && json(info.body)["api"] as? String == "atelier-gallery", "gallery: 127.0.0.1 /info with its token 200 (got \(info.status))")
+    let bare = await get("127.0.0.1", "/info", token: nil)
+    check(bare.status == 401, "gallery: 127.0.0.1 without a token 401 (got \(bare.status))")
+    let mcp = await get("127.0.0.1", "/info", token: mcpToken)
+    check(mcp.status == 401, "gallery: MCP's token 401 (got \(mcp.status))")
+    let remote = await get(lan, "/info", token: token)
+    check(remote.status == 403, "gallery: \(lan) over plain HTTP with its token 403 (got \(remote.status))")
+    let post = await get("127.0.0.1", "/info", token: token, method: "POST")
+    check(post.status == 405 && post.headers["allow"] == "GET, HEAD", "gallery: POST 405 (got \(post.status))")
+    let missing = await get("127.0.0.1", "/nope", token: token)
+    check(missing.status == 404 && (json(missing.body)["error"] as? [String: Any])?["code"] as? String == "not_found", "gallery: unknown route 404 not_found")
+
+    var mcpRequest = URLRequest(url: URL(string: AgentAuth.endpoint(host: "127.0.0.1", port: port))!)
+    mcpRequest.httpMethod = "POST"
+    mcpRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    mcpRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    mcpRequest.httpBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.utf8)
+    let mcpStatus = ((try? await session.data(for: mcpRequest))?.1 as? HTTPURLResponse)?.statusCode
+    check(mcpStatus == 401, "MCP refuses the gallery token, even from this Mac (got \(mcpStatus.map(String.init) ?? "no answer"))")
+
+    let projects = await get("127.0.0.1", "/projects", token: token)
+    let list = json(projects.body)["projects"] as? [[String: Any]] ?? []
+    check(projects.status == 200 && projects.headers["cache-control"] == "no-store", "gallery: /projects 200, \(list.count) projects (got \(projects.status))")
+    if let project {
+      let id = GalleryAPI.projectID(name: project)
+      check(list.contains { $0["id"] as? String == id }, "gallery: /projects lists \(project)")
+      let images = await get("127.0.0.1", "/projects/\(id)/images?limit=2", token: token)
+      let page = json(images.body)
+      let first = (page["images"] as? [[String: Any]])?.first?["id"] as? String
+      check(images.status == 200 && page["total"] is Int, "gallery: \(project)'s images 200, total \(page["total"] as? Int ?? -1)")
+      if let first {
+        let thumbnail = await get("127.0.0.1", "/projects/\(id)/images/\(first)/thumbnail", token: token)
+        check(
+          thumbnail.status == 200 && thumbnail.headers["content-type"] == "image/jpeg" && !thumbnail.body.isEmpty,
+          "gallery: thumbnail 200 image/jpeg, \(thumbnail.body.count) bytes (got \(thumbnail.status))")
+        if let etag = thumbnail.headers["etag"] {
+          let again = await get("127.0.0.1", "/projects/\(id)/images/\(first)/thumbnail", token: token, headers: ["If-None-Match": etag])
+          check(again.status == 304, "gallery: thumbnail with its ETag 304 (got \(again.status))")
+        }
+        let original = await get("127.0.0.1", "/projects/\(id)/images/\(first)/original", token: token, method: "HEAD")
+        check(
+          original.status == 200 && original.headers["content-type"] == "image/png" && original.headers["content-disposition"]?.hasPrefix("attachment;") == true,
+          "gallery: HEAD original 200 image/png, \(original.headers["content-length"] ?? "?") bytes (got \(original.status))")
+      }
+      let gone = await get("127.0.0.1", "/projects/\(GalleryAPI.projectID(name: project + " (missing)"))/images", token: token)
+      check(gone.status == 404 && (json(gone.body)["error"] as? [String: Any])?["code"] as? String == "project_not_found", "gallery: unknown project 404 project_not_found")
+    }
+    server.galleryEnabled = false
+  }
+
   static func modernChecks(
     lan: String, port: Int, token: String,
     post: AgentNetPost, check: (Bool, String) -> Void
