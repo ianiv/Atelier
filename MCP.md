@@ -103,6 +103,17 @@ To make a certificate (with mkcert, OpenSSL, your company's CA or `tailscale cer
 
 Settings ▸ Agents ▸ Encryption ▸ Status says where HTTPS is listening, or why it isn't. **Connect an Agent** then offers the `https://` addresses. The token rules don't change.
 
+### Gallery app (iPhone)
+
+**Settings ▸ Agents ▸ Gallery App ▸ Gallery app** (off by default) lets the Atelier Gallery app on an iPhone browse every project's images and videos and download them. It only reads: it can't generate, change anything, or use the agent tools. The same server serves it, under `/gallery/v1`, so the MCP server must be on.
+
+- **HTTPS on your tailnet only.** The phone connects to `https://<name>.<tailnet>.ts.net/gallery/v1`, through Atelier's own Tailscale node, so set **Access** to **Local network** and **Encryption ▸ HTTPS** to **Tailscale certificate** ([HTTPS](#https)); the phone needs the Tailscale app, signed in to the same tailnet. Plain HTTP from other devices, the local network and an imported certificate are all refused (403). Settings says what's missing, and **Address** shows the gallery's address once it's there.
+- **Its own token.** **Gallery Token** (**Show**, **Copy**, **Regenerate**) is separate from the MCP token and kept in your Keychain. Every gallery request sends it as `Authorization: Bearer <token>`, whatever **Require Token** says; the MCP token doesn't open the gallery, and the gallery token is refused by MCP. **Regenerate** unpairs every phone at once.
+- **Pairing.** **Show Pairing Code…** shows a QR code to scan with the iPhone. It holds `ateliergallery://connect?v=1&name=…&url=…&token=…`: the Mac's name, the gallery's address and the token, so treat it like the token.
+- **On this Mac.** Scripts and tests here can use `http://127.0.0.1:7862/gallery/v1` with the same token (start with `/info` and `/projects`). While Gallery app is off, everything under `/gallery` answers 404.
+
+The routes are `GET` (or `HEAD`) `/info`, `/projects`, `/projects/{id}/images?limit=&cursor=`, `/projects/{id}/images/{image}`, and that image's `/thumbnail?size=small|large` (the stored JPEG preview) and `/original` (a PNG as Atelier exports it, following Settings ▸ Images; a video's is its first frame). A project's id is its name in base64url, so it changes when the project is renamed; an image's is its tensor id. Thumbnails and originals can be cached for good (`ETag`, `If-None-Match`); at most two originals are made at a time, and a busy server answers 503 with `Retry-After`. Connections stay open between requests (HTTP/1.1 keep-alive, closed after 30 idle seconds).
+
 Then ask for an image, for example: "Use Atelier to make a 1024×1024 watercolor of a lighthouse at dusk with FLUX.2 klein, then save it to ~/Desktop."
 
 ## Tools

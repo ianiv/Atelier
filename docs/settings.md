@@ -87,6 +87,8 @@ Lets Claude Code, Codex, Gemini CLI, Cursor, VS Code and other MCP clients on th
 
 **Access** is **This Mac only** (the default) or **Local network**, which lets agents on other computers on your local network or tailnet connect too. With Local network, **Require Token** (on by default) makes them send the token shown below it (**Show**, **Copy**, **Regenerate**); agents on this Mac never need it. Agents on other devices can't read or write files on this Mac: they send images inline and get results inline. Use Local network only on a network you trust; elsewhere, turn on HTTPS and keep the token on (see [Before you turn on Local network](../MCP.md#before-you-turn-on-local-network)). **Encryption ▸ HTTPS** serves other devices over HTTPS with a Tailscale certificate or one you import; see [Certificates for HTTPS](certificates.md) for making one and having agents trust it. **Address** under Connect an Agent picks which of this Mac's addresses the setup uses. See [From another device](../MCP.md#from-another-device). For the Port and HTTPS Port, and what Status and **Try Again** do when a port is taken, see [Turn it on](../MCP.md#turn-it-on) and [HTTPS](../MCP.md#https).
 
+**Gallery App ▸ Gallery app** (off by default) lets the Atelier Gallery app on an iPhone browse and download your projects' images, read-only, over HTTPS at Atelier's Tailscale name (Access on Local network, HTTPS on Tailscale certificate). It has its own **Gallery Token** (**Show**, **Copy**, **Regenerate**), separate from the MCP token, and **Show Pairing Code…** shows the QR code the phone scans. See [Gallery app (iPhone)](../MCP.md#gallery-app-iphone).
+
 ## Where Atelier keeps things
 
 | What | Where |

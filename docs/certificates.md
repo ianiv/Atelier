@@ -47,6 +47,8 @@ Atelier's own Tailscale node gets a certificate for its tailnet name and serves 
 4. Encryption's **Status** shows **Getting the certificate from Tailscale…** (the first time can take a minute), then **Listening at https://<name>.<tailnet>.ts.net/mcp**. **Certificate** shows its name and expiry, and **SHA-256** its fingerprint.
 5. In **Connect an Agent**, pick that address under **Address** and copy the setup to the other device. That device has to be on your tailnet (the Tailscale app, or Atelier signed in there).
 
+The iPhone gallery app uses this certificate and nothing else: with **Gallery app** on (Settings ▸ Agents ▸ Gallery App), it connects to `https://<name>.<tailnet>.ts.net/gallery/v1`, never over plain HTTP or an imported certificate. See [Gallery app (iPhone)](../MCP.md#gallery-app-iphone).
+
 The certificate lasts 90 days. Atelier asks Tailscale for it each day, and Tailscale issues a new one once less than 14 days are left. **Renew** asks now; it gets a new certificate only within those 14 days, and otherwise the same one. Status warns in orange if a renewal failed or the certificate has under 14 days left (which means renewals are failing).
 
 The certificate comes from Let's Encrypt, which lists every certificate it issues in public [Certificate Transparency](https://certificate.transparency.dev) logs. Your tailnet's name (`<tailnet>.ts.net`) and this device's name on it become public. Nobody can reach the device from that name alone, but don't pick a device name you'd mind being seen.
