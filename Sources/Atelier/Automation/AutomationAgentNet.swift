@@ -509,9 +509,11 @@ extension Automation {
       await Project(url: HistoryStore.url(for: name)).close()
       await rateInOtherProject(named: name, token: token)
       if let trashed = try? await history.delete(name) {
-        // Its -wal and -shm go to the Trash on their own, under their own names.
+        // Its -wal, -shm and -media go to the Trash on their own, under their own names. When the Trash renamed
+        // the project file, those names may belong to another project's sidecars, so they stay.
         let inTrash = trashed.deletingLastPathComponent().appending(path: HistoryStore.url(for: name).lastPathComponent)
-        for file in Set([trashed] + ProjectFiles.sidecars(of: trashed) + ProjectFiles.sidecars(of: inTrash)) {
+        let sidecars = trashed.standardizedFileURL == inTrash.standardizedFileURL ? ProjectFiles.sidecars(of: inTrash) : []
+        for file in Set([trashed] + sidecars) {
           try? FileManager.default.removeItem(at: file)
         }
       }
