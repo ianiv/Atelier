@@ -823,8 +823,9 @@ final class AgentServer {
   }
 
   /// A gallery request (`GalleryAPI`): 404 while Gallery App is off, then the peer (this Mac, or
-  /// the tailnet's HTTPS), the gallery token, the route and its methods. A body is refused past a
-  /// rating's size here too: this Mac's requests skip the check made before it's read.
+  /// the tailnet's HTTPS), the gallery token, the route and its methods. Only a rating has a body,
+  /// of at most `GalleryAPI.maxRatingBody` bytes, checked here too: this Mac's requests skip the
+  /// check made before it's read (`AgentAuth.earlyRefusal`).
   private func handleGallery(
     _ request: LoopbackHTTPServer.Request, path: String, query: [String: String], originPort: Int, via responder: LoopbackHTTPServer.Responder
   ) {
@@ -843,7 +844,7 @@ final class AgentServer {
     guard let route = GalleryAPI.route(path: path) else { return send(.failure(.notFound)) }
     let methods = GalleryAPI.methods(for: route)
     guard methods.contains(request.method) else { return send(.failure(.methodNotAllowed(allow: methods))) }
-    guard request.body.count <= GalleryAPI.maxRatingBody else { return send(.failure(.payloadTooLarge)) }
+    guard GalleryAPI.accepts(bodyOf: request.body.count, for: route) else { return send(.failure(.payloadTooLarge)) }
     let ifNoneMatch = request.headers["if-none-match"]
     let body = request.body
     Task { @MainActor [gallery] in

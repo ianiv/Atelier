@@ -6,9 +6,10 @@ import Foundation
 /// answers the routes; `AgentServer` hands it `/gallery/v1/…` requests.
 ///
 /// It reads, plus star ratings (`PUT …/rating`), and has a token of its own, which MCP never
-/// accepts, so pairing a phone gives it the images and their ratings and nothing else. Other devices reach it only through the embedded Tailscale node's
-/// HTTPS on 443 (`Binding.tailnetBridge`, `Request.viaBridge`); this Mac's own clients may use
-/// the plain loopback port, for tests and scripts.
+/// accepts, so pairing a phone gives it the images and their ratings and nothing else. Other
+/// devices reach it only through the embedded Tailscale node's HTTPS on 443
+/// (`Binding.tailnetBridge`, `Request.viaBridge`); this Mac's own clients may use the plain
+/// loopback port, for tests and scripts.
 nonisolated enum GalleryAPI {
   static let basePath = "/gallery/v1"
   static let version = 1
@@ -130,6 +131,13 @@ nonisolated enum GalleryAPI {
   static func methods(for route: Route) -> [String] {
     if case .rating = route { return ["PUT"] }
     return ["GET", "HEAD"]
+  }
+
+  /// Whether a request to `route` may carry a body of `count` bytes: only a rating has one.
+  static func accepts(bodyOf count: Int, for route: Route) -> Bool {
+    if count == 0 { return true }
+    guard case .rating = route else { return false }
+    return count <= maxRatingBody
   }
 
   /// A request target's path and query items (the last of a repeated name wins).

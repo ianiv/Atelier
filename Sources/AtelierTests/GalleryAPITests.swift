@@ -169,6 +169,22 @@ struct GalleryAPITests {
     #expect(GalleryAPI.Failure.notFound.headers["Allow"] == nil)
   }
 
+  /// Only a rating has a body, and a small one; every other route takes none, whatever its size.
+  @Test func onlyARatingTakesABody() {
+    let rating = GalleryAPI.Route.rating(project: "P", image: "1")
+    #expect(GalleryAPI.accepts(bodyOf: 0, for: rating))
+    #expect(GalleryAPI.accepts(bodyOf: 12, for: rating))
+    #expect(GalleryAPI.accepts(bodyOf: GalleryAPI.maxRatingBody, for: rating))
+    #expect(!GalleryAPI.accepts(bodyOf: GalleryAPI.maxRatingBody + 1, for: rating))
+    for route: GalleryAPI.Route in [
+      .info, .projects, .images(project: "P"), .image(project: "P", image: "1"), .thumbnail(project: "P", image: "1"), .original(project: "P", image: "1"),
+    ] {
+      #expect(GalleryAPI.accepts(bodyOf: 0, for: route), "\(route)")
+      #expect(!GalleryAPI.accepts(bodyOf: 1, for: route), "\(route)")
+      #expect(!GalleryAPI.accepts(bodyOf: GalleryAPI.maxRatingBody, for: route), "\(route)")
+    }
+  }
+
   // MARK: - Ratings
 
   @Test func ratingBodies() throws {
