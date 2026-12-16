@@ -82,6 +82,7 @@
 		7E1C0A0100000000000B9004 /* Ref2VAReferencesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E1C0A0100000000000B9003 /* Ref2VAReferencesTests.swift */; };
 		7E1C0A0100000000000B0402 /* MediaTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E1C0A0100000000000B0401 /* MediaTests.swift */; };
 		7E1C0A0100000000000B0602 /* ClipSoundTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E1C0A0100000000000B0601 /* ClipSoundTests.swift */; };
+		7E1C0A0100000000000B0C52 /* ClipPlayerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E1C0A0100000000000B0C51 /* ClipPlayerTests.swift */; };
 		5C4ED0A1B2C3D4E5F6A7B801 /* ScheduleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C4ED0A1B2C3D4E5F6A7B802 /* ScheduleTests.swift */; };
 		5C4ED0A1B2C3D4E5F6A7C901 /* ComfySamplerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C4ED0A1B2C3D4E5F6A7C902 /* ComfySamplerTests.swift */; };
 		5E1F2E0A00000000000A0001 /* SelfRefineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E1F2E0A00000000000A0002 /* SelfRefineTests.swift */; };
@@ -538,6 +539,7 @@
 		7E1C0A0100000000000B9003 /* Ref2VAReferencesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Ref2VAReferencesTests.swift; sourceTree = "<group>"; };
 		7E1C0A0100000000000B0401 /* MediaTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaTests.swift; sourceTree = "<group>"; };
 		7E1C0A0100000000000B0601 /* ClipSoundTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipSoundTests.swift; sourceTree = "<group>"; };
+		7E1C0A0100000000000B0C51 /* ClipPlayerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipPlayerTests.swift; sourceTree = "<group>"; };
 		5C4ED0A1B2C3D4E5F6A7B802 /* ScheduleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScheduleTests.swift; sourceTree = "<group>"; };
 		5C4ED0A1B2C3D4E5F6A7C902 /* ComfySamplerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComfySamplerTests.swift; sourceTree = "<group>"; };
 		5E1F2E0A00000000000A0002 /* SelfRefineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SelfRefineTests.swift; sourceTree = "<group>"; };
@@ -1421,6 +1423,7 @@
 				7E1C0A0100000000000B9003 /* Ref2VAReferencesTests.swift */,
 				7E1C0A0100000000000B0401 /* MediaTests.swift */,
 				7E1C0A0100000000000B0601 /* ClipSoundTests.swift */,
+				7E1C0A0100000000000B0C51 /* ClipPlayerTests.swift */,
 				5C4ED0A1B2C3D4E5F6A7B802 /* ScheduleTests.swift */,
 				5C4ED0A1B2C3D4E5F6A7C902 /* ComfySamplerTests.swift */,
 				5E1F2E0A00000000000A0002 /* SelfRefineTests.swift */,
@@ -2110,6 +2113,7 @@
 				7E1C0A0100000000000B9004 /* Ref2VAReferencesTests.swift in Sources */,
 				7E1C0A0100000000000B0402 /* MediaTests.swift in Sources */,
 				7E1C0A0100000000000B0602 /* ClipSoundTests.swift in Sources */,
+				7E1C0A0100000000000B0C52 /* ClipPlayerTests.swift in Sources */,
 				5C4ED0A1B2C3D4E5F6A7B801 /* ScheduleTests.swift in Sources */,
 				5C4ED0A1B2C3D4E5F6A7C901 /* ComfySamplerTests.swift in Sources */,
 				5E1F2E0A00000000000A0001 /* SelfRefineTests.swift in Sources */,

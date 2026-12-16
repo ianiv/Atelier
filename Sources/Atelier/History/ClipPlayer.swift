@@ -168,12 +168,15 @@ private extension View {
 }
 
 /// A looping player for one clip, reading it from its project. Frames are decoded a second
-/// ahead of the playhead, several at once: one frame's fpzip tensor takes ~75 ms to read
-/// (1280×832), longer than a frame lasts at 24 fps, but each read opens the store on its own
-/// (`Project.clipFrame`), so four together keep up. The soundtrack, when there is one, is the
-/// clock (an `AVAudioPlayerNode` looping it), so the picture follows the sound; a silent clip
-/// runs on the system clock. A frame that isn't decoded in time is skipped: the one before it
-/// stays up.
+/// ahead of the playhead, several at once: one frame's fpzip tensor takes ~75 ms to read at
+/// 1280×832 and ~145 ms at 1920×1088 (longer still while a generation shares the cores), longer
+/// than a frame lasts at 24 fps, but each read opens the store on its own (`Project.clipFrame`),
+/// so reads on half the cores together keep up. While playing, decoding starts as many frames past
+/// the playhead as pass during one read (`ClipPrefetch.lead`), so a frame is ready when it's due
+/// rather than just after. The soundtrack, when there is one, is the clock (an
+/// `AVAudioPlayerNode` looping it), so the picture follows the sound; a silent clip runs on the
+/// system clock. A frame that isn't decoded in time is skipped: the one before it stays up, or a
+/// frame that lands a little late if nothing newer has.
 ///
 /// An imported video (`ClipInfo.media`) plays from its file instead, through the Video Editor's
 /// player (`TimelinePlayback`, on `TimelineComposition.make(file:)`), looping, with its sound: its
@@ -221,6 +224,9 @@ final class ClipPlayback {
   /// can't clear the entry of a newer one for the same frame.
   @ObservationIgnored private var decoding: [Int: (token: Int, task: Task<Void, Never>)] = [:]
   @ObservationIgnored private var nextToken = 0
+  /// A moving mean of how long a frame takes from asking for it to having it, in seconds; nil
+  /// until one has been read.
+  @ObservationIgnored private var averageDecode: Double?
   /// Goes up when the clip changes, so nothing of the old one lands in the new one.
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var audioTask: Task<Void, Never>?
@@ -243,7 +249,9 @@ final class ClipPlayback {
 
   /// How far ahead frames are decoded, and how many at once.
   private static let lookahead = 24
-  private static let concurrentDecodes = 4
+  private static let concurrentDecodes = max(4, ProcessInfo.processInfo.activeProcessorCount / 2)
+  /// How far behind the playhead, in seconds, a frame still decoding is let finish and shown.
+  private static let lateness = 0.25
 
   init() {
     engine.attach(audioPlayer)
@@ -265,6 +273,7 @@ final class ClipPlayback {
     for entry in decoding.values { entry.task.cancel() }
     decoding = [:]
     decoded = [:]
+    averageDecode = nil
     audioTask?.cancel()
     audioTask = nil
     soundtrack = nil
@@ -475,22 +484,39 @@ final class ClipPlayback {
 
   // MARK: Frames
 
-  /// Puts frame `index` up if it's decoded (otherwise the one up now stays until it is), and
-  /// keeps the frames after it decoding.
+  /// Puts frame `index` up if it's decoded (otherwise the one up now stays until it is, or while
+  /// playing a late frame newer than it), and keeps the frames after it decoding.
   private func show(index: Int) {
     if index != shownIndex, let image = decoded[index] {
-      projectFrame = image
-      shownIndex = index
-      shownFrameTensorId = frameIds[index]
+      put(index, image)
+    } else if isPlaying, index != shownIndex,
+              let late = ClipPrefetch.lateFrame(
+                playhead: index, shown: shownIndex, late: lateFrames, count: frameIds.count,
+                isDecoded: { decoded[$0] != nil }),
+              let image = decoded[late]
+    {
+      put(late, image)
     }
     prefetch(from: index)
   }
 
+  private func put(_ index: Int, _ image: CGImage) {
+    projectFrame = image
+    shownIndex = index
+    shownFrameTensorId = frameIds[index]
+  }
+
+  private var lateFrames: Int { Int((Self.lateness * framesPerSecond).rounded(.up)) }
+
   private func prefetch(from index: Int) {
     guard let project, !frameIds.isEmpty else { return }
     let count = frameIds.count
-    let wanted = (0..<min(Self.lookahead, count)).map { (index + $0) % count }
-    let keep = Set(wanted).union(shownIndex.map { [$0] } ?? [])
+    let lead = ClipPrefetch.lead(
+      averageDecode: averageDecode, framesPerSecond: framesPerSecond, playing: isPlaying,
+      lookahead: Self.lookahead, count: count)
+    let window = ClipPrefetch.window(
+      playhead: index, lead: lead, lookahead: Self.lookahead, late: isPlaying ? lateFrames : 0, count: count)
+    let keep = window.keep.union(shownIndex.map { [$0] } ?? [])
     for key in decoded.keys where !keep.contains(key) {
       decoded[key] = nil
     }
@@ -498,13 +524,19 @@ final class ClipPlayback {
       entry.task.cancel()
       decoding[key] = nil
     }
-    for next in wanted where decoded[next] == nil && decoding[next] == nil {
+    for next in window.wanted where decoded[next] == nil && decoding[next] == nil {
       guard decoding.count < Self.concurrentDecodes else { break }
       let id = frameIds[next], current = generation, token = nextToken
       nextToken += 1
       let task = Task { [weak self] in
+        let clock = ContinuousClock(), started = clock.now
         let image = await project.read { $0.clipFrame(tensorId: id) }
-        guard let self, current == self.generation, self.decoding[next]?.token == token else { return }
+        guard let self, current == self.generation else { return }
+        if image != nil {
+          let seconds = (clock.now - started) / .seconds(1)
+          self.averageDecode = self.averageDecode.map { $0 + (seconds - $0) * 0.2 } ?? seconds
+        }
+        guard self.decoding[next]?.token == token else { return }
         self.decoding[next] = nil
         if let image {
           self.decoded[next] = image
@@ -557,6 +589,45 @@ final class ClipPlayback {
       destination[channel].update(from: source[channel] + start, count: count)
     }
     return rest
+  }
+}
+
+/// Which of a looping clip's frames `ClipPlayback` decodes, by index, around a playhead.
+nonisolated enum ClipPrefetch {
+  /// How many frames past the playhead decoding starts. Paused, none: the playhead's own frame is
+  /// the one wanted. Playing, as many as pass during one read: a frame asked for sooner is due
+  /// before it's read, so it would be skipped anyway, and its read would hold up one in time.
+  static func lead(averageDecode: Double?, framesPerSecond: Double, playing: Bool, lookahead: Int, count: Int) -> Int {
+    guard playing, let averageDecode, averageDecode.isFinite, averageDecode > 0, framesPerSecond > 0 else { return 0 }
+    let frames = (averageDecode * framesPerSecond).rounded(.up)
+    return Int(min(frames, Double(max(min(lookahead, count - 1), 0))))
+  }
+
+  /// The frames to decode, in order, from `lead` past the playhead for `lookahead` frames, and
+  /// which to keep: those, the ones from the playhead to them (decoded or decoding, they're due
+  /// first), and the `late` frames just behind it, whose reads are let finish.
+  static func window(playhead: Int, lead: Int, lookahead: Int, late: Int, count: Int) -> (wanted: [Int], keep: Set<Int>) {
+    guard count > 0 else { return ([], []) }
+    let wrap = { (offset: Int) in ((playhead + offset) % count + count) % count }
+    let wanted = (0..<min(lookahead, count)).map { wrap(lead + $0) }
+    var keep = Set(wanted)
+    for offset in -min(late, count - 1)..<min(lead, count) {
+      keep.insert(wrap(offset))
+    }
+    return (wanted, keep)
+  }
+
+  /// The newest decoded frame at most `late` frames behind the playhead, when it's newer than the
+  /// frame `shown`; nil otherwise, so an older frame never replaces a newer one.
+  static func lateFrame(playhead: Int, shown: Int?, late: Int, count: Int, isDecoded: (Int) -> Bool) -> Int? {
+    guard count > 1, late > 0 else { return nil }
+    let behind = { (index: Int) in ((playhead - index) % count + count) % count }
+    let shownBehind = shown.map(behind) ?? Int.max
+    for distance in 1...min(late, count - 1) where distance < shownBehind {
+      let index = ((playhead - distance) % count + count) % count
+      if isDecoded(index) { return index }
+    }
+    return nil
   }
 }
 
