@@ -25,6 +25,10 @@ import UniformTypeIdentifiers
 /// 2026-07-28 clients send their version in every request's `_meta` and headers. It also serves
 /// the user's skills (`io.modelcontextprotocol/skills`, `SkillsRPC`), with the fallback tools
 /// list_skills and read_skill for clients that only call tools.
+///
+/// The same listeners serve the read-only gallery API for the iPhone app under `/gallery/v1`
+/// (`GalleryAPI`, `GalleryService`) while Gallery App is on, with a token of its own; other devices
+/// reach it only over the tailnet's HTTPS.
 @MainActor
 @Observable
 final class AgentServer {
@@ -35,6 +39,7 @@ final class AgentServer {
   private static let requireTokenKey = "agentServer.requireToken"
   private static let encryptionKey = "agentServer.encryption"
   private static let httpsPortKey = "agentServer.httpsPort"
+  private static let galleryKey = "agentServer.gallery"
 
   var isEnabled: Bool {
     didSet {
@@ -94,6 +99,23 @@ final class AgentServer {
   private(set) var token: String? {
     didSet { syncGate() }
   }
+
+  /// Settings → Agents → Gallery App: the gallery API for the iPhone app. Checked per request, so
+  /// it needs no restart.
+  var galleryEnabled: Bool {
+    didSet {
+      guard galleryEnabled != oldValue else { return }
+      defaults.set(galleryEnabled, forKey: Self.galleryKey)
+      if galleryEnabled { ensureGalleryToken() }
+      syncGate()
+    }
+  }
+
+  /// The gallery app's token: it reads images and nothing else, and MCP never takes it. Every
+  /// gallery request sends it, this Mac's too.
+  private(set) var galleryToken: String? {
+    didSet { syncGate() }
+  }
   /// The addresses other devices use, refreshed when the listener starts and Settings opens.
   private(set) var networkEndpoints: [String] = []
 
@@ -146,6 +168,9 @@ final class AgentServer {
   private let forcedNetwork: Bool
   private let defaults: UserDefaults
   private let tokens: AgentTokenStore
+  private let galleryTokens: AgentTokenStore
+  /// Answers the gallery's routes.
+  let gallery: GalleryService
   private let certificates: AgentCertificateStore
   private var certificateLoaded = false
   /// A scripted check's own certificate, in place of the imported one.
@@ -257,6 +282,8 @@ final class AgentServer {
     // A scripted run never touches the user's Keychain.
     let secrets = secrets ?? (Automation.isRequested ? MemorySecretStore() : KeychainSecretStore(service: "Atelier Agents"))
     tokens = AgentTokenStore(secrets: secrets)
+    galleryTokens = AgentTokenStore(secrets: secrets, account: AgentTokenStore.galleryAccount)
+    gallery = GalleryService(history: create.history)
     certificates = AgentCertificateStore(secrets: secrets)
     certificateOverride = certificate
     tailnet = create.tailnet
@@ -267,6 +294,7 @@ final class AgentServer {
     port = defaults.object(forKey: Self.portKey) as? Int ?? Self.defaultPort
     access = defaults.string(forKey: Self.accessKey).flatMap(AgentAccess.init(rawValue:)) ?? .thisMac
     requireToken = defaults.object(forKey: Self.requireTokenKey) as? Bool ?? true
+    galleryEnabled = defaults.bool(forKey: Self.galleryKey)
     let args = commandLine ? CommandLine.arguments : []
     forcedNetwork = args.contains("--mcp-network")
     forcedOn = args.contains("--mcp") || forcedNetwork
@@ -275,6 +303,7 @@ final class AgentServer {
     }
     // Read from the Keychain only when it's in use; `ensureToken` reads it otherwise.
     if activeAccess == .localNetwork { token = tokens.load() }
+    if galleryEnabled { galleryToken = galleryTokens.load() }
     // Scripted checks leave the user's server (and its port) alone unless asked with `--mcp`.
     if commandLine, Automation.isRequested, !forcedOn { return }
     tailnetWasRunning = tailnet?.isSignedIn ?? false
@@ -286,7 +315,8 @@ final class AgentServer {
   }
 
   private func syncGate() {
-    let current = AgentAuth.Gate(networkOpen: activeAccess == .localNetwork, requireToken: requireToken, token: token)
+    let current = AgentAuth.Gate(
+      networkOpen: activeAccess == .localNetwork, requireToken: requireToken, token: token, galleryToken: galleryEnabled ? galleryToken : nil)
     gate.state.withLock { $0 = current }
   }
 
@@ -301,6 +331,38 @@ final class AgentServer {
   /// A new token; clients with the old one get 401 from their next request.
   func regenerateToken() {
     token = tokens.regenerate()
+  }
+
+  /// The gallery's token, made now if there isn't one yet.
+  @discardableResult func ensureGalleryToken() -> String {
+    if let galleryToken { return galleryToken }
+    let made = galleryTokens.ensure()
+    galleryToken = made
+    return made
+  }
+
+  /// A new gallery token: a paired phone gets 401 until it's paired again.
+  func regenerateGalleryToken() {
+    galleryToken = galleryTokens.regenerate()
+  }
+
+  /// Where the iPhone app reaches the gallery: the embedded Tailscale node's HTTPS, the only way
+  /// another device gets in. Nil until the server, Local network and Tailscale's HTTPS are all on
+  /// and the node has a name.
+  var galleryURL: String? {
+    guard isEnabled || forcedOn, usesHTTPS, encryption == .tailscale, let tailnetName else { return nil }
+    return AgentAuth.endpoint(scheme: "https", host: tailnetName, port: AgentAuth.tailnetHTTPSPort, path: GalleryAPI.basePath)
+  }
+
+  /// The gallery on this Mac's own port, for scripts and tests here.
+  var galleryLocalURL: String {
+    AgentAuth.endpoint(host: "127.0.0.1", port: activePort, path: GalleryAPI.basePath)
+  }
+
+  /// What the pairing QR code holds, once there's somewhere for the phone to connect.
+  var galleryPairingLink: String? {
+    guard galleryEnabled, let url = galleryURL, let galleryToken else { return nil }
+    return GalleryAPI.pairingLink(name: RemoteNetworkInfo.deviceName, url: url, token: galleryToken)
   }
 
   /// This Mac's addresses as other devices reach it: the local network address, the .local name
@@ -454,6 +516,7 @@ final class AgentServer {
       if requireToken { ensureToken() }
       refreshEndpoints()
     }
+    if galleryEnabled { ensureGalleryToken() }
     // Compute already has it (turned on while this server was off): the system would let both
     // listen, so it's refused here.
     if let clash = ports.claims.conflict(port: activePort, for: .mcp) {
@@ -645,36 +708,41 @@ final class AgentServer {
 
   // MARK: - HTTP
 
-  private func handle(_ request: LoopbackHTTPServer.Request, _ responder: LoopbackHTTPServer.Responder, originPort: Int) {
-    let path = request.path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? ""
-    guard path == "/mcp" || path == "/mcp/" else {
-      return responder.send(status: 404, body: Data())
-    }
-    // On the loopback binding every peer is, and the listener only lets in allowed networks.
-    let isRemote = !AgentAuth.isLoopback(request.peer)
-    // A connection the old wildcard listener took just before Access went back to This Mac only.
-    if isRemote, activeAccess != .localNetwork {
-      return responder.send(status: 403, body: Data())
-    }
+  /// Whether the request may reach this server at all, whichever route: a connection the old
+  /// wildcard listener took just before Access went back to This Mac only can't, nor can a web
+  /// page from another site.
+  private func admits(_ request: LoopbackHTTPServer.Request, isRemote: Bool, originPort: Int) -> Bool {
+    if isRemote, activeAccess != .localNetwork { return false }
     if isRemote {
       // Other devices reach this Mac by whatever name or address, so the Host header says
       // nothing; a page from another site must still not drive the server from a browser.
       let own = AgentAuth.ownHosts(
         addresses: RemoteNetworkInfo.interfaces().map(\.address), hostName: ProcessInfo.processInfo.hostName,
         tailnetName: tailnetName)
-      guard AgentAuth.allowsRemote(origin: request.headers["origin"], ownHosts: own, port: originPort) else {
-        return responder.send(status: 403, body: Data())
-      }
-    } else {
-      // Only pages and clients on this Mac: a web page elsewhere could otherwise reach the
-      // loopback port through DNS rebinding.
-      guard AgentAuth.isLoopback(host: request.headers["host"]),
-        request.headers["origin"].map({ AgentAuth.isLoopback(origin: $0) }) ?? true
-      else {
-        return responder.send(status: 403, body: Data())
-      }
+      return AgentAuth.allowsRemote(origin: request.headers["origin"], ownHosts: own, port: originPort)
     }
+    // Only pages and clients on this Mac: a web page elsewhere could otherwise reach the
+    // loopback port through DNS rebinding.
+    return AgentAuth.isLoopback(host: request.headers["host"])
+      && (request.headers["origin"].map { AgentAuth.isLoopback(origin: $0) } ?? true)
+  }
+
+  private func handle(_ request: LoopbackHTTPServer.Request, _ responder: LoopbackHTTPServer.Responder, originPort: Int) {
+    let (path, query) = GalleryAPI.split(target: request.path)
+    if GalleryAPI.isGalleryPath(path) {
+      return handleGallery(request, path: path, query: query, originPort: originPort, via: responder)
+    }
+    guard path == "/mcp" || path == "/mcp/" else {
+      return responder.send(status: 404, body: Data())
+    }
+    // On the loopback binding every peer is, and the listener only lets in allowed networks.
+    let isRemote = !AgentAuth.isLoopback(request.peer)
+    guard admits(request, isRemote: isRemote, originPort: originPort) else {
+      return responder.send(status: 403, body: Data())
+    }
+    // The gallery's token only reads images: it never stands in for MCP's, even where MCP needs none.
     guard
+      !AgentAuth.carries(request.headers["authorization"], token: galleryToken),
       AgentAuth.isAuthorized(
         peerIsLoopback: !isRemote, requireToken: networkNeedsToken, authorization: request.headers["authorization"], token: token)
     else {
@@ -751,6 +819,31 @@ final class AgentServer {
       // The 2026-07-28 transport answers an unknown method (ping and subscriptions/listen
       // included, which this server doesn't have) with 404.
       respond(error: -32601, "Method not found: \(method)", id: id, status: era.isModern ? 404 : 200, via: responder)
+    }
+  }
+
+  /// A gallery request (`GalleryAPI`): 404 while Gallery App is off, then the peer (this Mac, or
+  /// the tailnet's HTTPS), the gallery token, GET or HEAD only, and the route.
+  private func handleGallery(
+    _ request: LoopbackHTTPServer.Request, path: String, query: [String: String], originPort: Int, via responder: LoopbackHTTPServer.Responder
+  ) {
+    let isHead = request.method == "HEAD"
+    func send(_ response: GalleryService.Response) {
+      responder.send(status: response.status, contentType: response.contentType, headers: response.headers, body: response.body, omitBody: isHead)
+    }
+    guard galleryEnabled else { return send(.failure(.notFound)) }
+    let isRemote = !AgentAuth.isLoopback(request.peer)
+    guard admits(request, isRemote: isRemote, originPort: originPort) else { return send(.failure(.forbidden)) }
+    switch GalleryAPI.access(peer: request.peer, authorization: request.headers["authorization"], galleryToken: galleryToken) {
+    case .forbidden: return send(.failure(.forbidden))
+    case .unauthorized: return send(.failure(.unauthorized))
+    case .allowed: break
+    }
+    guard request.method == "GET" || isHead else { return send(.failure(.methodNotAllowed)) }
+    guard let route = GalleryAPI.route(path: path) else { return send(.failure(.notFound)) }
+    let ifNoneMatch = request.headers["if-none-match"]
+    Task { @MainActor [gallery] in
+      send(await gallery.respond(to: route, query: query, ifNoneMatch: ifNoneMatch))
     }
   }
 

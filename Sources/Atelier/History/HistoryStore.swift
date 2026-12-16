@@ -2007,11 +2007,28 @@ final class HistoryStore {
   }
 
   static func pngData(_ image: CGImage, sidecar: Sidecar) throws -> Data {
-    guard AppSettings.embedsSettings else {
+    try pngData(image, sidecar: sidecar, metadata: pngMetadata(for: sidecar))
+  }
+
+  /// What a PNG of the step carries, unless Settings turns that off (nil). Made here, on the main
+  /// actor, since it reads the settings registry; the encoding can then run anywhere.
+  static func pngMetadata(for sidecar: Sidecar) -> PNGMetadata? {
+    AppSettings.embedsSettings ? PNGMetadata(properties: ImageMetadata.properties(for: sidecar)) : nil
+  }
+
+  /// ImageIO properties for a PNG: strings, numbers and dictionaries of them, never changed once
+  /// made, so they can go to whatever encodes it.
+  nonisolated struct PNGMetadata: @unchecked Sendable {
+    var properties: [CFString: Any]
+  }
+
+  /// `pngData(_:sidecar:)` off the main actor, with its metadata made beforehand.
+  nonisolated static func pngData(_ image: CGImage, sidecar: Sidecar, metadata: PNGMetadata?) throws -> Data {
+    guard let metadata else {
       guard let png = ImageTensor.png(image) else { throw ProjectError.badImage }
       return png
     }
-    guard let png = ImageTensor.png(image, properties: ImageMetadata.properties(for: sidecar))
+    guard let png = ImageTensor.png(image, properties: metadata.properties)
     else { throw ProjectError.badImage }
     let json = try encoder.encode(sidecar)
     let tagged = PNGText.inserting(
@@ -2046,11 +2063,16 @@ final class HistoryStore {
   /// unless Settings ▸ Images says the image's own size (`AppSettings.exportsFullDetail`).
   func exportImage(for item: HistoryItem, in project: Project? = nil) async -> CGImage? {
     let project = project ?? self.project
+    return await project.read { Self.exportImage(for: item, in: $0) }
+  }
+
+  /// `exportImage(for:in:)` where the project is already being read (`Project.read`).
+  nonisolated static func exportImage(for item: HistoryItem, in project: Project) -> CGImage? {
     let density = AppSettings.exportsFullDetail ? Project.finestDensity : 120
     guard let tensorId = item.imageTensorId else { return nil }
     // A sketch with its strokes, as History shows it (it has no finer layers).
-    if item.isSketch { return await project.read { $0.image(for: item) } }
-    return await project.read { $0.image(tensorId: tensorId, density: density) }
+    if item.isSketch { return project.image(for: item) }
+    return project.image(tensorId: tensorId, density: density)
   }
 
   /// The step's image at full detail when it has layers finer than its image; nil when it has
@@ -2088,7 +2110,7 @@ final class HistoryStore {
 
   private static let thumbnails = NSCache<NSString, CGImage>()
 
-  private static let encoder: JSONEncoder = {
+  private nonisolated static let encoder: JSONEncoder = {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
     encoder.dateEncodingStrategy = .iso8601

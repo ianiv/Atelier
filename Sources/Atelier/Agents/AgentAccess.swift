@@ -106,16 +106,27 @@ nonisolated enum AgentAuth {
     var networkOpen = false
     var requireToken = true
     var token: String?
+    /// The gallery app's token, while the gallery is on.
+    var galleryToken: String?
   }
 
   /// Decided as soon as a request's headers are in, before its body is read, so a device
   /// without the token can't make the server take in a large body: the status to answer with,
   /// or nil to read on. A listener from before Access went back to This Mac only can still hand
   /// over a connection, which is refused here (403) rather than let in without a token.
+  /// The gallery's token gets a request this far too; which routes take which token is the
+  /// server's to decide once it knows the path (MCP never takes the gallery's).
   static func earlyRefusal(peer: RemoteIP?, authorization: String?, gate: Gate) -> Int? {
     if isLoopback(peer) { return nil }
     guard gate.networkOpen else { return 403 }
-    return isAuthorized(peerIsLoopback: false, requireToken: gate.requireToken, authorization: authorization, token: gate.token) ? nil : 401
+    if isAuthorized(peerIsLoopback: false, requireToken: gate.requireToken, authorization: authorization, token: gate.token) { return nil }
+    return carries(authorization, token: gate.galleryToken) ? nil : 401
+  }
+
+  /// Whether `authorization` is `Bearer <token>`, for a token there is.
+  static func carries(_ authorization: String?, token: String?) -> Bool {
+    guard let token, !token.isEmpty, let given = bearer(authorization) else { return false }
+    return constantTimeEquals(given, token)
   }
 
   /// Whether a request gets in. Clients on this Mac never need the token (a correct one is still
@@ -160,15 +171,15 @@ nonisolated enum AgentAuth {
   }
 
   /// `http://host:port/mcp`, with an IPv6 address in brackets.
-  static func endpoint(host: String, port: Int) -> String {
-    endpoint(scheme: "http", host: host, port: port)
+  static func endpoint(host: String, port: Int, path: String = "/mcp") -> String {
+    endpoint(scheme: "http", host: host, port: port, path: path)
   }
 
   /// `scheme://host:port/mcp`, leaving out the scheme's default port (`https://name.ts.net/mcp`).
-  static func endpoint(scheme: String, host: String, port: Int) -> String {
+  static func endpoint(scheme: String, host: String, port: Int, path: String = "/mcp") -> String {
     let defaultPort = scheme == "https" ? 443 : 80
     let address = host.contains(":") ? "[\(host)]" : host
-    return "\(scheme)://\(address)\(port == defaultPort ? "" : ":\(port)")/mcp"
+    return "\(scheme)://\(address)\(port == defaultPort ? "" : ":\(port)")\(path)"
   }
 
   /// The port the local network's HTTPS takes with an imported certificate when HTTPS Port is
@@ -267,13 +278,15 @@ nonisolated enum AgentPathGuard {
 }
 
 /// The token clients on other devices send, kept in the Keychain (memory in scripted runs) and
-/// made the first time it's needed.
+/// made the first time it's needed: MCP's, or the gallery app's under its own account.
 nonisolated struct AgentTokenStore: Sendable {
   static let account = "mcpToken"
+  static let galleryAccount = "galleryToken"
   let secrets: any RemoteSecretStore
+  var account = Self.account
 
   func load() -> String? {
-    secrets.load(Self.account).map { String(decoding: $0, as: UTF8.self) }.flatMap { $0.isEmpty ? nil : $0 }
+    secrets.load(account).map { String(decoding: $0, as: UTF8.self) }.flatMap { $0.isEmpty ? nil : $0 }
   }
 
   /// The token, made and saved if there isn't one.
@@ -284,7 +297,7 @@ nonisolated struct AgentTokenStore: Sendable {
 
   @discardableResult func regenerate() -> String {
     let token = AgentAuth.makeToken()
-    secrets.save(Data(token.utf8), account: Self.account)
+    secrets.save(Data(token.utf8), account: account)
     return token
   }
 }

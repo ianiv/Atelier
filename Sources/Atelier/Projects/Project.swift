@@ -465,6 +465,14 @@ final nonisolated class Project: Sendable {
 
   /// The JPEG preview Draw Things shows for a step; `half` is the smaller one used in grids.
   func thumbnail(previewId: Int64, half: Bool) -> CGImage? {
+    guard let data = thumbnailData(previewId: previewId, half: half),
+          let source = CGImageSourceCreateWithData(data as CFData, nil)
+    else { return nil }
+    return CGImageSourceCreateImageAtIndex(source, 0, nil)
+  }
+
+  /// The preview's stored bytes (JPEG), as they are, for the gallery to send without decoding.
+  func thumbnailData(previewId: Int64, half: Bool) -> Data? {
     let data: [UInt8]?
     if half {
       data = workspace.fetch(for: ThumbnailHistoryHalfNode.self).where(
@@ -475,10 +483,8 @@ final nonisolated class Project: Sendable {
         ThumbnailHistoryNode.id == previewId
       ).first?.data
     }
-    guard let data, !data.isEmpty,
-          let source = CGImageSourceCreateWithData(Data(data) as CFData, nil)
-    else { return nil }
-    return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    guard let data, !data.isEmpty else { return nil }
+    return Data(data)
   }
 
   /// The full-resolution image tensor.

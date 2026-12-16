@@ -412,6 +412,8 @@
 		DC8F9D63796C6AF8C0E15131 /* SkillToolCheck.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73E6E5FCA41E53E7345977C9 /* SkillToolCheck.swift */; };
 		61F1F8E5C261AFC71C8F6084 /* AgentSkillsRPC.swift in Sources */ = {isa = PBXBuildFile; fileRef = 419A89AF8F723CD38E775594 /* AgentSkillsRPC.swift */; };
 		7975BBE7C902C0A73290F896 /* AgentTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A27C1A0BE626C82C2960C8FC /* AgentTasks.swift */; };
+		906623482C20141EA74479F3 /* GalleryAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4661195C173F4C1BA0785EE8 /* GalleryAPI.swift */; };
+		B8AAB1BD25EDA13245A3F0D7 /* GalleryService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 255CB7B062D0A36E2AF1E45F /* GalleryService.swift */; };
 		5D1E9A0C3B7F4E2A9C6B0D02 /* AgentSteps.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D1E9A0C3B7F4E2A9C6B0D01 /* AgentSteps.swift */; };
 		4B924AD2992C1710E43E9B43 /* AutomationAgentSkills.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3FC88BB1B5D83CCC2F00402F /* AutomationAgentSkills.swift */; };
 		F43F05479681AC9EDB323E30 /* AgentSkillsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FFC129760F88008D9B82CF9D /* AgentSkillsTests.swift */; };
@@ -865,6 +867,8 @@
 		73E6E5FCA41E53E7345977C9 /* SkillToolCheck.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillToolCheck.swift; sourceTree = "<group>"; };
 		419A89AF8F723CD38E775594 /* AgentSkillsRPC.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSkillsRPC.swift; sourceTree = "<group>"; };
 		A27C1A0BE626C82C2960C8FC /* AgentTasks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentTasks.swift; sourceTree = "<group>"; };
+		4661195C173F4C1BA0785EE8 /* GalleryAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryAPI.swift; sourceTree = "<group>"; };
+		255CB7B062D0A36E2AF1E45F /* GalleryService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryService.swift; sourceTree = "<group>"; };
 		5D1E9A0C3B7F4E2A9C6B0D01 /* AgentSteps.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSteps.swift; sourceTree = "<group>"; };
 		3FC88BB1B5D83CCC2F00402F /* AutomationAgentSkills.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationAgentSkills.swift; sourceTree = "<group>"; };
 		FFC129760F88008D9B82CF9D /* AgentSkillsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentSkillsTests.swift; sourceTree = "<group>"; };
@@ -954,6 +958,8 @@
 				7D94F29F93F53F4B26C21101 /* Skills */,
 				419A89AF8F723CD38E775594 /* AgentSkillsRPC.swift */,
 				A27C1A0BE626C82C2960C8FC /* AgentTasks.swift */,
+				4661195C173F4C1BA0785EE8 /* GalleryAPI.swift */,
+				255CB7B062D0A36E2AF1E45F /* GalleryService.swift */,
 				5D1E9A0C3B7F4E2A9C6B0D01 /* AgentSteps.swift */,
 				73E6E5FCA41E53E7345977C9 /* SkillToolCheck.swift */,
 				09F0FF986060CA36F424AC7C /* SkillEditorModel.swift */,
@@ -1736,6 +1742,8 @@
 				4B924AD2992C1710E43E9B43 /* AutomationAgentSkills.swift in Sources */,
 				61F1F8E5C261AFC71C8F6084 /* AgentSkillsRPC.swift in Sources */,
 				7975BBE7C902C0A73290F896 /* AgentTasks.swift in Sources */,
+				906623482C20141EA74479F3 /* GalleryAPI.swift in Sources */,
+				B8AAB1BD25EDA13245A3F0D7 /* GalleryService.swift in Sources */,
 				5D1E9A0C3B7F4E2A9C6B0D02 /* AgentSteps.swift in Sources */,
 				DC8F9D63796C6AF8C0E15131 /* SkillToolCheck.swift in Sources */,
 				EDCA3D670CFA1A6B6071656C /* SkillEditorModel.swift in Sources */,
