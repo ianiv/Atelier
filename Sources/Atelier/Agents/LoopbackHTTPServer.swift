@@ -5,8 +5,10 @@ import Synchronization
 
 /// A minimal HTTP/1.1 server for the MCP endpoint, on the loopback interface or (Settings → Agents →
 /// Access → Local network) every interface with a peer filter, in plain HTTP or, with an identity,
-/// HTTPS. One request per connection: the response (a plain body, or an event stream) ends with
-/// the connection closed.
+/// HTTPS. A GET or HEAD over HTTP/1.1 keeps its connection open for the next request (the gallery
+/// app's thumbnails, each of which would otherwise need a new connection and TLS handshake, over
+/// the tailnet bridge too, which only passes bytes on); anything else, an event stream or an error
+/// ends with the connection closed.
 final nonisolated class LoopbackHTTPServer: Sendable {
   struct Request {
     var method: String
@@ -17,6 +19,12 @@ final nonisolated class LoopbackHTTPServer: Sendable {
     /// The client's address; nil if the connection didn't say or came through the tailnet bridge,
     /// where every peer looks like this Mac. Nil never counts as this Mac.
     var peer: RemoteIP?
+    /// HTTP/1.1 without `Connection: close`.
+    var isPersistent = false
+
+    /// Whether the connection may stay open after the answer: only requests whose answer is
+    /// always one whole response, so nothing the client sends next is mistaken for a hang-up.
+    var allowsKeepAlive: Bool { isPersistent && (method == "GET" || method == "HEAD") }
   }
 
   /// Where it listens.
@@ -59,12 +67,21 @@ final nonisolated class LoopbackHTTPServer: Sendable {
 
   /// Bodies past this are refused; images sent inline as base64 fit well under it.
   static let maxBodySize = 64 << 20
+  /// How long a kept-alive connection may wait for its next request.
+  let idleTimeout: TimeInterval
+  /// Requests one connection may make before it's closed, so none is held for good.
+  static let maxRequestsPerConnection = 1000
+
+  /// Kept-alive connections between requests, with how many requests each has made (which tells
+  /// one wait from the next), closed when the server stops.
+  private let idleConnections = Mutex<[ObjectIdentifier: (connection: NWConnection, served: Int)]>([:])
 
   init(
     port: UInt16, binding: Binding = .loopback, tls: AgentTLSIdentity? = nil, headCheck: HeadCheck? = nil,
-    handler: @escaping Handler
+    idleTimeout: TimeInterval = 30, handler: @escaping Handler
   ) {
     self.port = port
+    self.idleTimeout = idleTimeout
     self.binding = binding
     self.tls = tls
     self.headCheck = headCheck
@@ -201,6 +218,10 @@ final nonisolated class LoopbackHTTPServer: Sendable {
         $0.values.forEach { $0.cancel() }
         $0 = [:]
       }
+      idleConnections.withLock {
+        $0.values.forEach { $0.connection.cancel() }
+        $0 = [:]
+      }
     }
   }
 
@@ -223,7 +244,7 @@ final nonisolated class LoopbackHTTPServer: Sendable {
       }
     }
     connection.start(queue: queue)
-    receive(on: connection, peer: peer, buffer: Data(), headChecked: headCheck == nil)
+    receive(on: connection, peer: peer, buffer: Data(), headChecked: headCheck == nil, served: 0)
   }
 
   private static func peer(of connection: NWConnection) -> RemoteIP? {
@@ -231,36 +252,72 @@ final nonisolated class LoopbackHTTPServer: Sendable {
     return nil
   }
 
-  private func receive(on connection: NWConnection, peer: RemoteIP?, buffer: Data, headChecked: Bool) {
+  private func receive(on connection: NWConnection, peer: RemoteIP?, buffer: Data, headChecked: Bool, served: Int) {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) {
       [self] data, _, isComplete, error in
       var buffer = buffer
       if let data { buffer.append(data) }
-      var headChecked = headChecked
-      if !headChecked, let headers = Self.headers(in: buffer) {
-        headChecked = true
-        if let status = headCheck?(peer, headers) {
-          let extra = status == 401 ? ["WWW-Authenticate": "Bearer"] : [:]
-          return Responder(connection: connection).send(status: status, headers: extra, body: Data())
+      process(connection, peer: peer, buffer: buffer, headChecked: headChecked, served: served, ended: isComplete || error != nil)
+    }
+  }
+
+  /// Answers the request in `buffer` once it's all there; `ended` is the client having stopped
+  /// sending (or the read failing), after which nothing more will come.
+  private func process(_ connection: NWConnection, peer: RemoteIP?, buffer: Data, headChecked: Bool, served: Int, ended: Bool) {
+    var headChecked = headChecked
+    if !headChecked, let headers = Self.headers(in: buffer) {
+      headChecked = true
+      if let status = headCheck?(peer, headers) {
+        let extra = status == 401 ? ["WWW-Authenticate": "Bearer"] : [:]
+        return Responder(connection: connection).send(status: status, headers: extra, body: Data())
+      }
+    }
+    switch Self.parse(buffer) {
+    case .request(var request, let length):
+      request.peer = peer
+      let rest = buffer.count > length ? Data(buffer.dropFirst(length)) : Data()
+      var next: (@Sendable () -> Void)?
+      if request.allowsKeepAlive, !ended, served + 1 < Self.maxRequestsPerConnection {
+        next = { [weak self] in
+          guard let self else { return connection.cancel() }
+          self.awaitNext(on: connection, peer: peer, buffer: rest, served: served + 1)
         }
       }
-      switch Self.parse(buffer) {
-      case .request(var request):
-        request.peer = peer
-        let responder = Responder(connection: connection)
-        watchForClose(connection, responder: responder)
-        handler(request, responder)
-      case .tooLarge:
-        Responder(connection: connection).send(status: 413, body: Data())
-      case .malformed:
-        Responder(connection: connection).send(status: 400, body: Data())
-      case .incomplete:
-        if isComplete || error != nil {
-          connection.cancel()
-        } else {
-          receive(on: connection, peer: peer, buffer: buffer, headChecked: headChecked)
-        }
+      let responder = Responder(connection: connection, next: next, idleTimeout: idleTimeout)
+      if next == nil { watchForClose(connection, responder: responder) }
+      handler(request, responder)
+    case .tooLarge:
+      Responder(connection: connection).send(status: 413, body: Data())
+    case .malformed:
+      Responder(connection: connection).send(status: 400, body: Data())
+    case .incomplete:
+      if ended {
+        connection.cancel()
+      } else {
+        receive(on: connection, peer: peer, buffer: buffer, headChecked: headChecked, served: served)
       }
+    }
+  }
+
+  /// After a kept-alive answer: the next request, which may already be in `buffer` (sent before the
+  /// answer), else whatever comes within `idleTimeout`. A stopped server takes no more.
+  private func awaitNext(on connection: NWConnection, peer: RemoteIP?, buffer: Data, served: Int) {
+    guard !isStopped.withLock({ $0 }) else { return connection.cancel() }
+    let headChecked = headCheck == nil
+    guard buffer.isEmpty else {
+      return process(connection, peer: peer, buffer: buffer, headChecked: headChecked, served: served, ended: false)
+    }
+    let key = ObjectIdentifier(connection)
+    idleConnections.withLock { $0[key] = (connection, served) }
+    queue.asyncAfter(deadline: .now() + idleTimeout) { [weak self] in
+      // Still in this wait: nothing came in time.
+      if self?.idleConnections.withLock({ $0[key]?.served == served }) ?? true { connection.cancel() }
+    }
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) {
+      [self] data, _, isComplete, error in
+      idleConnections.withLock { $0[key] = nil }
+      guard let data, !data.isEmpty else { return connection.cancel() }
+      process(connection, peer: peer, buffer: data, headChecked: headChecked, served: served, ended: isComplete || error != nil)
     }
   }
 
@@ -281,7 +338,8 @@ final nonisolated class LoopbackHTTPServer: Sendable {
 
   private enum ParseResult {
     case incomplete, malformed, tooLarge
-    case request(Request)
+    /// The request and how many bytes of the buffer it took.
+    case request(Request, length: Int)
   }
 
   /// The request's headers once they're all in (names lowercased), whatever of the body has
@@ -319,10 +377,13 @@ final nonisolated class LoopbackHTTPServer: Sendable {
     guard length <= maxBodySize else { return .tooLarge }
     let bodyStart = headerEnd.upperBound
     guard buffer.count - bodyStart >= length else { return .incomplete }
+    let persistent = requestLine.count >= 3 && requestLine[2] == "HTTP/1.1"
+      && !(headers["connection"]?.lowercased().split(separator: ",").contains { $0.trimmingCharacters(in: .whitespaces) == "close" } ?? false)
     return .request(
       Request(
         method: String(requestLine[0]), path: String(requestLine[1]), headers: headers,
-        body: Data(buffer[bodyStart..<bodyStart + length])))
+        body: Data(buffer[bodyStart..<bodyStart + length]), isPersistent: persistent),
+      length: bodyStart + length - buffer.startIndex)
   }
 
   /// Answers one request: a whole response with `send`, or an event stream with `startEvents`,
@@ -333,13 +394,18 @@ final nonisolated class LoopbackHTTPServer: Sendable {
       var isClosed = false
       /// The client hung up, perhaps before a handler was registered.
       var clientClosed = false
+      /// Reads the connection's next request once the answer is sent; nil closes it instead.
+      var next: (@Sendable () -> Void)?
     }
 
     private let connection: NWConnection
-    private let state = Mutex(State())
+    private let state: Mutex<State>
+    private let idleTimeout: TimeInterval
 
-    fileprivate init(connection: NWConnection) {
+    fileprivate init(connection: NWConnection, next: (@Sendable () -> Void)? = nil, idleTimeout: TimeInterval = 0) {
       self.connection = connection
+      self.idleTimeout = idleTimeout
+      state = Mutex(State(next: next))
     }
 
     /// Called once if the client hangs up before the response is finished; at once if it
@@ -362,17 +428,23 @@ final nonisolated class LoopbackHTTPServer: Sendable {
       handler?()
     }
 
-    func send(status: Int, contentType: String? = nil, headers: [String: String] = [:], body: Data) {
+    /// The whole response. `omitBody` answers a HEAD: the headers `body` would have, without it.
+    func send(status: Int, contentType: String? = nil, headers: [String: String] = [:], body: Data, omitBody: Bool = false) {
       var all = headers
       if let contentType { all["Content-Type"] = contentType }
-      all["Content-Length"] = String(body.count)
-      write(Self.head(status: status, headers: all) + body, final: true)
+      // A 304 has no body, whatever its length would be.
+      if status != 304 { all["Content-Length"] = String(body.count) }
+      let keepAlive = state.withLock { $0.next != nil }
+      write(Self.head(status: status, headers: all, keepAlive: keepAlive ? idleTimeout : nil) + (omitBody || status == 304 ? Data() : body), final: true)
     }
 
+    /// An event stream has no length, so its end is the connection's.
     func startEvents(headers: [String: String] = [:]) {
+      state.withLock { $0.next = nil }
       write(
         Self.head(
-          status: 200, headers: headers.merging(["Content-Type": "text/event-stream", "Cache-Control": "no-cache"]) { _, fixed in fixed }),
+          status: 200, headers: headers.merging(["Content-Type": "text/event-stream", "Cache-Control": "no-cache"]) { _, fixed in fixed },
+          keepAlive: nil),
         final: false)
     }
 
@@ -390,13 +462,17 @@ final nonisolated class LoopbackHTTPServer: Sendable {
     }
 
     private func write(_ data: Data, final: Bool) {
-      let proceed = state.withLock {
-        guard !$0.isClosed else { return false }
-        if final { $0.isClosed = true }
-        return true
+      let (proceed, next) = state.withLock { state -> (Bool, (@Sendable () -> Void)?) in
+        guard !state.isClosed else { return (false, nil) }
+        if final { state.isClosed = true }
+        return (true, final ? state.next : nil)
       }
       guard proceed else { return }
-      if final {
+      if let next {
+        connection.send(content: data, completion: .contentProcessed { [connection] error in
+          if error != nil { connection.cancel() } else { next() }
+        })
+      } else if final {
         connection.send(
           content: data, contentContext: .finalMessage, isComplete: true,
           completion: .contentProcessed { [connection] _ in connection.cancel() })
@@ -405,13 +481,18 @@ final nonisolated class LoopbackHTTPServer: Sendable {
       }
     }
 
-    private static func head(status: Int, headers: [String: String]) -> Data {
-      let reason =
-        [
-          200: "OK", 202: "Accepted", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found",
-          405: "Method Not Allowed", 413: "Payload Too Large", 415: "Unsupported Media Type",
-        ][status] ?? "Status"
-      var text = "HTTP/1.1 \(status) \(reason)\r\nConnection: close\r\n"
+    static func reason(for status: Int) -> String {
+      [
+        200: "OK", 202: "Accepted", 304: "Not Modified", 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden",
+        404: "Not Found", 405: "Method Not Allowed", 413: "Payload Too Large", 415: "Unsupported Media Type",
+        429: "Too Many Requests", 500: "Internal Server Error", 503: "Service Unavailable",
+      ][status] ?? "Status"
+    }
+
+    /// `keepAlive` is the idle timeout of a connection kept open; nil closes it.
+    private static func head(status: Int, headers: [String: String], keepAlive: TimeInterval?) -> Data {
+      let connection = keepAlive.map { "keep-alive\r\nKeep-Alive: timeout=\(max(Int($0), 1))" } ?? "close"
+      var text = "HTTP/1.1 \(status) \(reason(for: status))\r\nConnection: \(connection)\r\n"
       for (name, value) in headers.sorted(by: { $0.key < $1.key }) {
         text += "\(name): \(value)\r\n"
       }
