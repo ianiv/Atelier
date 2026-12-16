@@ -436,14 +436,6 @@ extension Automation {
     _ host: String, _ message: [String: Any], _ token: String?, _ headers: [String: String]
   ) async -> (status: Int, body: [String: Any], authenticate: String?, raw: String)
 
-  /// The 2026-07-28 protocol on the check's server (`AgentProtocol`): server/discover's fields,
-  /// modern tools/list and tools/call results, each mirrored header refused when it's missing,
-  /// wrong or doesn't match the body (-32020), base64 in Mcp-Name, an unknown version (-32022
-  /// with the supported ones), missing client capabilities (-32602), the removed ping and the
-  /// unimplemented subscriptions/listen (404 -32601), the network address without the token
-  /// (401), no paths in what another device gets, and beside them the 2025 forms: initialize
-  /// asking for 2026-07-28 answered with 2025-11-25, resources and the skills extension
-  /// declared, and tools/list without modern fields.
   /// The gallery API on `server` (plain HTTP on every interface, as the check starts it): 404
   /// while it's off; on, this Mac with the gallery token gets /info and /projects, without it or
   /// with MCP's 401, and the LAN address (another device, not through the tailnet's HTTPS) 403 even with it;
@@ -531,6 +523,15 @@ extension Automation {
     server.galleryEnabled = false
   }
 
+  /// The 2026-07-28 protocol on the check's server (`AgentProtocol`): server/discover's fields,
+  /// modern tools/list and tools/call results, each mirrored header refused when it's missing,
+  /// wrong or doesn't match the body (-32020), base64 in Mcp-Name, an unknown version (-32022
+  /// with the supported ones), missing client capabilities (-32602), the removed ping and the
+  /// unimplemented subscriptions/listen (404 -32601), the network address without the token
+  /// (401), no paths in what another device gets, and beside them the 2025 forms: initialize
+  /// asking for 2026-07-28 answered with 2025-11-25, resources and the skills extension
+  /// declared, and tools/list without modern fields.
+  @MainActor
   static func modernChecks(
     lan: String, port: Int, token: String,
     post: AgentNetPost, check: (Bool, String) -> Void
