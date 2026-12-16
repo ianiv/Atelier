@@ -42,8 +42,7 @@ Planned work that isn't built yet. Items marked **User request** or **User-repor
 
 ## Known failures
 
-
-- **Clip playback falls behind.** `--canvas-clip-check` "the picture keeps up" showed 4 of 48 frames in 2 s on a copy of the HyperFlow project, with and without the 2026-11-21 fixes. The screen was locked during those runs, which may be the cause; rerun unlocked before investigating. Cause found 2026-12-15: during a generation, playback decodes frames the playhead has already passed; a fix is being built.
+None known.
 
 ## Tests and checks
 
