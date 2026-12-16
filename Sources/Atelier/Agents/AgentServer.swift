@@ -999,6 +999,8 @@ struct AgentSettingsView: View {
   @State private var certificateFile: Data?
   @State private var certificatePassword = ""
   @State private var certificateError: String?
+  @State private var showsGalleryToken = false
+  @State private var showingGalleryPairing = false
 
   var body: some View {
     @Bindable var server = server
@@ -1076,6 +1078,7 @@ struct AgentSettingsView: View {
         Text("MCP Server")
       }
       encryptionSection(network: network)
+      gallerySection
       Section {
         Picker("Agent", selection: $client) {
           ForEach(AgentClient.allCases) { Text($0.title).tag($0) }
@@ -1160,6 +1163,67 @@ struct AgentSettingsView: View {
     .onChange(of: server.requireToken) {
       if server.requireToken, server.activeAccess == .localNetwork { server.ensureToken() }
     }
+    .sheet(isPresented: $showingGalleryPairing) {
+      GalleryPairingSheet()
+    }
+  }
+
+  /// Settings → Agents → Gallery App: the read-only gallery for the iPhone app, its token and the
+  /// code that pairs it.
+  @ViewBuilder private var gallerySection: some View {
+    @Bindable var server = server
+    Section {
+      Toggle(isOn: $server.galleryEnabled) {
+        Text("Gallery app")
+        Text("Lets the Atelier Gallery app on your iPhone browse every project's images and download them. It can't change anything, generate, or use the agent tools.")
+      }
+      LabeledContent("Gallery Token") {
+        HStack {
+          Text(server.galleryToken.map { showsGalleryToken ? $0 : Self.masked } ?? Self.masked)
+            .font(.system(.body, design: .monospaced))
+            .textSelection(.enabled)
+            .lineLimit(1)
+            .truncationMode(.middle)
+          Button(showsGalleryToken ? "Hide" : "Show") { showsGalleryToken.toggle() }
+          Button("Copy") { Clipboard.copy(server.ensureGalleryToken()) }
+          Button("Regenerate") { server.regenerateGalleryToken() }
+        }
+      }
+      .disabled(!server.galleryEnabled)
+      LabeledContent("Address") {
+        Text(server.galleryURL ?? "—")
+          .foregroundStyle(.secondary)
+          .textSelection(.enabled)
+      }
+      .disabled(!server.galleryEnabled)
+      if server.galleryEnabled, let note = galleryNote {
+        Label(note, systemImage: "info.circle")
+          .foregroundStyle(.secondary)
+      }
+      HStack {
+        Spacer()
+        Button("Show Pairing Code…") { showingGalleryPairing = true }
+          .disabled(server.galleryPairingLink == nil)
+      }
+    } header: {
+      Text("Gallery App")
+    } footer: {
+      Text("The gallery has its own token, which reads images only: the MCP token doesn't open it and it doesn't open MCP. Regenerate it to unpair every phone. Apps on this Mac can use \(server.galleryLocalURL) with the same token.")
+        .foregroundStyle(.secondary)
+    }
+  }
+
+  /// What's missing before a phone can connect: the phone connects only over HTTPS at Atelier's
+  /// Tailscale name, never plain HTTP or an imported certificate.
+  private var galleryNote: String? {
+    if !server.isEnabled { return "Turn on the MCP server above: the gallery is served from it." }
+    if server.activeAccess != .localNetwork || server.encryption != .tailscale {
+      return "The iPhone app connects only over HTTPS at Atelier's Tailscale name. Set Access to Local network and HTTPS to Tailscale (Atelier's own tailnet node, set up in Settings ▸ Compute). The iPhone needs the Tailscale app, signed in to the same tailnet."
+    }
+    if server.galleryURL == nil || server.httpsEndpoint == nil {
+      return "Waiting for HTTPS at Atelier's Tailscale name; Encryption's Status says what's missing."
+    }
+    return nil
   }
 
   private static let masked = String(repeating: "•", count: 12)
@@ -1328,6 +1392,48 @@ struct AgentSettingsView: View {
       server.chooseHTTPSPort(port)
     }
     httpsPortText = server.explicitHTTPSPort.map(String.init) ?? ""
+  }
+}
+
+/// The QR code the iPhone app scans to connect: the gallery's address and token in one link.
+private struct GalleryPairingSheet: View {
+  @Environment(AgentServer.self) private var server
+  @Environment(\.dismiss) private var dismiss
+
+  var body: some View {
+    VStack(spacing: 16) {
+      Text("Pair the Gallery App").font(.headline)
+      Group {
+        if let link = server.galleryPairingLink, let image = RemoteQRCode.image(for: link) {
+          Image(decorative: image, scale: 1)
+            .interpolation(.none)
+            .resizable()
+            .scaledToFit()
+            .accessibilityLabel("Pairing QR code")
+        } else {
+          ContentUnavailableView("Not Available", systemImage: "iphone.slash", description: Text("Turn on Gallery app with HTTPS on Tailscale first."))
+        }
+      }
+      .frame(width: 240, height: 240)
+      Text(server.galleryURL ?? "")
+        .font(.callout.monospaced())
+        .textSelection(.enabled)
+      Text("Scan this with the iPhone's Camera, or in Atelier Gallery. It holds the gallery token: anyone with it on your tailnet can see your images, so Regenerate the token if it's seen by someone else.")
+        .font(.callout)
+        .foregroundStyle(.secondary)
+        .multilineTextAlignment(.center)
+      HStack {
+        Button("Copy Link") {
+          if let link = server.galleryPairingLink { Clipboard.copy(link) }
+        }
+        .disabled(server.galleryPairingLink == nil)
+        Spacer()
+        Button("Done") { dismiss() }
+          .keyboardShortcut(.defaultAction)
+      }
+    }
+    .padding(24)
+    .frame(width: 400)
   }
 }
 #endif
