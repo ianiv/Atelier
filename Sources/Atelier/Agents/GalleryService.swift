@@ -131,7 +131,7 @@ final class GalleryService {
             // Its own opening of the tensor store, so the app's reads don't queue behind a
             // large decode.
             Project.$isCanvasRead.withValue(true) {
-              HistoryStore.exportImage(for: item, in: project).flatMap { try? HistoryStore.pngData($0, sidecar: item.sidecar, metadata: metadata) }
+              HistoryStore.exportImage(for: item, in: project, fullDetail: fullDetail).flatMap { try? HistoryStore.pngData($0, sidecar: item.sidecar, metadata: metadata) }
             }
           }
         }

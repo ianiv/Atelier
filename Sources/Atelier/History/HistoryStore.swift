@@ -2077,12 +2077,14 @@ final class HistoryStore {
   /// unless Settings ▸ Images says the image's own size (`AppSettings.exportsFullDetail`).
   func exportImage(for item: HistoryItem, in project: Project? = nil) async -> CGImage? {
     let project = project ?? self.project
-    return await project.read { Self.exportImage(for: item, in: $0) }
+    let fullDetail = AppSettings.exportsFullDetail
+    return await project.read { Self.exportImage(for: item, in: $0, fullDetail: fullDetail) }
   }
 
-  /// `exportImage(for:in:)` where the project is already being read (`Project.read`).
-  nonisolated static func exportImage(for item: HistoryItem, in project: Project) -> CGImage? {
-    let density = AppSettings.exportsFullDetail ? Project.finestDensity : 120
+  /// `exportImage(for:in:)` where the project is already being read (`Project.read`), with the
+  /// setting read by the caller.
+  nonisolated static func exportImage(for item: HistoryItem, in project: Project, fullDetail: Bool) -> CGImage? {
+    let density = fullDetail ? Project.finestDensity : 120
     guard let tensorId = item.imageTensorId else { return nil }
     // A sketch with its strokes, as History shows it (it has no finer layers).
     if item.isSketch { return project.image(for: item) }

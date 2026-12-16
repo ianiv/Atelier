@@ -341,7 +341,7 @@ struct GalleryAPITests {
     let item = try #require(index.item(tensorId: first.tensorId))
     let metadata = await HistoryStore.pngMetadata(for: item.sidecar)
     let png = await project.read { project in
-      HistoryStore.exportImage(for: item, in: project).flatMap { try? HistoryStore.pngData($0, sidecar: item.sidecar, metadata: metadata) }
+      HistoryStore.exportImage(for: item, in: project, fullDetail: true).flatMap { try? HistoryStore.pngData($0, sidecar: item.sidecar, metadata: metadata) }
     }
     #expect(png.map(GalleryAPI.imageContentType) == "image/png")
   }
