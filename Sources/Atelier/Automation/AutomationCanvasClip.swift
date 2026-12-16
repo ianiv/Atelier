@@ -48,7 +48,13 @@ extension Automation {
         }
         return true
       }
-      while !model.history.isLoaded || model.models.isEmpty || model.isBusy {
+      // `canUse` asks `availableModels`, which can still change after the first models are listed,
+      // while the model lists are reread; too few usable clips fails below once this gives up.
+      @MainActor func usableClips() -> [HistoryItem] { model.history.items.filter { $0.isVideo && model.canUse($0) } }
+      let loadDeadline = Date().addingTimeInterval(60)
+      while !model.history.isLoaded || model.isBusy || model.isReloadingModels || usableClips().count < 3,
+            Date() < loadDeadline
+      {
         try? await Task.sleep(for: .milliseconds(100))
       }
       navigation.section = .create
@@ -66,10 +72,10 @@ extension Automation {
         return Date().timeIntervalSince(start)
       }
 
-      let videos = model.history.items.filter { $0.isVideo && model.canUse($0) }
+      let videos = usableClips()
       log("project \(model.history.project.name): \(videos.count) usable clips")
       guard videos.count >= 3 else {
-        log("FAIL need at least three usable clips")
+        check(false, "need at least three usable clips")
         return finish()
       }
       let picks = videos.sorted { ($0.clip?.frames.count ?? 0) < ($1.clip?.frames.count ?? 0) }
@@ -109,7 +115,13 @@ extension Automation {
       let expected = min(Int(2 * playback.framesPerSecond), b.clip?.frames.count ?? Int.max)
       log("played 2 s: time \(String(format: "%.2f", playback.time)) s, \(seen.count) distinct frames of \(expected)")
       check(playback.isPlaying && playback.time > 0.5, "B plays (time \(String(format: "%.2f", playback.time)))")
-      check(seen.count >= expected * 3 / 4, "the picture keeps up: \(seen.count) of \(expected) frames shown in 2 s")
+      let keepsUp = seen.count >= expected * 3 / 4
+      // Debug builds decode frames several times slower, so only a Release build's rate counts.
+      #if DEBUG
+        log("\(keepsUp ? "PASS" : "WARN") the picture keeps up: \(seen.count) of \(expected) frames shown in 2 s (Debug build, not counted)")
+      #else
+        check(keepsUp, "the picture keeps up: \(seen.count) of \(expected) frames shown in 2 s")
+      #endif
       if let snapshotDir {
         try? FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
         snapshot(to: snapshotDir.appendingPathComponent("playing.png"))
