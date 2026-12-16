@@ -194,7 +194,7 @@ final class GalleryService {
       return Index(items: history.items, ratings: history.ratings)
     }
     let name = project.name
-    let stamp = Self.lastWrite(of: project.url)
+    let stamp = HistoryStore.lastWrite(ofProjectAt: project.url)
     let now = ContinuousClock.now
     if let cached = indexes[name], cached.stamp == stamp {
       indexes[name]?.lastUsed = now
@@ -210,13 +210,6 @@ final class GalleryService {
       indexes[oldest] = nil
     }
     return index
-  }
-
-  private nonisolated static func lastWrite(of url: URL) -> Date {
-    func modified(_ url: URL) -> Date {
-      (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-    }
-    return max(modified(url), modified(URL(fileURLWithPath: url.path + "-wal")))
   }
 
   // MARK: - Open projects

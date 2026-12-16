@@ -639,6 +639,20 @@ final class HistoryStore {
       .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
   }
 
+  /// When the project file at `url` was last written: the later of its file's and its write-ahead
+  /// log's modification dates, since an open project's writes sit in the log until a checkpoint.
+  /// An empty log doesn't count: SQLite makes one, dated now, whenever it opens a database to read.
+  nonisolated static func lastWrite(ofProjectAt url: URL) -> Date {
+    // Fresh URLs, since a URL keeps the resource values it has read.
+    let file = URL(fileURLWithPath: url.path)
+    let log = URL(fileURLWithPath: url.path + "-wal")
+    let written = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+    guard let values = try? log.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey]),
+          let size = values.fileSize, size > 0, let logged = values.contentModificationDate
+    else { return written }
+    return max(written, logged)
+  }
+
   // MARK: - Items
 
   @discardableResult

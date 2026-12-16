@@ -2813,16 +2813,11 @@ final class AgentTools {
     return ([resultProject, hint, open].compactMap(\.self) + others).filter { !$0.isEmpty && seen.insert($0).inserted }
   }
 
-  /// Every project and when it was last written: the later of its file's and its write-ahead
-  /// log's modification dates, since an open project's writes sit in the log until a checkpoint.
+  /// Every project and when it was last written (`HistoryStore.lastWrite(ofProjectAt:)`).
   @concurrent nonisolated static func projectWrites() async -> [(name: String, lastWrite: Date)] {
     let directory = HistoryStore.projectsDirectory
-    func modified(_ file: String) -> Date {
-      let url = directory.appendingPathComponent(file)
-      return (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-    }
     return HistoryStore.scanProjectNames().map { name in
-      (name, max(modified(name + ".sqlite3"), modified(name + ".sqlite3-wal")))
+      (name, HistoryStore.lastWrite(ofProjectAt: directory.appendingPathComponent(name + ".sqlite3")))
     }
   }
 

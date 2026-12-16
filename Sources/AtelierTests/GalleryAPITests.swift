@@ -346,6 +346,28 @@ struct GalleryAPITests {
     #expect(png.map(GalleryAPI.imageContentType) == "image/png")
   }
 
+  /// Reading a project leaves an empty -wal dated now, which mustn't count as a write.
+  @Test func anEmptyLogIsNoWrite() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "GalleryAPITests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appending(path: "P.sqlite3")
+    let log = folder.appending(path: "P.sqlite3-wal")
+    let written = Date(timeIntervalSince1970: 1_765_000_000)
+    let later = written.addingTimeInterval(3600)
+    try Data([1]).write(to: file)
+    try FileManager.default.setAttributes([.modificationDate: written], ofItemAtPath: file.path)
+    #expect(HistoryStore.lastWrite(ofProjectAt: file) == written, "no log")
+
+    try Data().write(to: log)
+    try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: log.path)
+    #expect(HistoryStore.lastWrite(ofProjectAt: file) == written, "an empty log")
+
+    try Data([1, 2, 3]).write(to: log)
+    try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: log.path)
+    #expect(HistoryStore.lastWrite(ofProjectAt: file) == later, "a log with writes in it")
+  }
+
   // MARK: - Renders
 
   @Test func rendersAreLimitedAndShared() async throws {
