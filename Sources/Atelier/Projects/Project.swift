@@ -225,6 +225,12 @@ final nonisolated class Project: Sendable {
     }
   }
 
+  /// Waits until the dictionary's writes (ratings and the rest, which the setters save in the
+  /// background) are in the file. It blocks its thread, so call it only inside `read`.
+  func flushDictionary() {
+    workspace.dictionary.synchronize()
+  }
+
   /// The mask an image last had on the canvas (`HistoryStore.setMask`), under
   /// `atelier_mask_<image tensor id>` as `CanvasMask` JSON, the way ratings and timelines are kept:
   /// by tensor, which a fork or delete doesn't renumber, in the project file, which Draw Things
