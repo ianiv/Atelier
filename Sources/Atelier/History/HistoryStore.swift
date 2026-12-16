@@ -1843,6 +1843,22 @@ final class HistoryStore {
     return try await task.value
   }
 
+  /// The clip's video in the caches folder, if it's there, in the codec chosen now and written
+  /// since the project file was made (one made earlier belonged to another file of the same name,
+  /// whose clip and tensor ids can come again); nothing is written. A clip's frames never change
+  /// once saved, and its videos go when it does (`delete`), so this is the clip's own.
+  nonisolated static func cachedVideoFile(of clip: ClipInfo, tensorId: Int64, project: URL) -> URL? {
+    guard clip.media == nil else { return nil }
+    let url = clipCache.appendingPathComponent(
+      clipFileName(project: project.deletingPathExtension().lastPathComponent, clipId: clip.clipId, tensorId: tensorId, codec: .current))
+    let files = FileManager.default
+    guard let written = (try? files.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
+          let made = (try? files.attributesOfItem(atPath: project.path))?[.creationDate] as? Date,
+          written >= made
+    else { return nil }
+    return url
+  }
+
   /// Videos being written, so the player and an export asking at once share one.
   private var videoFiles: [URL: Task<URL, Error>] = [:]
 

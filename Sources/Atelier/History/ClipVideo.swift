@@ -350,6 +350,97 @@ private final nonisolated class WriteState: Sendable {
   }
 }
 
+nonisolated extension ClipVideo {
+  /// The size and frame count of a clip video's picture, as `write` made it; nil when it can't
+  /// be read.
+  @concurrent static func picture(of url: URL, framesPerSecond: Double) async -> (width: Int, height: Int, frames: Int)? {
+    let asset = AVURLAsset(url: url)
+    guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+          let (size, range) = try? await track.load(.naturalSize, .timeRange)
+    else { return nil }
+    let frames = range.duration.seconds / frameDuration(framesPerSecond).seconds
+    guard frames.isFinite, frames >= 0, frames < Double(Int32.max) else { return nil }
+    return (Int(size.width.rounded()), Int(size.height.rounded()), Int(frames.rounded()))
+  }
+
+  /// A clip video written by `write`, decoded for the screen (in hardware, by VideoToolbox) one
+  /// frame after another from any frame on. Each frame comes with its index, from its
+  /// presentation time: `write` puts frame i at i frame durations, so a frame is never taken for
+  /// its neighbour. A read that starts inside a frame gives that frame first, its time moved up
+  /// to the start, hence frame i is the one whose time is in [i, i + 1) durations. Used by one
+  /// task at a time.
+  final class Reader: @unchecked Sendable {
+    enum Read {
+      case frame(index: Int, image: CGImage)
+      case end
+      case failed
+    }
+
+    private let reader: AVAssetReader
+    private let output: AVAssetReaderTrackOutput
+    private let frameSeconds: Double
+    private let count: Int
+
+    private init(reader: AVAssetReader, output: AVAssetReaderTrackOutput, frameSeconds: Double, count: Int) {
+      self.reader = reader
+      self.output = output
+      self.frameSeconds = frameSeconds
+      self.count = count
+    }
+
+    /// Starts reading at frame `index` of a clip of `count` frames.
+    @concurrent static func open(_ url: URL, from index: Int, count: Int, framesPerSecond: Double) async -> Reader? {
+      let asset = AVURLAsset(url: url)
+      guard let track = try? await asset.loadTracks(withMediaType: .video).first,
+            let reader = try? AVAssetReader(asset: asset)
+      else { return nil }
+      let output = AVAssetReaderTrackOutput(
+        track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)])
+      output.alwaysCopiesSampleData = false
+      guard reader.canAdd(output) else { return nil }
+      reader.add(output)
+      let duration = frameDuration(framesPerSecond)
+      reader.timeRange = CMTimeRange(start: CMTimeMultiply(duration, multiplier: Int32(max(index, 0))), end: .positiveInfinity)
+      guard reader.startReading() else { return nil }
+      return Reader(reader: reader, output: output, frameSeconds: duration.seconds, count: count)
+    }
+
+    /// The next frame. Blocks while it decodes.
+    func next() -> Read {
+      while true {
+        guard let sample = output.copyNextSampleBuffer() else {
+          return reader.status == .completed ? .end : .failed
+        }
+        guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+        // A hair over, so a time a rounding error short of a frame's start isn't the frame before.
+        let position = CMSampleBufferGetPresentationTimeStamp(sample).seconds / frameSeconds + 1e-3
+        guard position.isFinite, position >= 0, position < Double(count), let image = Self.image(buffer) else { return .failed }
+        return .frame(index: Int(position.rounded(.down)), image: image)
+      }
+    }
+
+    func cancel() {
+      reader.cancelReading()
+    }
+
+    /// A copy of the decoded picture, so the decoder's buffers go back to it at once however long
+    /// the frame is kept (held ones stall it). sRGB, as `write` drew the frames.
+    private static func image(_ buffer: CVPixelBuffer) -> CGImage? {
+      CVPixelBufferLockBaseAddress(buffer, .readOnly)
+      defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+      guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+      let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+      let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+      guard let provider = CGDataProvider(data: Data(bytes: base, count: bytesPerRow * height) as CFData) else { return nil }
+      return CGImage(
+        width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: bytesPerRow,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
+        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+  }
+}
+
 nonisolated enum ClipVideoError: LocalizedError {
   case noFrames
   case cantWrite

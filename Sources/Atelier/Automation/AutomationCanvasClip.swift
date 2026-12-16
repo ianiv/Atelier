@@ -115,6 +115,7 @@ extension Automation {
       let expected = min(Int(2 * playback.framesPerSecond), b.clip?.frames.count ?? Int.max)
       log("played 2 s: time \(String(format: "%.2f", playback.time)) s, \(seen.count) distinct frames of \(expected)")
       check(playback.isPlaying && playback.time > 0.5, "B plays (time \(String(format: "%.2f", playback.time)))")
+      log("B played from \(playback.playsFromVideoFile ? "its cached video file" : "the project's frames")")
       let keepsUp = seen.count >= expected * 3 / 4
       // Debug builds decode frames several times slower, so only a Release build's rate counts.
       #if DEBUG
@@ -136,6 +137,19 @@ extension Automation {
       let seekTime = await waitForFrame(target, of: b)
       check(seekTime != nil, "seeking while paused shows frame \(target) (\(seekTime.map { String(format: "%.0f ms", $0 * 1000) } ?? "shown \(shown())"))")
       check(playback.pauseOnFrame(count: count) == target, "the frame on screen is the one Use This Frame takes")
+      // The cached video's frames are known by their times: the picture is the project's frame
+      // `target` (closer to it than to either neighbour), not one beside it.
+      if playback.playsFromVideoFile, let onScreen = playback.frame {
+        var deltas: [Int: Double] = [:]
+        for index in [target - 1, target, target + 1] {
+          if let frame = await model.history.frame(index, of: b), let delta = pixelDifference(onScreen, frame)?.meanDelta {
+            deltas[index] = delta
+          }
+        }
+        let closest = deltas.min { $0.value < $1.value }?.key
+        let report = deltas.sorted { $0.key < $1.key }.map { "\($0.key): \(String(format: "%.2f", $0.value))" }.joined(separator: ", ")
+        check(deltas.count == 3 && closest == target, "the cached video's frame \(target) is the project's (mean difference \(report))")
+      }
       playback.step(1)
       check(await waitForFrame(target + 1, of: b) != nil, "Next Frame shows frame \(target + 1) (\(shown()))")
       playback.step(-1)

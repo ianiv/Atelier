@@ -111,7 +111,7 @@ The canvas shows the run's preview as it forms, and the status bar shows the ste
 
 ## Watching and reusing a video
 
-A finished video waits on the canvas until you press Play, then loops. Right-click it for:
+A finished video waits on the canvas until you press Play, then loops. It plays from the MP4 Atelier writes for it once it's saved, decoded by the video hardware, so it keeps its frame rate while another run is going; without that file (after the caches are cleared, say) it plays from the frames in the project. The frames you take from it (below) always come from the project, at full quality. Right-click it for:
 
 - **Save Video…**, **Save to Photos** and **Share** (the MP4, to AirDrop, Mail, Messages and other apps).
 - **Use This Frame as Input**: pauses on the frame on screen and puts it on the canvas in Edit mode. The next run follows that frame. From the last frame, that continues the video; from any other frame, it starts a branch there. **Load Settings from Image** then loads the video's settings, whichever frame it is.
