@@ -198,7 +198,7 @@ struct GalleryAPITests {
     #expect(AgentAuth.earlyRefusal(peer: nil, target: "/mcp", headers: galleryToken.merging(["content-length": "67108864"]) { $1 }, gate: gate) == 401)
     #expect(AgentAuth.earlyRefusal(peer: nil, target: "/gallery/v1/projects", headers: galleryToken.merging(["content-length": "67108864"]) { $1 }, gate: gate) == 413)
     #expect(AgentAuth.earlyRefusal(peer: nil, target: "/gallery/v1/projects", headers: galleryToken.merging(["content-length": "0"]) { $1 }, gate: gate) == nil)
-    #expect(AgentAuth.earlyRefusal(peer: nil, target: "/mcp", headers: ["authorization": "Bearer mcp", "content-length": "5000"], gate: gate) == nil, "MCP's token, as before")
+    #expect(AgentAuth.earlyRefusal(peer: nil, target: "/mcp", headers: ["authorization": "Bearer mcp", "content-length": "5000"], gate: gate) == nil, "MCP's token takes a body")
     #expect(LoopbackHTTPServer.target(in: Data("GET /gallery/v1/info HTTP/1.1\r\nHost: x\r\n".utf8)) == "/gallery/v1/info")
     #expect(LoopbackHTTPServer.target(in: Data("GET /gallery/v1/in".utf8)) == nil)
     // MCP's own check never takes the gallery's token, whatever Require Token says.
