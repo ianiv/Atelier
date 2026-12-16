@@ -373,7 +373,10 @@ nonisolated extension ClipVideo {
     enum Read {
       case frame(index: Int, image: CGImage)
       case end
+      /// The read went wrong; the file may still be good.
       case failed
+      /// A frame's time is outside the clip: not this clip's video.
+      case mismatch
     }
 
     private let reader: AVAssetReader
@@ -414,7 +417,8 @@ nonisolated extension ClipVideo {
         guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
         // A hair over, so a time a rounding error short of a frame's start isn't the frame before.
         let position = CMSampleBufferGetPresentationTimeStamp(sample).seconds / frameSeconds + 1e-3
-        guard position.isFinite, position >= 0, position < Double(count), let image = Self.image(buffer) else { return .failed }
+        guard position.isFinite, position >= 0, position < Double(count) else { return .mismatch }
+        guard let image = Self.image(buffer) else { return .failed }
         return .frame(index: Int(position.rounded(.down)), image: image)
       }
     }

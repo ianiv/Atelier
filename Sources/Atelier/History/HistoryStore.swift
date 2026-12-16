@@ -448,6 +448,10 @@ final class HistoryStore {
     // After any save in progress, and with none starting until the files have moved: a job saving
     // into this project then finds it under its new name (`CreateModel.project(for:)`).
     try await (whileNotSaving ?? { try await $0() }) { [self] in
+      // Clip videos still being written would land under the old name.
+      for write in videoFiles.values {
+        _ = try? await write.value
+      }
       // A switch (yours, an agent's, a delete's) or another rename came meanwhile: renaming now
       // would rename whichever project is open instead.
       guard project === renaming, renaming.isOpen else { throw RenameError.projectChanged }
@@ -466,6 +470,7 @@ final class HistoryStore {
         }
       }
       project = Project(url: target)
+      Self.renameClipFiles(from: oldName, to: name)
       if SessionState.isEnabled { UserDefaults.standard.set(name, forKey: Self.currentProjectKey) }
       didRenameProject?(oldName, name)
     }
@@ -743,12 +748,13 @@ final class HistoryStore {
     }
     // Tensor ids are per project: another project's step can only be the one just appended.
     let saved = project === self.project ? self.item(tensorId: item.tensorId) ?? item : item
-    // The player asks for the clip's MP4 as soon as it's shown. Start it now from the frames still
-    // in memory: reading them back means decompressing every frame from the project (~10 s for
-    // 124 frames at 832×512). They're the tensors just saved, converted to images the same way.
+    // The player plays from the clip's MP4 once it's written (`videoFileBeingWritten`, registered
+    // before this returns). Start it now from the frames still in memory: reading them back means
+    // decompressing every frame from the project (~10 s for 124 frames at 832×512). They're the
+    // tensors just saved, converted to images the same way.
     if project === self.project, saved.clip?.frames.count == clipFrames.count, !clipFrames.isEmpty {
       nonisolated(unsafe) let frames = clipFrames
-      Task { _ = try? await videoFile(for: saved, frames: { ImageTensor.cgImage(from: frames[$0]) }) }
+      _ = try? startVideoFile(for: saved, frames: { ImageTensor.cgImage(from: frames[$0]) })
     }
     return saved
   }
@@ -1808,12 +1814,30 @@ final class HistoryStore {
   private func videoFile(
     for item: HistoryItem, frames: (@Sendable (Int) -> CGImage?)?
   ) async throws -> URL {
+    let (url, task) = try startVideoFile(for: item, frames: frames)
+    guard let task else { return url }
+    return try await task.value
+  }
+
+  /// The write of the clip's video still going, if there is one: the player waits for it.
+  func videoFileBeingWritten(for item: HistoryItem) -> Task<URL, Error>? {
+    guard let clip = item.clip, clip.media == nil else { return nil }
+    return videoFiles[Self.clipCache.appendingPathComponent(
+      Self.clipFileName(project: project.name, clipId: clip.clipId, tensorId: item.tensorId, codec: .current))]
+  }
+
+  /// The clip's video and, unless it's there already, the write making it: one already going, or
+  /// one started now and registered before this returns, so callers asking at once (and the player,
+  /// `videoFileBeingWritten`) share it.
+  private func startVideoFile(
+    for item: HistoryItem, frames: (@Sendable (Int) -> CGImage?)?
+  ) throws -> (url: URL, write: Task<URL, Error>?) {
     guard let clip = item.clip else { throw ClipVideoError.noFrames }
     let codec = VideoCodec.current
     let url = Self.clipCache.appendingPathComponent(
       Self.clipFileName(project: project.name, clipId: clip.clipId, tensorId: item.tensorId, codec: codec))
-    if FileManager.default.fileExists(atPath: url.path) { return url }
-    if let pending = videoFiles[url] { return try await pending.value }
+    if Self.isCurrent(url, project: project.url) { return (url, nil) }
+    if let pending = videoFiles[url] { return (url, pending) }
     let project = project
     let metadata = videoMetadata(item)
     let audioId = clip.audioId
@@ -1839,24 +1863,45 @@ final class HistoryStore {
       return url
     }
     videoFiles[url] = task
-    defer { videoFiles[url] = nil }
-    return try await task.value
+    Task {
+      _ = try? await task.value
+      if videoFiles[url] == task { videoFiles[url] = nil }
+    }
+    return (url, task)
   }
 
   /// The clip's video in the caches folder, if it's there, in the codec chosen now and written
   /// since the project file was made (one made earlier belonged to another file of the same name,
   /// whose clip and tensor ids can come again); nothing is written. A clip's frames never change
   /// once saved, and its videos go when it does (`delete`), so this is the clip's own.
-  nonisolated static func cachedVideoFile(of clip: ClipInfo, tensorId: Int64, project: URL) -> URL? {
+  nonisolated static func cachedVideoFile(
+    of clip: ClipInfo, tensorId: Int64, project: URL, in folder: URL = clipCache
+  ) -> URL? {
     guard clip.media == nil else { return nil }
-    let url = clipCache.appendingPathComponent(
+    let url = folder.appendingPathComponent(
       clipFileName(project: project.deletingPathExtension().lastPathComponent, clipId: clip.clipId, tensorId: tensorId, codec: .current))
+    return isCurrent(url, project: project) ? url : nil
+  }
+
+  /// Whether the cached video at `url` is there and was written since the project file was made.
+  private nonisolated static func isCurrent(_ url: URL, project: URL) -> Bool {
     let files = FileManager.default
     guard let written = (try? files.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
-          let made = (try? files.attributesOfItem(atPath: project.path))?[.creationDate] as? Date,
-          written >= made
-    else { return nil }
-    return url
+          let made = (try? files.attributesOfItem(atPath: project.path))?[.creationDate] as? Date
+    else { return false }
+    return written >= made
+  }
+
+  /// Gives the cached videos of the project called `old` the name `new` (renamed), so they stay
+  /// its own and a project given the old name later never finds them. One that can't move goes.
+  nonisolated static func renameClipFiles(in folder: URL = clipCache, from old: String, to new: String) {
+    let files = FileManager.default
+    for file in (try? files.contentsOfDirectory(atPath: folder.path)) ?? [] where clipFileParts(file)?.project == old {
+      let source = folder.appendingPathComponent(file)
+      let target = folder.appendingPathComponent(new + file.dropFirst(old.count))
+      try? files.removeItem(at: target)
+      if (try? files.moveItem(at: source, to: target)) == nil { try? files.removeItem(at: source) }
+    }
   }
 
   /// Videos being written, so the player and an export asking at once share one.

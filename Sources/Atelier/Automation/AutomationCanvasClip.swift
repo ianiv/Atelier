@@ -7,14 +7,18 @@ import SwiftUI
 /// shared clip player and opening videos from History, as PASS/FAIL lines: a picked clip shows its
 /// first frame straight from the project (no video file is written first), picking another
 /// drops the previous clip (the old one never stands in for the new one), playing keeps up with
-/// the clip's frame rate, pause, seeking and the frame steps land on the right frame, a quick pick of B then C ends
+/// the clip's frame rate (from its cached video when there is one, and from the project's frames
+/// too), pause, seeking and the frame steps land on the right frame, a quick pick of B then C ends
 /// on C, and opening a video made from an input image (History's double-click) shows the clip
 /// rather than its input still, while a rerun and an image edit step still bring back their input
 /// in Edit mode. It picks the project's shortest clips itself. The project needs at least three
 /// video clips (five for the quick-switch part), including one made from an input image. It writes
 /// nothing to the project, but run it on a scratch copy anyway (`--project` with a copy of a video
 /// project's `.sqlite3`, `-wal` and `-shm`). `--snapshot-dir` saves window shots while playing
-/// and after.
+/// and after. `--video-write` deletes A's cached video and plays A while it's written again (as
+/// for a clip just made; ~0.15 s a frame): the picture moves over to the file once it's there,
+/// where it was. `--rename-project` renames the project and back, checking B's cached video goes
+/// with it.
 extension Automation {
   static func canvasClipCheck(
     _ model: CreateModel, navigation: Navigation, layouts: LayoutStore, presets: PresetStore
@@ -104,25 +108,30 @@ extension Automation {
       check(staleSamples <= 1, "A's frame stayed up for \(staleSamples) of \(samples) samples while B loaded")
 
       // Playing: the clock runs and the picture keeps up with it.
-      playback.play()
-      var seen = Set<Int64>()
-      let playStart = Date()
-      while Date().timeIntervalSince(playStart) < 2 {
-        if let id = playback.shownFrameTensorId { seen.insert(id) }
-        try? await Task.sleep(for: .milliseconds(10))
-      }
       // A clip shorter than 2 s has only so many frames to show.
       let expected = min(Int(2 * playback.framesPerSecond), b.clip?.frames.count ?? Int.max)
-      log("played 2 s: time \(String(format: "%.2f", playback.time)) s, \(seen.count) distinct frames of \(expected)")
+      /// Plays 2 s and checks the picture kept up, from whichever frames `path` names.
+      @MainActor func checkKeepsUp(_ path: String) async {
+        var seen = Set<Int64>()
+        let playStart = Date()
+        while Date().timeIntervalSince(playStart) < 2 {
+          if let id = playback.shownFrameTensorId { seen.insert(id) }
+          try? await Task.sleep(for: .milliseconds(10))
+        }
+        log("played 2 s from \(path): time \(String(format: "%.2f", playback.time)) s, \(seen.count) distinct frames of \(expected)")
+        let keepsUp = seen.count >= expected * 3 / 4
+        // Debug builds decode frames several times slower, so only a Release build's rate counts.
+        #if DEBUG
+          log("\(keepsUp ? "PASS" : "WARN") the picture keeps up from \(path): \(seen.count) of \(expected) frames shown in 2 s (Debug build, not counted)")
+        #else
+          check(keepsUp, "the picture keeps up from \(path): \(seen.count) of \(expected) frames shown in 2 s")
+        #endif
+      }
+      let fromFile = playback.playsFromVideoFile
+      log("B plays from \(fromFile ? "its cached video file" : "the project's frames")")
+      playback.play()
+      await checkKeepsUp(fromFile ? "the cached video file" : "the project's frames")
       check(playback.isPlaying && playback.time > 0.5, "B plays (time \(String(format: "%.2f", playback.time)))")
-      log("B played from \(playback.playsFromVideoFile ? "its cached video file" : "the project's frames")")
-      let keepsUp = seen.count >= expected * 3 / 4
-      // Debug builds decode frames several times slower, so only a Release build's rate counts.
-      #if DEBUG
-        log("\(keepsUp ? "PASS" : "WARN") the picture keeps up: \(seen.count) of \(expected) frames shown in 2 s (Debug build, not counted)")
-      #else
-        check(keepsUp, "the picture keeps up: \(seen.count) of \(expected) frames shown in 2 s")
-      #endif
       if let snapshotDir {
         try? FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
         snapshot(to: snapshotDir.appendingPathComponent("playing.png"))
@@ -131,6 +140,16 @@ extension Automation {
       let pausedAt = playback.time
       try? await Task.sleep(for: .milliseconds(500))
       check(!playback.isPlaying && playback.time == pausedAt, "pause holds the time (\(String(format: "%.2f", pausedAt)))")
+      // The project's frames play whenever the file can't, so they're timed too.
+      if fromFile {
+        playback.readsVideoFile = false
+        playback.seek(to: 0)
+        playback.play()
+        await checkKeepsUp("the project's frames")
+        playback.pause()
+        playback.readsVideoFile = true
+        check(playback.playsFromVideoFile, "B goes back to its cached video file")
+      }
       let count = b.clip?.frames.count ?? 1
       let target = count / 2
       playback.seek(to: Double(target) / playback.framesPerSecond + 0.001)
@@ -159,6 +178,56 @@ extension Automation {
       playback.seek(to: 0)
       playback.step(-1)
       check(await waitForFrame(0, of: b) != nil, "Previous Frame stops at the first frame (\(shown()))")
+
+      if args.contains("--video-write"), let clip = a.clip {
+        let project = model.history.project.url
+        if let old = HistoryStore.cachedVideoFile(of: clip, tensorId: a.tensorId, project: project) {
+          try? FileManager.default.removeItem(at: old)
+        }
+        let write = Task { try? await model.history.videoFile(for: a) }
+        let writing = await wait(seconds: 2) { model.history.videoFileBeingWritten(for: a) != nil }
+        check(writing, "A's video is being written")
+        model.use(a, restoreInput: false)
+        check(await waitForFrame(0, of: a) != nil, "A shows while its video is written")
+        playback.play()
+        try? await Task.sleep(for: .milliseconds(500))
+        check(!playback.playsFromVideoFile, "A plays from the project's frames until its video is written")
+        var before = playback.time, after = before
+        let started = Date()
+        let moved = await wait(seconds: 240) {
+          if playback.playsFromVideoFile {
+            after = playback.time
+            return true
+          }
+          before = playback.time
+          return false
+        }
+        _ = await write.value
+        log(String(format: "A's video written after %.1f s", Date().timeIntervalSince(started)))
+        check(moved, "A moves over to its video once it's written")
+        // The clip loops, so a step back past its end is a step forward.
+        let step = (after - before + clip.duration).truncatingRemainder(dividingBy: max(clip.duration, 0.01))
+        check(moved && step < 0.5, String(format: "where it was: %.2f s, then %.2f s", before, after))
+        await checkKeepsUp("A's new video file")
+        playback.pause()
+      }
+      if args.contains("--rename-project"), let clip = b.clip {
+        let original = model.history.project.name
+        let renamed = original + "-renamed"
+        let oldFile = HistoryStore.cachedVideoFile(of: clip, tensorId: b.tensorId, project: model.history.project.url)
+        do {
+          try await model.history.renameCurrent(to: renamed)
+          let newFile = HistoryStore.cachedVideoFile(of: clip, tensorId: b.tensorId, project: model.history.project.url)
+          check(
+            oldFile != nil && newFile != nil && !FileManager.default.fileExists(atPath: oldFile!.path),
+            "renamed, B's cached video goes with the project (\(newFile?.lastPathComponent ?? "none"))")
+          try await model.history.renameCurrent(to: original)
+          let back = HistoryStore.cachedVideoFile(of: clip, tensorId: b.tensorId, project: model.history.project.url)
+          check(back == oldFile && back != nil, "renamed back, so does it (\(back?.lastPathComponent ?? "none"))")
+        } catch {
+          check(false, "rename: \(error.localizedDescription)")
+        }
+      }
 
       // Quick B then C: the next two clips.
       guard picks.count >= 5 else {

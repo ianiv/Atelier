@@ -2,10 +2,10 @@ import AVFoundation
 @preconcurrency import NNC
 import SwiftUI
 
-/// Plays a clip from History or the canvas, looping, straight from the project: its frames are
-/// decoded from their tensors just ahead of the playhead and its soundtrack from its audio
-/// tensor, so a clip plays at once instead of after it's encoded to a video file (which only
-/// Save Video, drags and exports need). The frames are drawn here rather than by the system
+/// Plays a clip from History or the canvas, looping: its frames are decoded just ahead of the
+/// playhead, from the clip's cached video once it's written (`ClipPlayback`) and from the
+/// project's tensors until then, and its soundtrack from its audio tensor, so a clip plays at
+/// once instead of waiting for its video file. The frames are drawn here rather than by the system
 /// player, whose own controls showed over the video beside this transport and took over the
 /// context menu once one of them had focus; the menu (Save Video, Use This Frame as Input, …)
 /// stays Atelier's.
@@ -62,7 +62,7 @@ struct ClipPlayer: View {
       // Coming back to the clip the canvas already has keeps its place.
       guard !playback.isReady(for: item.tensorId), let clip = item.clip else { return }
       playback.load(
-        clip, tensorId: item.tensorId, project: history.project,
+        clip, tensorId: item.tensorId, project: history.project, videoFileWrite: history.videoFileBeingWritten(for: item),
         audioSampleRate: RemoteModelTraits.audioSampleRate(of: item.sidecar.model), play: autoplay)
     }
     .onDisappear { playback.pause() }
@@ -178,12 +178,13 @@ private extension View {
 /// system clock. A frame that isn't decoded in time is skipped: the one before it stays up, or a
 /// frame that lands a little late if nothing newer has.
 ///
-/// When the clip's video is in the caches folder (`HistoryStore.cachedVideoFile`, written once a
-/// clip is saved) and its size and length are the clip's, the frames shown come from it instead,
-/// decoded in hardware one after another (`ClipVideo.Reader`), each frame known by its time so a
-/// step or seek lands on the exact frame; a file that fails to read hands back to the project's
-/// frames. Only the picture: anything that takes a frame (Use This Frame, Copy, Upscale…) reads
-/// the project's own.
+/// When the clip's video is in the caches folder (`HistoryStore.cachedVideoFile`; for a clip just
+/// made, once its write finishes, `HistoryStore.videoFileBeingWritten`) and its size and length
+/// are the clip's, the frames shown come from it instead, decoded in hardware one after another
+/// (`ClipVideo.Reader`), each frame known by its time so a step or seek lands on the exact frame.
+/// A read that fails opens again once before the picture goes back to the project's frames. Only
+/// the picture: anything that takes a frame (Use This Frame, Copy, Upscale…) reads the project's
+/// own.
 ///
 /// An imported video (`ClipInfo.media`) plays from its file instead, through the Video Editor's
 /// player (`TimelinePlayback`, on `TimelineComposition.make(file:)`), looping, with its sound: its
@@ -237,7 +238,22 @@ final class ClipPlayback {
   /// The clip's cached video, once it's known to be this clip's, and the reads from it: a reader
   /// running (`fileTask`) or waiting (`fileReader`) to give frame `fileNext` next, and a token that
   /// goes up whenever another reader takes over, so an old one's frames are dropped.
-  @ObservationIgnored private var videoFile: URL?
+  @ObservationIgnored private var matchedVideoFile: URL?
+  private var videoFile: URL? { readsVideoFile ? matchedVideoFile : nil }
+  /// Off, the frames come from the project's tensors even with a cached video, for checks
+  /// (`--canvas-clip-check` times both).
+  @ObservationIgnored var readsVideoFile = true {
+    didSet {
+      stopReadingFile()
+      showPlayhead()
+    }
+  }
+  /// Whether a read of the cached video failed and was opened again since its last frame: a second
+  /// failure in a row gives the file up. A decoder can go away under a reader (sleep, an iPad
+  /// going to the background) and the file still be good.
+  @ObservationIgnored private var fileReopened = false
+  /// Lets the reader waiting while paused go after a while (`releaseIdleReader`).
+  @ObservationIgnored private var idleRelease: Task<Void, Never>?
   @ObservationIgnored private var fileTask: Task<Void, Never>?
   @ObservationIgnored private var fileReader: ClipVideo.Reader?
   @ObservationIgnored private var fileNext = 0
@@ -298,7 +314,10 @@ final class ClipPlayback {
     decoded = [:]
     averageDecode = nil
     stopReadingFile()
-    videoFile = nil
+    idleRelease?.cancel()
+    idleRelease = nil
+    matchedVideoFile = nil
+    fileReopened = false
     fileCandidate = nil
     firstFrameSize = nil
     window = ([], [])
@@ -325,7 +344,12 @@ final class ClipPlayback {
     loadedTensorId = nil
   }
 
-  func load(_ clip: ClipInfo, tensorId: Int64, project: Project, audioSampleRate: Int, play: Bool) {
+  /// `videoFileWrite` is the write of the clip's cached video still going, if any (a clip just
+  /// made): the picture moves over to the file once it's there.
+  func load(
+    _ clip: ClipInfo, tensorId: Int64, project: Project, videoFileWrite: Task<URL, Error>? = nil, audioSampleRate: Int,
+    play: Bool
+  ) {
     reset()
     guard !clip.frames.isEmpty else { return }
     if let media = clip.media { return loadFile(media, tensorId: tensorId, project: project, play: play) }
@@ -357,27 +381,31 @@ final class ClipPlayback {
     }
     show(index: 0)
     if play { self.play() }
-    if let url = HistoryStore.cachedVideoFile(of: clip, tensorId: tensorId, project: project.url) {
-      let current = generation, rate = framesPerSecond
-      Task { [weak self] in
-        let picture = await ClipVideo.picture(of: url, framesPerSecond: rate)
-        guard let self, current == self.generation, let picture else { return }
-        self.fileCandidate = (url, picture.width, picture.height, picture.frames)
-        self.adoptVideoFile()
+    let cached = HistoryStore.cachedVideoFile(of: clip, tensorId: tensorId, project: project.url)
+    guard cached != nil || videoFileWrite != nil else { return }
+    let current = generation, rate = framesPerSecond, url = project.url
+    Task { [weak self] in
+      var file = cached
+      if file == nil, let videoFileWrite {
+        _ = try? await videoFileWrite.value
+        file = HistoryStore.cachedVideoFile(of: clip, tensorId: tensorId, project: url)
       }
+      guard let file, let picture = await ClipVideo.picture(of: file, framesPerSecond: rate),
+            let self, current == self.generation
+      else { return }
+      self.fileCandidate = (file, picture.width, picture.height, picture.frames)
+      self.adoptVideoFile()
     }
   }
 
-  /// Plays from the cached video once its picture is known to match the clip's: the first frame's
-  /// size, and as many frames (its length can round a frame either way; one that stops short of
-  /// the clip's last frame is dropped when a read does, `readFrames`).
+  /// Plays from the cached video once its picture is known to be the clip's: the first frame's
+  /// size and as many frames. From where the playhead is: frames already decoded stay.
   private func adoptVideoFile() {
-    guard videoFile == nil, let candidate = fileCandidate, let size = firstFrameSize else { return }
+    guard matchedVideoFile == nil, let candidate = fileCandidate, let size = firstFrameSize else { return }
     fileCandidate = nil
-    guard candidate.width == size.width, candidate.height == size.height,
-          abs(candidate.frames - frameIds.count) <= 1
+    guard candidate.width == size.width, candidate.height == size.height, candidate.frames == frameIds.count
     else { return }
-    videoFile = candidate.url
+    matchedVideoFile = candidate.url
     showPlayhead()
   }
 
@@ -418,6 +446,7 @@ final class ClipPlayback {
 
   func pause() {
     if let file { return file.pause() }
+    releaseIdleReader()
     if projectPlaying { projectTime = clockTime }
     projectPlaying = false
     if engineState == .running { audioPlayer.stop() }
@@ -633,12 +662,19 @@ final class ClipPlayback {
   private func readFrames(from reader: ClipVideo.Reader?, url: URL, at start: Int) {
     fileToken += 1
     let token = fileToken, count = frameIds.count, rate = framesPerSecond
+    // Paused, a new reader waits a moment first, so scrubbing opens one where it stops rather than
+    // one per position passed.
+    let settles = reader == nil && !isPlaying
     fileNext = start
     fileTask = Task { [weak self] in
+      if settles {
+        try? await Task.sleep(for: .milliseconds(40))
+        guard self?.fileToken == token, !Task.isCancelled else { return }
+      }
       let opened: ClipVideo.Reader?
       if let reader { opened = reader } else { opened = await ClipVideo.Reader.open(url, from: start, count: count, framesPerSecond: rate) }
       guard let reader = opened else {
-        if let self, self.fileToken == token { self.dropVideoFile() }
+        if let self, self.fileToken == token { self.readFailed() }
         return
       }
       guard self?.fileToken == token, !Task.isCancelled else { return reader.cancel() }
@@ -650,6 +686,8 @@ final class ClipPlayback {
         }
         switch read {
         case .failed:
+          return self.readFailed()
+        case .mismatch:
           return self.dropVideoFile()
         case .end:
           reader.cancel()
@@ -658,6 +696,7 @@ final class ClipPlayback {
           guard self.fileNext == count else { return self.dropVideoFile() }
           return self.showPlayhead()
         case .frame(let index, let image):
+          self.fileReopened = false
           self.fileNext = index + 1
           if self.decoded[index] == nil, self.window.keep.contains(index) {
             self.decoded[index] = image
@@ -667,6 +706,7 @@ final class ClipPlayback {
           if index + 1 < count, !self.window.wanted.contains(index + 1) {
             self.fileReader = reader
             self.fileTask = nil
+            if !self.isPlaying { self.releaseIdleReader() }
             return
           }
         }
@@ -687,11 +727,31 @@ final class ClipPlayback {
     fileReader = nil
   }
 
+  /// A read that failed opens again, once: failing again before a frame comes, the file is given up.
+  private func readFailed() {
+    guard !fileReopened else { return dropVideoFile() }
+    fileReopened = true
+    stopReadingFile()
+    showPlayhead()
+  }
+
   /// Back to the project's frames, for good, for this clip.
   private func dropVideoFile() {
     stopReadingFile()
-    videoFile = nil
+    matchedVideoFile = nil
     showPlayhead()
+  }
+
+  /// Paused, a reader waiting for the playhead holds on to a decoder: it goes after a few seconds,
+  /// and the next frame wanted opens another.
+  private func releaseIdleReader() {
+    idleRelease?.cancel()
+    idleRelease = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(3))
+      guard let self, !Task.isCancelled, !self.isPlaying, self.fileTask == nil, let reader = self.fileReader else { return }
+      reader.cancel()
+      self.fileReader = nil
+    }
   }
 
   // MARK: Sound

@@ -1,4 +1,6 @@
 @testable import Atelier
+import CoreGraphics
+import Foundation
 import Testing
 
 /// Which frames a clip's playback decodes around its playhead (`ClipPrefetch`).
@@ -48,5 +50,99 @@ struct ClipPlayerTests {
     // Across the loop: the clip's last frames are just behind its first.
     #expect(ClipPrefetch.lateFrame(playhead: 1, shown: 97, late: 3, count: 100, isDecoded: { $0 == 99 }) == 99)
     #expect(ClipPrefetch.lateFrame(playhead: 1, shown: 0, late: 3, count: 100, isDecoded: { $0 == 99 }) == nil)
+  }
+}
+
+/// A clip's cached video: which file is the clip's own (`HistoryStore.cachedVideoFile`, renames)
+/// and reading its frames back (`ClipVideo.Reader`).
+struct ClipVideoFileTests {
+  func folder() throws -> URL {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "ClipVideoFileTests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    return folder
+  }
+
+  func name(_ project: String, clip: Int64, tensor: Int64) -> String {
+    "\(project)-\(clip)-\(tensor)-\(VideoCodec.current.rawValue).mp4"
+  }
+
+  @Test func aCachedVideoIsTheProjectFilesOwn() throws {
+    let folder = try folder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let project = folder.appending(path: "Hobbit.sqlite3")
+    try Data([1]).write(to: project)
+    let clip = ClipInfo(clipId: 3, frames: [11, 12], framesPerSecond: 24)
+    #expect(HistoryStore.cachedVideoFile(of: clip, tensorId: 11, project: project, in: folder) == nil)
+    let video = folder.appending(path: name("Hobbit", clip: 3, tensor: 11))
+    try Data([2]).write(to: video)
+    #expect(HistoryStore.cachedVideoFile(of: clip, tensorId: 11, project: project, in: folder) == video)
+    #expect(HistoryStore.cachedVideoFile(of: clip, tensorId: 12, project: project, in: folder) == nil)
+    // Written before the project file was made: another file's of the same name.
+    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -86400)], ofItemAtPath: video.path)
+    #expect(HistoryStore.cachedVideoFile(of: clip, tensorId: 11, project: project, in: folder) == nil)
+  }
+
+  @Test func renamingMovesOnlyThatProjectsVideos() throws {
+    let folder = try folder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    for file in [name("A", clip: 1, tensor: 2), name("A-B", clip: 1, tensor: 2), name("AB", clip: 1, tensor: 2), "A-1-2-h264.partial.mp4"] {
+      try Data([1]).write(to: folder.appending(path: file))
+    }
+    HistoryStore.renameClipFiles(in: folder, from: "A", to: "C")
+    let files = Set(try FileManager.default.contentsOfDirectory(atPath: folder.path))
+    #expect(files == [name("C", clip: 1, tensor: 2), name("A-B", clip: 1, tensor: 2), name("AB", clip: 1, tensor: 2), "A-1-2-h264.partial.mp4"])
+  }
+
+  /// Frames of one grey each, so a frame read back tells its index.
+  func greyFrame(_ index: Int) -> CGImage? {
+    let context = CGContext(
+      data: nil, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 256,
+      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    let level = CGFloat(index * 30 + 10) / 255
+    context?.setFillColor(CGColor(srgbRed: level, green: level, blue: level, alpha: 1))
+    context?.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+    return context?.makeImage()
+  }
+
+  func grey(of image: CGImage) -> Int {
+    var pixel = [UInt8](repeating: 0, count: 4)
+    let context = CGContext(
+      data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    context?.draw(image, in: CGRect(x: -32, y: -32, width: 64, height: 64))
+    return Int(pixel[1])
+  }
+
+  @Test func theReaderGivesEachFrameItsIndexFromAnyFrameOn() async throws {
+    let folder = try folder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appending(path: "clip.mp4")
+    let frames = (0..<8).compactMap(greyFrame)
+    try #require(frames.count == 8)
+    try await ClipVideo.write(
+      to: url, count: 8, frame: { frames[$0] }, framesPerSecond: 24, audio: nil, audioSampleRate: 0, codec: .h264,
+      metadata: nil)
+    let picture = await ClipVideo.picture(of: url, framesPerSecond: 24)
+    #expect(picture?.width == 64 && picture?.height == 64 && picture?.frames == 8)
+
+    let reader = try #require(await ClipVideo.Reader.open(url, from: 3, count: 8, framesPerSecond: 24))
+    var indices: [Int] = []
+    readLoop: while true {
+      switch reader.next() {
+      case .frame(let index, let image):
+        indices.append(index)
+        #expect(abs(grey(of: image) - (index * 30 + 10)) <= 12, "frame \(index) is its own picture")
+      case .end: break readLoop
+      case .failed, .mismatch:
+        Issue.record("the read failed")
+        break readLoop
+      }
+    }
+    #expect(indices == [3, 4, 5, 6, 7])
+
+    // A video longer than the clip isn't the clip's.
+    let short = try #require(await ClipVideo.Reader.open(url, from: 4, count: 5, framesPerSecond: 24))
+    if case .frame(let index, _) = short.next() { #expect(index == 4) } else { Issue.record("no frame 4") }
+    if case .mismatch = short.next() {} else { Issue.record("frame 5 of a 5-frame clip wasn't refused") }
   }
 }
