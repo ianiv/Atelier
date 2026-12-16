@@ -5,8 +5,8 @@ import Foundation
 /// routes, the ids the iPhone app keeps, paging, caching headers and who gets in. `GalleryService`
 /// answers the routes; `AgentServer` hands it `/gallery/v1/…` requests.
 ///
-/// It's read-only and has a token of its own, which MCP never accepts, so pairing a phone gives it
-/// the images and nothing else. Other devices reach it only through the embedded Tailscale node's
+/// It reads, plus star ratings (`PUT …/rating`), and has a token of its own, which MCP never
+/// accepts, so pairing a phone gives it the images and their ratings and nothing else. Other devices reach it only through the embedded Tailscale node's
 /// HTTPS on 443 (`Binding.tailnetBridge`, `Request.viaBridge`); this Mac's own clients may use
 /// the plain loopback port, for tests and scripts.
 nonisolated enum GalleryAPI {
@@ -14,6 +14,10 @@ nonisolated enum GalleryAPI {
   static let version = 1
   static let defaultLimit = 100
   static let limits = 1...500
+  /// The most a request body may be: only a rating's `{"rating":N}` has one.
+  static let maxRatingBody = 256
+  /// What `/info` says this server does beyond version 1's reads, so the app offers only that.
+  static let capabilities = ["rating"]
   /// The deep link the iPhone app registers, which the pairing QR code holds.
   static let pairingScheme = "ateliergallery"
 
@@ -26,6 +30,8 @@ nonisolated enum GalleryAPI {
     var message: String
     /// Seconds, for `busy`.
     var retryAfter: Int?
+    /// The methods the route takes, for 405.
+    var allow: String?
 
     static func badRequest(_ message: String) -> Failure { Failure(status: 400, code: "bad_request", message: message) }
     static let unauthorized = Failure(status: 401, code: "unauthorized", message: "Send the gallery token as Authorization: Bearer.")
@@ -33,8 +39,13 @@ nonisolated enum GalleryAPI {
     static let notFound = Failure(status: 404, code: "not_found", message: "Not found.")
     static let projectNotFound = Failure(status: 404, code: "project_not_found", message: "No such project; it may have been renamed or deleted.")
     static let imageNotFound = Failure(status: 404, code: "image_not_found", message: "No such image in this project.")
-    static let methodNotAllowed = Failure(status: 405, code: "method_not_allowed", message: "Only GET and HEAD.")
+    static func methodNotAllowed(allow methods: [String]) -> Failure {
+      let list = methods.count > 1 ? methods.dropLast().joined(separator: ", ") + " and " + methods[methods.count - 1] : methods.joined()
+      return Failure(status: 405, code: "method_not_allowed", message: "Only \(list).", allow: methods.joined(separator: ", "))
+    }
+    static let payloadTooLarge = Failure(status: 413, code: "payload_too_large", message: "Only a rating's small JSON body is taken.")
     static let busy = Failure(status: 503, code: "busy", message: "Too many images are being prepared; try again shortly.", retryAfter: 2)
+    static let loading = Failure(status: 503, code: "busy", message: "The project is still opening; try again shortly.", retryAfter: 1)
     static let internalError = Failure(status: 500, code: "internal", message: "The image couldn't be read.")
 
     var body: Data {
@@ -46,7 +57,7 @@ nonisolated enum GalleryAPI {
       var headers = ["Cache-Control": "no-store"]
       if let retryAfter { headers["Retry-After"] = String(retryAfter) }
       if status == 401 { headers["WWW-Authenticate"] = "Bearer" }
-      if status == 405 { headers["Allow"] = "GET, HEAD" }
+      if let allow { headers["Allow"] = allow }
       return headers
     }
   }
@@ -84,6 +95,7 @@ nonisolated enum GalleryAPI {
     case image(project: String, image: String)
     case thumbnail(project: String, image: String)
     case original(project: String, image: String)
+    case rating(project: String, image: String)
   }
 
   /// Anything under /gallery, which the gallery answers (with 404 while it's off).
@@ -108,8 +120,16 @@ nonisolated enum GalleryAPI {
       return .thumbnail(project: decoded[1], image: decoded[3])
     case 5 where decoded[0] == "projects" && decoded[2] == "images" && decoded[4] == "original":
       return .original(project: decoded[1], image: decoded[3])
+    case 5 where decoded[0] == "projects" && decoded[2] == "images" && decoded[4] == "rating":
+      return .rating(project: decoded[1], image: decoded[3])
     default: return nil
     }
+  }
+
+  /// The methods a route takes: a rating is only set, everything else only read.
+  static func methods(for route: Route) -> [String] {
+    if case .rating = route { return ["PUT"] }
+    return ["GET", "HEAD"]
   }
 
   /// A request target's path and query items (the last of a repeated name wins).
@@ -129,6 +149,16 @@ nonisolated enum GalleryAPI {
     guard let text else { return defaultLimit }
     guard let value = Int(text) else { throw .badRequest("limit must be a whole number from 1 to 500.") }
     return min(max(value, limits.lowerBound), limits.upperBound)
+  }
+
+  /// A rating's body, `{"rating":N}`: N a whole number from 0 (no rating) to 5.
+  static func rating(body: Data) throws(Failure) -> Int {
+    guard body.count <= maxRatingBody else { throw .payloadTooLarge }
+    struct Body: Decodable { var rating: Int }
+    guard let rating = try? JSONDecoder().decode(Body.self, from: body).rating, (0...5).contains(rating) else {
+      throw .badRequest("Send {\"rating\":N}, N a whole number from 0 (no rating) to 5.")
+    }
+    return rating
   }
 
   static func thumbnailSize(_ text: String?) throws(Failure) -> ThumbnailSize {
@@ -304,12 +334,14 @@ nonisolated enum GalleryAPI {
     var serverName: String
     var appVersion: String
     var thumbnailSizes = ThumbnailSize.allCases.map(\.rawValue)
+    var capabilities = GalleryAPI.capabilities
 
     enum CodingKeys: String, CodingKey {
       case api, version
       case serverName = "server_name"
       case appVersion = "app_version"
       case thumbnailSizes = "thumbnail_sizes"
+      case capabilities
     }
   }
 

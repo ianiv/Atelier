@@ -161,6 +161,36 @@ struct AgentAccessTests {
     #expect(LoopbackHTTPServer.headers(in: Data("POST /mcp HTTP/1.1\r\nHost: x\r\n".utf8)) == nil)
   }
 
+  /// The gallery's token may send a body only to a rating, and only a rating's size; MCP's token
+  /// sends what it likes, and this Mac isn't checked here at all.
+  @Test func galleryBodiesOnlyForRatings() {
+    let gate = AgentAuth.Gate(networkOpen: true, requireToken: true, token: "mcp", galleryToken: "gallery")
+    let rating = "/gallery/v1/projects/UA/images/12/rating"
+    func refusal(_ target: String, length: String?, token: String = "gallery", peer: RemoteIP? = nil) -> Int? {
+      var headers = ["authorization": "Bearer \(token)"]
+      headers["content-length"] = length
+      return AgentAuth.earlyRefusal(peer: peer, target: target, headers: headers, gate: gate)
+    }
+    #expect(refusal(rating, length: "12") == nil)
+    #expect(refusal(rating + "/", length: "12") == nil)
+    #expect(refusal(rating, length: String(GalleryAPI.maxRatingBody)) == nil)
+    #expect(refusal(rating, length: nil) == nil)
+    #expect(refusal(rating, length: String(GalleryAPI.maxRatingBody + 1)) == 413)
+    #expect(refusal(rating, length: "67108864") == 413)
+    #expect(refusal(rating, length: "-1") == 413)
+    #expect(refusal(rating, length: "twelve") == 413)
+    #expect(refusal(rating + "?x=1", length: "12") == nil, "a query isn't part of the path")
+    for target in ["/gallery/v1/projects/UA/images/12", "/gallery/v1/info", "/gallery/v1/projects/UA/images/12/thumbnail", "/gallery/v1/x/rating"] {
+      #expect(refusal(target, length: "12") == 413, "\(target)")
+      #expect(refusal(target, length: "0") == nil, "\(target)")
+    }
+    #expect(refusal(rating, length: "12", token: "other") == 401)
+    #expect(refusal("/mcp", length: "5000", token: "mcp") == nil, "MCP's token takes a body")
+    #expect(refusal(rating, length: "5000", token: "mcp") == nil, "MCP's token isn't the gallery's to limit; the gallery refuses it later")
+    #expect(refusal("/mcp", length: "12") == 401, "the gallery's token never opens MCP")
+    #expect(refusal("/gallery/v1/info", length: "67108864", peer: RemoteIP("127.0.0.1")) == nil, "this Mac is checked once the request is in")
+  }
+
   @Test func redactsPaths() {
     let home = "/Users/someone"
     #expect(AgentPathGuard.redactingPaths("Couldn't read an image at /Users/someone/My Pictures/a b.png.", home: home) == "Couldn't read an image at ….")

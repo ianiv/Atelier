@@ -439,18 +439,21 @@ extension Automation {
   /// The gallery API on `server` (plain HTTP on every interface, as the check starts it): 404
   /// while it's off; on, this Mac with the gallery token gets /info and /projects, without it or
   /// with MCP's 401, and the LAN address (another device, not through the tailnet's HTTPS) 403 even with it;
-  /// MCP refuses the gallery token; a POST is 405. With `project`, its images, a thumbnail (then
-  /// 304 for its ETag) and a HEAD of an original. Gallery App is off again afterwards.
+  /// MCP refuses the gallery token; a POST is 405; /info offers ratings. With `project`, its
+  /// images, a thumbnail (then 304 for its ETag), a HEAD of an original, and a rating set (then
+  /// seen in the image and its page), cleared and refused when it's wrong (400, 405, 413, 404).
+  /// The image's rating is put back, and Gallery App is off again, afterwards.
   @MainActor
   static func galleryChecks(
     _ server: AgentServer, lan: String, port: Int, mcpToken: String, project: String?, check: (Bool, String) -> Void
   ) async {
     let session = URLSession(configuration: .ephemeral)
     func get(
-      _ host: String, _ path: String, token: String?, method: String = "GET", headers: [String: String] = [:]
+      _ host: String, _ path: String, token: String?, method: String = "GET", headers: [String: String] = [:], body: Data? = nil
     ) async -> (status: Int, body: Data, headers: [String: String]) {
       var request = URLRequest(url: URL(string: AgentAuth.endpoint(host: host, port: port, path: GalleryAPI.basePath + path))!)
       request.httpMethod = method
+      request.httpBody = body
       request.timeoutInterval = 30
       // Thumbnails are cacheable for good: without this the second one comes from the cache.
       request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -464,6 +467,38 @@ extension Automation {
       return (http.statusCode, data, fields)
     }
     func json(_ data: Data) -> [String: Any] { (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:] }
+    func code(_ data: Data) -> String? { (json(data)["error"] as? [String: Any])?["code"] as? String }
+    let jsonType = ["Content-Type": "application/json"]
+    /// Sets, reads back, clears and refuses a rating of `image`, then gives it `was` again.
+    func ratingChecks(project id: String, image: String, was: Int, token: String) async {
+      let path = "/projects/\(id)/images/\(image)/rating"
+      func put(_ body: String) async -> (status: Int, body: Data, headers: [String: String]) {
+        await get("127.0.0.1", path, token: token, method: "PUT", headers: jsonType, body: Data(body.utf8))
+      }
+      let set = await put(#"{"rating":4}"#)
+      check(set.status == 200 && json(set.body)["rating"] as? Int == 4 && json(set.body)["id"] as? String == image, "gallery: PUT rating 4 200 (got \(set.status))")
+      let read = await get("127.0.0.1", "/projects/\(id)/images/\(image)", token: token)
+      check(json(read.body)["rating"] as? Int == 4, "gallery: the image reads back rating 4")
+      let page = await get("127.0.0.1", "/projects/\(id)/images?limit=500", token: token)
+      let listed = (json(page.body)["images"] as? [[String: Any]])?.first { $0["id"] as? String == image }
+      check(listed?["rating"] as? Int == 4, "gallery: its page lists rating 4")
+      let cleared = await put(#"{"rating":0}"#)
+      check(cleared.status == 200 && json(cleared.body)["rating"] as? Int == 0, "gallery: PUT rating 0 clears it (got \(cleared.status))")
+      let tooMany = await put(#"{"rating":6}"#)
+      check(tooMany.status == 400 && code(tooMany.body) == "bad_request", "gallery: rating 6 400 bad_request (got \(tooMany.status))")
+      let fraction = await put(#"{"rating":2.5}"#)
+      check(fraction.status == 400, "gallery: rating 2.5 400 (got \(fraction.status))")
+      let large = await put(#"{"rating":3,"pad":""# + String(repeating: "x", count: GalleryAPI.maxRatingBody) + #""}"#)
+      check(large.status == 413 && code(large.body) == "payload_too_large", "gallery: a body past \(GalleryAPI.maxRatingBody) bytes 413 (got \(large.status))")
+      let read405 = await get("127.0.0.1", path, token: token)
+      check(read405.status == 405 && read405.headers["allow"] == "PUT", "gallery: GET rating 405 Allow: PUT (got \(read405.status) \(read405.headers["allow"] ?? "-"))")
+      let put405 = await get("127.0.0.1", "/projects/\(id)/images/\(image)", token: token, method: "PUT", headers: jsonType, body: Data(#"{"rating":3}"#.utf8))
+      check(put405.status == 405 && put405.headers["allow"] == "GET, HEAD", "gallery: PUT on an image 405 Allow: GET, HEAD (got \(put405.status))")
+      let unknown = await get("127.0.0.1", "/projects/\(id)/images/999999999999/rating", token: token, method: "PUT", headers: jsonType, body: Data(#"{"rating":3}"#.utf8))
+      check(unknown.status == 404 && code(unknown.body) == "image_not_found", "gallery: rating an unknown image 404 image_not_found (got \(unknown.status))")
+      let restored = await put(#"{"rating":\#(was)}"#)
+      check(restored.status == 200, "gallery: rating \(was) put back (got \(restored.status))")
+    }
 
     server.galleryEnabled = false
     let off = await get("127.0.0.1", "/info", token: server.ensureGalleryToken())
@@ -474,6 +509,7 @@ extension Automation {
 
     let info = await get("127.0.0.1", "/info", token: token)
     check(info.status == 200 && json(info.body)["api"] as? String == "atelier-gallery", "gallery: 127.0.0.1 /info with its token 200 (got \(info.status))")
+    check((json(info.body)["capabilities"] as? [String])?.contains("rating") == true, "gallery: /info capabilities include rating")
     let bare = await get("127.0.0.1", "/info", token: nil)
     check(bare.status == 401, "gallery: 127.0.0.1 without a token 401 (got \(bare.status))")
     let mcp = await get("127.0.0.1", "/info", token: mcpToken)
@@ -516,8 +552,13 @@ extension Automation {
         check(
           original.status == 200 && original.headers["content-type"] == "image/png" && original.headers["content-disposition"]?.hasPrefix("attachment;") == true,
           "gallery: HEAD original 200 image/png, \(original.headers["content-length"] ?? "?") bytes (got \(original.status))")
+        await ratingChecks(project: id, image: first, was: (page["images"] as? [[String: Any]])?.first?["rating"] as? Int ?? 0, token: token)
       }
       let gone = await get("127.0.0.1", "/projects/\(GalleryAPI.projectID(name: project + " (missing)"))/images", token: token)
+      let goneRating = await get(
+        "127.0.0.1", "/projects/\(GalleryAPI.projectID(name: project + " (missing)"))/images/1/rating", token: token, method: "PUT", headers: jsonType,
+        body: Data(#"{"rating":3}"#.utf8))
+      check(goneRating.status == 404 && code(goneRating.body) == "project_not_found", "gallery: rating in an unknown project 404 project_not_found")
       check(gone.status == 404 && (json(gone.body)["error"] as? [String: Any])?["code"] as? String == "project_not_found", "gallery: unknown project 404 project_not_found")
     }
     server.galleryEnabled = false

@@ -180,6 +180,28 @@ struct LoopbackHTTPServerTests {
     #expect(replies[5] == "closed", "a POST's answer ends the connection")
   }
 
+  /// A PUT (the gallery app's ratings) keeps its connection too, and its body isn't read as the
+  /// next request.
+  @Test func putKeepsTheConnectionOpen() async throws {
+    let bodies = Mutex<[String]>([])
+    let (server, port) = try await Self.start { request, responder in
+      bodies.withLock { $0.append(String(decoding: request.body, as: UTF8.self)) }
+      Self.echo(request, responder)
+    }
+    defer { server.stop() }
+    let replies = await Self.onThread {
+      let fd = Self.connect(port: port)
+      defer { Darwin.close(fd) }
+      Self.send(fd, "PUT /rating HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 12\r\n\r\n{\"rating\":4}")
+      let put = Self.readResponse(fd)
+      Self.send(fd, "GET /image HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      return [put, Self.readResponse(fd)]
+    }
+    #expect(replies[0]?.contains("Connection: keep-alive") == true && replies[0]?.hasSuffix("/rating") == true)
+    #expect(replies[1]?.contains("Connection: keep-alive") == true && replies[1]?.hasSuffix("/image") == true)
+    #expect(bodies.withLock { $0 } == [#"{"rating":4}"#, ""])
+  }
+
   /// The bridge's requests say they came through it, with no peer; the head check sees each
   /// request's target before its body.
   @Test func bridgeRequestsAreMarkedAndHeadChecksSeeTheTarget() async throws {

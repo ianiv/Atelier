@@ -26,9 +26,9 @@ import UniformTypeIdentifiers
 /// the user's skills (`io.modelcontextprotocol/skills`, `SkillsRPC`), with the fallback tools
 /// list_skills and read_skill for clients that only call tools.
 ///
-/// The same listeners serve the read-only gallery API for the iPhone app under `/gallery/v1`
-/// (`GalleryAPI`, `GalleryService`) while Gallery App is on, with a token of its own; other devices
-/// reach it only over the tailnet's HTTPS.
+/// The same listeners serve the gallery API for the iPhone app under `/gallery/v1` (`GalleryAPI`,
+/// `GalleryService`: reads, plus star ratings) while Gallery App is on, with a token of its own;
+/// other devices reach it only over the tailnet's HTTPS.
 @MainActor
 @Observable
 final class AgentServer {
@@ -111,8 +111,8 @@ final class AgentServer {
     }
   }
 
-  /// The gallery app's token: it reads images and nothing else, and MCP never takes it. Every
-  /// gallery request sends it, this Mac's too.
+  /// The gallery app's token: it reads images and sets their ratings, nothing else, and MCP never
+  /// takes it. Every gallery request sends it, this Mac's too.
   private(set) var galleryToken: String? {
     didSet { syncGate() }
   }
@@ -740,7 +740,7 @@ final class AgentServer {
     guard admits(request, isRemote: isRemote, originPort: originPort) else {
       return responder.send(status: 403, body: Data())
     }
-    // The gallery's token only reads images: it never stands in for MCP's, even where MCP needs none.
+    // The gallery's token only reads images and sets ratings: it never stands in for MCP's, even where MCP needs none.
     guard
       !AgentAuth.carries(request.headers["authorization"], token: galleryToken),
       AgentAuth.isAuthorized(
@@ -823,7 +823,8 @@ final class AgentServer {
   }
 
   /// A gallery request (`GalleryAPI`): 404 while Gallery App is off, then the peer (this Mac, or
-  /// the tailnet's HTTPS), the gallery token, GET or HEAD only, and the route.
+  /// the tailnet's HTTPS), the gallery token, the route and its methods. A body is refused past a
+  /// rating's size here too: this Mac's requests skip the check made before it's read.
   private func handleGallery(
     _ request: LoopbackHTTPServer.Request, path: String, query: [String: String], originPort: Int, via responder: LoopbackHTTPServer.Responder
   ) {
@@ -839,11 +840,14 @@ final class AgentServer {
     case .unauthorized: return send(.failure(.unauthorized))
     case .allowed: break
     }
-    guard request.method == "GET" || isHead else { return send(.failure(.methodNotAllowed)) }
     guard let route = GalleryAPI.route(path: path) else { return send(.failure(.notFound)) }
+    let methods = GalleryAPI.methods(for: route)
+    guard methods.contains(request.method) else { return send(.failure(.methodNotAllowed(allow: methods))) }
+    guard request.body.count <= GalleryAPI.maxRatingBody else { return send(.failure(.payloadTooLarge)) }
     let ifNoneMatch = request.headers["if-none-match"]
+    let body = request.body
     Task { @MainActor [gallery] in
-      send(await gallery.respond(to: route, query: query, ifNoneMatch: ifNoneMatch))
+      send(await gallery.respond(to: route, query: query, ifNoneMatch: ifNoneMatch, body: body))
     }
   }
 
@@ -1168,14 +1172,14 @@ struct AgentSettingsView: View {
     }
   }
 
-  /// Settings → Agents → Gallery App: the read-only gallery for the iPhone app, its token and the
+  /// Settings → Agents → Gallery App: the gallery for the iPhone app, its token and the
   /// code that pairs it.
   @ViewBuilder private var gallerySection: some View {
     @Bindable var server = server
     Section {
       Toggle(isOn: $server.galleryEnabled) {
         Text("Gallery app")
-        Text("Lets the Atelier Gallery app on your iPhone browse every project's images and download them. It can't change anything, generate, or use the agent tools.")
+        Text("Lets the Atelier Gallery app on your iPhone browse every project's images and download them. It can set star ratings, nothing else; it can't generate or use the agent tools.")
       }
       LabeledContent("Gallery Token") {
         HStack {
@@ -1208,7 +1212,7 @@ struct AgentSettingsView: View {
     } header: {
       Text("Gallery App")
     } footer: {
-      Text("The gallery has its own token, which reads images only: the MCP token doesn't open it and it doesn't open MCP. Regenerate it to unpair every phone. Apps on this Mac can use \(server.galleryLocalURL) with the same token.")
+      Text("The gallery has its own token, which reads images and sets their ratings only: the MCP token doesn't open it and it doesn't open MCP. Regenerate it to unpair every phone. Apps on this Mac can use \(server.galleryLocalURL) with the same token.")
         .foregroundStyle(.secondary)
     }
   }

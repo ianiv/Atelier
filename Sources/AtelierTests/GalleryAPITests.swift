@@ -6,7 +6,8 @@ import Testing
 
 /// The gallery API's rules (`GalleryAPI`): ids the iPhone app keeps, paging that holds up while
 /// images come and go, routes, who gets in with which token, caching and download headers, and
-/// the JSON the app decodes. Then a real project's listing and thumbnails.
+/// the JSON the app decodes, and ratings' bodies. Then a real project's listing, thumbnails and
+/// ratings.
 @Suite(.tags(.smoke))
 struct GalleryAPITests {
   // MARK: - IDs
@@ -137,11 +138,13 @@ struct GalleryAPITests {
     #expect(GalleryAPI.route(path: "/gallery/v1/projects/\(pid)/images/42") == .image(project: pid, image: "42"))
     #expect(GalleryAPI.route(path: "/gallery/v1/projects/\(pid)/images/42/thumbnail") == .thumbnail(project: pid, image: "42"))
     #expect(GalleryAPI.route(path: "/gallery/v1/projects/\(pid)/images/42/original/") == .original(project: pid, image: "42"))
+    #expect(GalleryAPI.route(path: "/gallery/v1/projects/\(pid)/images/42/rating") == .rating(project: pid, image: "42"))
     #expect(GalleryAPI.route(path: "/gallery/v1/projects/a%2Db/images") == .images(project: "a-b"), "percent-encoding is decoded")
     for missing in [
       "/gallery", "/gallery/v1", "/gallery/v1/", "/gallery/v2/info", "/gallery/v1/nope", "/gallery/v1/projects//images",
       "/gallery/v1/projects/\(pid)", "/gallery/v1/projects/\(pid)/images/42/full", "/gallery/v1//projects",
-      "/gallery/v1/projects/\(pid)/images/42/thumbnail/x", "/gallery/v1info", "/mcp",
+      "/gallery/v1/projects/\(pid)/images/42/thumbnail/x", "/gallery/v1/projects/\(pid)/images/42/rating/x", "/gallery/v1/projects/\(pid)/rating",
+      "/gallery/v1info", "/mcp",
     ] {
       #expect(GalleryAPI.route(path: missing) == nil, "\(missing)")
     }
@@ -149,6 +152,43 @@ struct GalleryAPITests {
     #expect(GalleryAPI.isGalleryPath("/gallery/v9/x"))
     #expect(!GalleryAPI.isGalleryPath("/galleryx"))
     #expect(!GalleryAPI.isGalleryPath("/mcp"))
+  }
+
+  @Test func methods() {
+    #expect(GalleryAPI.methods(for: .rating(project: "P", image: "1")) == ["PUT"])
+    for route: GalleryAPI.Route in [
+      .info, .projects, .images(project: "P"), .image(project: "P", image: "1"), .thumbnail(project: "P", image: "1"), .original(project: "P", image: "1"),
+    ] {
+      #expect(GalleryAPI.methods(for: route) == ["GET", "HEAD"], "\(route)")
+    }
+    let readOnly = GalleryAPI.Failure.methodNotAllowed(allow: ["GET", "HEAD"])
+    #expect(readOnly.status == 405 && readOnly.code == "method_not_allowed" && readOnly.headers["Allow"] == "GET, HEAD")
+    #expect(readOnly.message == "Only GET and HEAD.")
+    let rating = GalleryAPI.Failure.methodNotAllowed(allow: ["PUT"])
+    #expect(rating.headers["Allow"] == "PUT" && rating.message == "Only PUT.")
+    #expect(GalleryAPI.Failure.notFound.headers["Allow"] == nil)
+  }
+
+  // MARK: - Ratings
+
+  @Test func ratingBodies() throws {
+    for stars in 0...5 {
+      #expect(try GalleryAPI.rating(body: Data(#"{"rating":\#(stars)}"#.utf8)) == stars)
+    }
+    #expect(try GalleryAPI.rating(body: Data(#" { "rating" : 3, "other": "x" } "#.utf8)) == 3, "whitespace and other keys")
+    for refused in [
+      #"{"rating":6}"#, #"{"rating":-1}"#, #"{"rating":2.5}"#, #"{"rating":"3"}"#, #"{"rating":true}"#, #"{"rating":null}"#, #"{"stars":3}"#, "{}",
+      "[3]", "3", "rating=3", "",
+    ] {
+      #expect(throws: GalleryAPI.Failure.badRequest("Send {\"rating\":N}, N a whole number from 0 (no rating) to 5.")) {
+        try GalleryAPI.rating(body: Data(refused.utf8))
+      }
+    }
+    let padded = Data((#"{"rating":3}"# + String(repeating: " ", count: GalleryAPI.maxRatingBody - 12)).utf8)
+    #expect(padded.count == GalleryAPI.maxRatingBody)
+    #expect(try GalleryAPI.rating(body: padded) == 3)
+    #expect(throws: GalleryAPI.Failure.payloadTooLarge) { try GalleryAPI.rating(body: padded + Data(" ".utf8)) }
+    #expect(GalleryAPI.Failure.payloadTooLarge.status == 413 && GalleryAPI.Failure.payloadTooLarge.code == "payload_too_large")
   }
 
   @Test func targetsSplitIntoPathAndQuery() {
@@ -190,7 +230,7 @@ struct GalleryAPITests {
     var off = gate
     off.galleryToken = nil
     #expect(AgentAuth.earlyRefusal(peer: nil, target: "/gallery/v1/projects", headers: ["authorization": "Bearer gallery"], gate: off) == 401, "a gallery that's off takes nothing")
-    // Only the gallery's paths, and nothing to read: its routes are GET and HEAD.
+    // Only the gallery's paths, and nothing to read but a rating's small body.
     let galleryToken = ["authorization": "Bearer gallery"]
     #expect(AgentAuth.earlyRefusal(peer: nil, target: "/gallery/v1/info?x=1", headers: galleryToken, gate: gate) == nil)
     #expect(AgentAuth.earlyRefusal(peer: nil, target: "/mcp", headers: galleryToken, gate: gate) == 401)
@@ -253,7 +293,8 @@ struct GalleryAPITests {
     let body = try #require(try JSONSerialization.jsonObject(with: GalleryAPI.Failure.imageNotFound.body) as? [String: [String: String]])
     #expect(body["error"]?["code"] == "image_not_found")
     #expect(GalleryAPI.Failure.busy.headers["Retry-After"] == "2")
-    #expect(GalleryAPI.Failure.methodNotAllowed.headers["Allow"] == "GET, HEAD")
+    #expect(GalleryAPI.Failure.loading.status == 503 && GalleryAPI.Failure.loading.code == "busy")
+    #expect(GalleryAPI.Failure.loading.headers["Retry-After"] == "1")
     #expect(GalleryAPI.Failure.unauthorized.headers["WWW-Authenticate"] == "Bearer")
   }
 
@@ -302,6 +343,7 @@ struct GalleryAPITests {
     let info = try #require(try JSONSerialization.jsonObject(with: GalleryAPI.json(GalleryAPI.Info(serverName: "Mac", appVersion: "1.2"))) as? [String: Any])
     #expect(info["api"] as? String == "atelier-gallery" && info["version"] as? Int == 1)
     #expect(info["thumbnail_sizes"] as? [String] == ["small", "large"])
+    #expect(info["capabilities"] as? [String] == ["rating"], "the version stays 1; what's added is a capability")
   }
 
   private func galleryItem(tensorId: Int64, createdAt: Date) -> HistoryItem {
@@ -378,6 +420,29 @@ struct GalleryAPITests {
     try Data([1, 2, 3]).write(to: log)
     try FileManager.default.setAttributes([.modificationDate: later], ofItemAtPath: log.path)
     #expect(HistoryStore.lastWrite(ofProjectAt: file) == later, "a log with writes in it")
+  }
+
+  /// Two writers of one project's ratings (History's and the gallery's) each start from what's
+  /// stored, so neither loses the other's; 0 clears one; what's flushed is there when the file is
+  /// opened again.
+  @MainActor @Test func ratingWritesKeepEachOther() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "GalleryAPITests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appending(path: "Ratings.sqlite3")
+    let project = Project(url: url)
+    #expect(HistoryStore.writeRating(4, for: [11], in: project) == [11: 4])
+    // A writer whose own copy is from before the first write.
+    #expect(HistoryStore.writeRating(2, for: [12, 13], in: project) == [11: 4, 12: 2, 13: 2])
+    #expect(HistoryStore.writeRating(0, for: [12], in: project) == [11: 4, 13: 2])
+    #expect(HistoryStore.writeRating(9, for: [13], in: project) == [11: 4, 13: 5], "clamped to 5")
+    #expect(project.ratings == [11: 4, 13: 5])
+    await project.read { $0.flushDictionary() }
+    await project.close()
+
+    let reopened = Project(url: url)
+    #expect(await reopened.read { $0.ratings } == [11: 4, 13: 5])
+    await reopened.close()
   }
 
   // MARK: - Renders

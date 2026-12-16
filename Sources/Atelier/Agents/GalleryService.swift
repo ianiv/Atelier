@@ -1,7 +1,8 @@
 #if os(macOS)
 import Foundation
 
-/// Answers the gallery API's routes (`GalleryAPI`) from the projects on this Mac, read-only.
+/// Answers the gallery API's routes (`GalleryAPI`) from the projects on this Mac: reads, and star
+/// ratings, written through `HistoryStore.setRating(_:tensorId:in:)` like the Mac's own.
 ///
 /// Every project is opened through `HistoryStore.project(named:)`, never `Project(url:)`: that's the
 /// instance a rename, a delete or Compact Project closes, so a project held here can't outlive its
@@ -91,9 +92,11 @@ final class GalleryService {
     }
   }
 
-  func respond(to route: GalleryAPI.Route, query: [String: String], ifNoneMatch: String?) async -> Response {
+  func respond(to route: GalleryAPI.Route, query: [String: String], ifNoneMatch: String?, body: Data = Data()) async -> Response {
     do {
       switch route {
+      case .rating(let projectID, let imageID):
+        return try await rate(projectID, imageID, stars: try GalleryAPI.rating(body: body))
       case .info:
         return .json(
           GalleryAPI.Info(
@@ -198,17 +201,48 @@ final class GalleryService {
     return (project, await index(of: project))
   }
 
-  /// The project, one of its listed images and the image's rating. The current project's image is
-  /// History's own, not looked up in a list.
+  /// The project, one of its listed images and the image's rating.
   private func resolve(_ projectID: String, _ imageID: String) async throws(GalleryAPI.Failure) -> (Project, HistoryItem, Int) {
     let project = try await project(id: projectID)
+    let (item, rating) = try await image(imageID, in: project)
+    return (project, item, rating)
+  }
+
+  /// One of the project's listed images and its rating. The current project's image is History's
+  /// own, not looked up in a list.
+  private func image(_ imageID: String, in project: Project) async throws(GalleryAPI.Failure) -> (HistoryItem, Int) {
     guard let tensorId = GalleryAPI.tensorId(imageID: imageID) else { throw .imageNotFound }
     if project === history.project, history.isLoaded, let item = history.item(tensorId: tensorId), !item.isEntry {
-      return (project, item, history.ratings[tensorId] ?? 0)
+      return (item, history.ratings[tensorId] ?? 0)
     }
     let index = await index(of: project)
     guard let item = index.item(tensorId: tensorId) else { throw .imageNotFound }
-    return (project, item, index.ratings[tensorId] ?? 0)
+    return (item, index.ratings[tensorId] ?? 0)
+  }
+
+  // MARK: - Ratings
+
+  /// Gives an image `stars` (0 clears it) and answers with the image, once the rating is in the
+  /// file. The current project is refused while it loads, when History's ratings aren't read yet.
+  /// Another project's list is changed in place rather than read again for its new -wal date,
+  /// unless something else wrote to the project since it was listed.
+  private func rate(_ projectID: String, _ imageID: String, stars: Int) async throws(GalleryAPI.Failure) -> Response {
+    let project = try await project(id: projectID)
+    if project === history.project, !history.isLoaded { throw .loading }
+    let (item, _) = try await image(imageID, in: project)
+    guard project.isOpen else { throw .projectNotFound }
+    if project === history.project, !history.isLoaded { throw .loading }
+    let name = project.name
+    let listed = HistoryStore.lastWrite(ofProjectAt: project.url)
+    indexes[name]?.index.ratings = history.setRating(stars, tensorId: item.tensorId, in: project)
+    await project.read { $0.flushDictionary() }
+    // Renamed or deleted meanwhile: its id names nothing now.
+    guard project.isOpen else { throw .projectNotFound }
+    if let cached = indexes[name] {
+      indexes[name]?.index.ratings = project.ratings
+      if cached.stamp == listed { indexes[name]?.stamp = HistoryStore.lastWrite(ofProjectAt: project.url) }
+    }
+    return .json(GalleryAPI.Image(item: item, rating: stars))
   }
 
   /// The project folder's names, listed again once they're `namesLifetime` old.

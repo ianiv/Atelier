@@ -5,10 +5,10 @@ import Synchronization
 
 /// A minimal HTTP/1.1 server for the MCP endpoint, on the loopback interface or (Settings → Agents →
 /// Access → Local network) every interface with a peer filter, in plain HTTP or, with an identity,
-/// HTTPS. A GET or HEAD over HTTP/1.1 keeps its connection open for the next request (the gallery
-/// app's thumbnails, each of which would otherwise need a new connection and TLS handshake, over
-/// the tailnet bridge too, which only passes bytes on); anything else, an event stream or an error
-/// ends with the connection closed.
+/// HTTPS. A GET, HEAD or PUT over HTTP/1.1 keeps its connection open for the next request (the
+/// gallery app's thumbnails and ratings, each of which would otherwise need a new connection and
+/// TLS handshake, over the tailnet bridge too, which only passes bytes on); anything else, an
+/// event stream or an error ends with the connection closed.
 final nonisolated class LoopbackHTTPServer: Sendable {
   struct Request {
     var method: String
@@ -26,7 +26,7 @@ final nonisolated class LoopbackHTTPServer: Sendable {
 
     /// Whether the connection may stay open after the answer: only requests whose answer is
     /// always one whole response, so nothing the client sends next is mistaken for a hang-up.
-    var allowsKeepAlive: Bool { isPersistent && (method == "GET" || method == "HEAD") }
+    var allowsKeepAlive: Bool { isPersistent && ["GET", "HEAD", "PUT"].contains(method) }
   }
 
   /// Where it listens.

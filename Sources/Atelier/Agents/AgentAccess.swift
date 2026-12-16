@@ -114,15 +114,20 @@ nonisolated enum AgentAuth {
   /// without the token can't make the server take in a large body: the status to answer with,
   /// or nil to read on. A listener from before Access went back to This Mac only can still hand
   /// over a connection, which is refused here (403) rather than let in without a token.
-  /// The gallery's token gets this far only for a gallery path (`target`) and with no body, since
-  /// the gallery takes only GET and HEAD; the gallery's own checks follow once the request is in.
+  /// The gallery's token gets this far only for a gallery path (`target`), and with a body only
+  /// for a rating, of at most `GalleryAPI.maxRatingBody` bytes: everything else the gallery takes
+  /// is GET or HEAD. The gallery's own checks follow once the request is in.
   static func earlyRefusal(peer: RemoteIP?, target: String, headers: [String: String], gate: Gate) -> Int? {
     if isLoopback(peer) { return nil }
     guard gate.networkOpen else { return 403 }
     let authorization = headers["authorization"]
     if isAuthorized(peerIsLoopback: false, requireToken: gate.requireToken, authorization: authorization, token: gate.token) { return nil }
-    guard carries(authorization, token: gate.galleryToken), GalleryAPI.isGalleryPath(GalleryAPI.split(target: target).path) else { return 401 }
-    return (headers["content-length"] ?? "0") == "0" ? nil : 413
+    let path = GalleryAPI.split(target: target).path
+    guard carries(authorization, token: gate.galleryToken), GalleryAPI.isGalleryPath(path) else { return 401 }
+    let length = headers["content-length"] ?? "0"
+    if length == "0" { return nil }
+    guard case .rating = GalleryAPI.route(path: path), let bytes = Int(length), (0...GalleryAPI.maxRatingBody).contains(bytes) else { return 413 }
+    return nil
   }
 
   /// Whether `authorization` is `Bearer <token>`, for a token there is.
