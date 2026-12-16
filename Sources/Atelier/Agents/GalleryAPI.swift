@@ -7,7 +7,7 @@ import Foundation
 ///
 /// It's read-only and has a token of its own, which MCP never accepts, so pairing a phone gives it
 /// the images and nothing else. Other devices reach it only through the embedded Tailscale node's
-/// HTTPS on 443 (`Binding.tailnetBridge`, where every peer is nil); this Mac's own clients may use
+/// HTTPS on 443 (`Binding.tailnetBridge`, `Request.viaBridge`); this Mac's own clients may use
 /// the plain loopback port, for tests and scripts.
 nonisolated enum GalleryAPI {
   static let basePath = "/gallery/v1"
@@ -57,11 +57,12 @@ nonisolated enum GalleryAPI {
     case allowed, forbidden, unauthorized
   }
 
-  /// Who may call: this Mac (a loopback peer) or the tailnet bridge (no peer: the node has
+  /// Who may call: this Mac (a loopback peer) or the tailnet bridge (`viaBridge`: the node has
   /// already checked the caller's account), never a device reaching a plain or imported-certificate
-  /// listener directly. Every caller sends the gallery token; the MCP token isn't it.
-  static func access(peer: RemoteIP?, authorization: String?, galleryToken: String?) -> Access {
-    if peer != nil, !AgentAuth.isLoopback(peer) { return .forbidden }
+  /// listener directly, nor a connection whose peer is unknown. Every caller sends the gallery
+  /// token; the MCP token isn't it.
+  static func access(peer: RemoteIP?, viaBridge: Bool, authorization: String?, galleryToken: String?) -> Access {
+    guard viaBridge || AgentAuth.isLoopback(peer) else { return .forbidden }
     guard let galleryToken, !galleryToken.isEmpty, let given = AgentAuth.bearer(authorization),
           AgentAuth.constantTimeEquals(given, galleryToken)
     else { return .unauthorized }

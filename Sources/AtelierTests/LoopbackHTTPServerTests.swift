@@ -10,9 +10,9 @@ import Testing
 struct LoopbackHTTPServerTests {
   /// A server on a free loopback port (the bridge binding takes port 0) running `handler`.
   private static func start(
-    idleTimeout: TimeInterval = 30, _ handler: @escaping LoopbackHTTPServer.Handler
+    idleTimeout: TimeInterval = 30, headCheck: LoopbackHTTPServer.HeadCheck? = nil, _ handler: @escaping LoopbackHTTPServer.Handler
   ) async throws -> (LoopbackHTTPServer, UInt16) {
-    let server = LoopbackHTTPServer(port: 0, binding: .tailnetBridge, idleTimeout: idleTimeout, handler: handler)
+    let server = LoopbackHTTPServer(port: 0, binding: .tailnetBridge, headCheck: headCheck, idleTimeout: idleTimeout, handler: handler)
     let failure = await withCheckedContinuation { continuation in
       let once = Mutex(false)
       server.start { failure in
@@ -178,6 +178,26 @@ struct LoopbackHTTPServerTests {
     #expect(replies[3]?.hasSuffix("/four") == true)
     #expect(replies[4]?.contains("Connection: close") == true && replies[4]?.hasSuffix("/five") == true)
     #expect(replies[5] == "closed", "a POST's answer ends the connection")
+  }
+
+  /// The bridge's requests say they came through it, with no peer; the head check sees each
+  /// request's target before its body.
+  @Test func bridgeRequestsAreMarkedAndHeadChecksSeeTheTarget() async throws {
+    let (server, port) = try await Self.start(headCheck: { _, target, _ in target.hasPrefix("/refused") ? 401 : nil }) { request, responder in
+      responder.send(status: 200, contentType: "text/plain", body: Data("\(request.viaBridge) \(request.peer == nil)".utf8))
+    }
+    defer { server.stop() }
+    let replies = await Self.onThread {
+      let fd = Self.connect(port: port)
+      defer { Darwin.close(fd) }
+      Self.send(fd, "GET /gallery/v1/info HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      let first = Self.readResponse(fd)
+      Self.send(fd, "POST /refused?x=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 100000000\r\n\r\n")
+      let second = Self.readResponse(fd)
+      return [first, second]
+    }
+    #expect(replies[0]?.hasSuffix("true true") == true)
+    #expect(replies[1]?.hasPrefix("HTTP/1.1 401") == true)
   }
 
   @Test func idleOrClosingConnectionsEnd() async throws {

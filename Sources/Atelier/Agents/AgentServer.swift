@@ -554,8 +554,8 @@ final class AgentServer {
     let gate = gate
     return LoopbackHTTPServer(
       port: port, binding: binding, tls: tls,
-      headCheck: { peer, headers in
-        AgentAuth.earlyRefusal(peer: peer, authorization: headers["authorization"], gate: gate.state.withLock { $0 })
+      headCheck: { peer, target, headers in
+        AgentAuth.earlyRefusal(peer: peer, target: target, headers: headers, gate: gate.state.withLock { $0 })
       }
     ) { [weak self] request, responder in
       Task { @MainActor in self?.handle(request, responder, originPort: originPort) }
@@ -834,7 +834,7 @@ final class AgentServer {
     guard galleryEnabled else { return send(.failure(.notFound)) }
     let isRemote = !AgentAuth.isLoopback(request.peer)
     guard admits(request, isRemote: isRemote, originPort: originPort) else { return send(.failure(.forbidden)) }
-    switch GalleryAPI.access(peer: request.peer, authorization: request.headers["authorization"], galleryToken: galleryToken) {
+    switch GalleryAPI.access(peer: request.peer, viaBridge: request.viaBridge, authorization: request.headers["authorization"], galleryToken: galleryToken) {
     case .forbidden: return send(.failure(.forbidden))
     case .unauthorized: return send(.failure(.unauthorized))
     case .allowed: break

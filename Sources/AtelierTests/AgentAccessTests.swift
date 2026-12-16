@@ -143,16 +143,16 @@ struct AgentAccessTests {
   @Test func refusedBeforeTheBody() {
     let open = AgentAuth.Gate(networkOpen: true, requireToken: true, token: "TOK")
     let lan = RemoteIP("192.168.1.9")
-    #expect(AgentAuth.earlyRefusal(peer: RemoteIP("127.0.0.1"), authorization: nil, gate: open) == nil)
-    #expect(AgentAuth.earlyRefusal(peer: RemoteIP("127.0.0.1"), authorization: nil, gate: AgentAuth.Gate()) == nil, "this Mac, network closed")
-    #expect(AgentAuth.earlyRefusal(peer: lan, authorization: nil, gate: open) == 401)
-    #expect(AgentAuth.earlyRefusal(peer: lan, authorization: "Bearer nope", gate: open) == 401)
-    #expect(AgentAuth.earlyRefusal(peer: lan, authorization: "Bearer TOK", gate: open) == nil)
-    #expect(AgentAuth.earlyRefusal(peer: lan, authorization: nil, gate: AgentAuth.Gate(networkOpen: true, requireToken: false)) == nil)
+    #expect(AgentAuth.earlyRefusal(peer: RemoteIP("127.0.0.1"), target: "/mcp", headers: [:], gate: open) == nil)
+    #expect(AgentAuth.earlyRefusal(peer: RemoteIP("127.0.0.1"), target: "/mcp", headers: [:], gate: AgentAuth.Gate()) == nil, "this Mac, network closed")
+    #expect(AgentAuth.earlyRefusal(peer: lan, target: "/mcp", headers: [:], gate: open) == 401)
+    #expect(AgentAuth.earlyRefusal(peer: lan, target: "/mcp", headers: ["authorization": "Bearer nope"], gate: open) == 401)
+    #expect(AgentAuth.earlyRefusal(peer: lan, target: "/mcp", headers: ["authorization": "Bearer TOK"], gate: open) == nil)
+    #expect(AgentAuth.earlyRefusal(peer: lan, target: "/mcp", headers: [:], gate: AgentAuth.Gate(networkOpen: true, requireToken: false)) == nil)
     // Access went back to This Mac only after the old listener took the connection.
-    #expect(AgentAuth.earlyRefusal(peer: lan, authorization: "Bearer TOK", gate: AgentAuth.Gate(networkOpen: false, requireToken: true, token: "TOK")) == 403)
-    #expect(AgentAuth.earlyRefusal(peer: lan, authorization: nil, gate: AgentAuth.Gate(networkOpen: false, requireToken: false)) == 403)
-    #expect(AgentAuth.earlyRefusal(peer: nil, authorization: nil, gate: open) == 401, "an unknown peer isn't this Mac")
+    #expect(AgentAuth.earlyRefusal(peer: lan, target: "/mcp", headers: ["authorization": "Bearer TOK"], gate: AgentAuth.Gate(networkOpen: false, requireToken: true, token: "TOK")) == 403)
+    #expect(AgentAuth.earlyRefusal(peer: lan, target: "/mcp", headers: [:], gate: AgentAuth.Gate(networkOpen: false, requireToken: false)) == 403)
+    #expect(AgentAuth.earlyRefusal(peer: nil, target: "/mcp", headers: [:], gate: open) == 401, "an unknown peer isn't this Mac")
 
     // The headers are there before the body is.
     let head = Data("POST /mcp HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer TOK\r\nContent-Length: 100000000\r\n\r\n{\"a\":".utf8)

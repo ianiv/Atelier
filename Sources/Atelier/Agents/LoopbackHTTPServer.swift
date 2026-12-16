@@ -19,6 +19,8 @@ final nonisolated class LoopbackHTTPServer: Sendable {
     /// The client's address; nil if the connection didn't say or came through the tailnet bridge,
     /// where every peer looks like this Mac. Nil never counts as this Mac.
     var peer: RemoteIP?
+    /// Came in on a `Binding.tailnetBridge` listener: another device on the tailnet, over HTTPS.
+    var viaBridge = false
     /// HTTP/1.1 without `Connection: close`.
     var isPersistent = false
 
@@ -43,9 +45,9 @@ final nonisolated class LoopbackHTTPServer: Sendable {
   /// Reports why listening failed (the port is taken, say); nil once it's listening.
   typealias StateHandler = @Sendable (_ failure: ListenFailure?) -> Void
   typealias Handler = @Sendable (Request, Responder) -> Void
-  /// Looks at a request's peer and headers before its body is read: a status to refuse it with
-  /// (the connection then closes without reading on), or nil.
-  typealias HeadCheck = @Sendable (_ peer: RemoteIP?, _ headers: [String: String]) -> Int?
+  /// Looks at a request's peer, target (its path and query) and headers before its body is read:
+  /// a status to refuse it with (the connection then closes without reading on), or nil.
+  typealias HeadCheck = @Sendable (_ peer: RemoteIP?, _ target: String, _ headers: [String: String]) -> Int?
 
   let port: UInt16
   let binding: Binding
@@ -267,7 +269,7 @@ final nonisolated class LoopbackHTTPServer: Sendable {
     var headChecked = headChecked
     if !headChecked, let headers = Self.headers(in: buffer) {
       headChecked = true
-      if let status = headCheck?(peer, headers) {
+      if let status = headCheck?(peer, Self.target(in: buffer) ?? "", headers) {
         let extra = status == 401 ? ["WWW-Authenticate": "Bearer"] : [:]
         return Responder(connection: connection).send(status: status, headers: extra, body: Data())
       }
@@ -275,6 +277,7 @@ final nonisolated class LoopbackHTTPServer: Sendable {
     switch Self.parse(buffer) {
     case .request(var request, let length):
       request.peer = peer
+      request.viaBridge = isBridge
       let rest = buffer.count > length ? Data(buffer.dropFirst(length)) : Data()
       var next: (@Sendable () -> Void)?
       if request.allowsKeepAlive, !ended, served + 1 < Self.maxRequestsPerConnection {
@@ -355,6 +358,13 @@ final nonisolated class LoopbackHTTPServer: Sendable {
         line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
     }
     return headers
+  }
+
+  /// The request line's target, once the line is in; nil before that.
+  static func target(in buffer: Data) -> String? {
+    guard let lineEnd = buffer.firstRange(of: Data("\r\n".utf8)) else { return nil }
+    let parts = String(decoding: buffer[..<lineEnd.lowerBound], as: UTF8.self).split(separator: " ")
+    return parts.count >= 2 ? String(parts[1]) : nil
   }
 
   private static func parse(_ buffer: Data) -> ParseResult {

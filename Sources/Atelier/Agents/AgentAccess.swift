@@ -114,13 +114,15 @@ nonisolated enum AgentAuth {
   /// without the token can't make the server take in a large body: the status to answer with,
   /// or nil to read on. A listener from before Access went back to This Mac only can still hand
   /// over a connection, which is refused here (403) rather than let in without a token.
-  /// The gallery's token gets a request this far too; which routes take which token is the
-  /// server's to decide once it knows the path (MCP never takes the gallery's).
-  static func earlyRefusal(peer: RemoteIP?, authorization: String?, gate: Gate) -> Int? {
+  /// The gallery's token gets this far only for a gallery path (`target`) and with no body, since
+  /// the gallery takes only GET and HEAD; the gallery's own checks follow once the request is in.
+  static func earlyRefusal(peer: RemoteIP?, target: String, headers: [String: String], gate: Gate) -> Int? {
     if isLoopback(peer) { return nil }
     guard gate.networkOpen else { return 403 }
+    let authorization = headers["authorization"]
     if isAuthorized(peerIsLoopback: false, requireToken: gate.requireToken, authorization: authorization, token: gate.token) { return nil }
-    return carries(authorization, token: gate.galleryToken) ? nil : 401
+    guard carries(authorization, token: gate.galleryToken), GalleryAPI.isGalleryPath(GalleryAPI.split(target: target).path) else { return 401 }
+    return (headers["content-length"] ?? "0") == "0" ? nil : 413
   }
 
   /// Whether `authorization` is `Bearer <token>`, for a token there is.

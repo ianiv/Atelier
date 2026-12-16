@@ -164,31 +164,43 @@ struct GalleryAPITests {
   @Test func onlyThisMacAndTheTailnetBridgeGetIn() {
     let gallery = "gallery-token"
     let ok = "Bearer \(gallery)"
-    #expect(GalleryAPI.access(peer: nil, authorization: ok, galleryToken: gallery) == .allowed, "the tailnet bridge")
-    #expect(GalleryAPI.access(peer: RemoteIP("127.0.0.1"), authorization: ok, galleryToken: gallery) == .allowed)
-    #expect(GalleryAPI.access(peer: RemoteIP("::1"), authorization: ok, galleryToken: gallery) == .allowed)
-    #expect(GalleryAPI.access(peer: RemoteIP("192.168.1.5"), authorization: ok, galleryToken: gallery) == .forbidden, "plain HTTP on the LAN")
-    #expect(GalleryAPI.access(peer: RemoteIP("100.101.1.2"), authorization: ok, galleryToken: gallery) == .forbidden, "the tailnet without HTTPS")
+    #expect(GalleryAPI.access(peer: nil, viaBridge: true, authorization: ok, galleryToken: gallery) == .allowed, "the tailnet bridge")
+    #expect(GalleryAPI.access(peer: RemoteIP("127.0.0.1"), viaBridge: false, authorization: ok, galleryToken: gallery) == .allowed)
+    #expect(GalleryAPI.access(peer: RemoteIP("::1"), viaBridge: false, authorization: ok, galleryToken: gallery) == .allowed)
+    #expect(GalleryAPI.access(peer: RemoteIP("192.168.1.5"), viaBridge: false, authorization: ok, galleryToken: gallery) == .forbidden, "plain HTTP on the LAN")
+    #expect(GalleryAPI.access(peer: RemoteIP("100.101.1.2"), viaBridge: false, authorization: ok, galleryToken: gallery) == .forbidden, "the tailnet without HTTPS")
+    #expect(GalleryAPI.access(peer: nil, viaBridge: false, authorization: ok, galleryToken: gallery) == .forbidden, "an unknown peer isn't the bridge")
   }
 
   @Test func onlyTheGalleryTokenOpensTheGallery() {
     let gallery = "gallery-token"
-    #expect(GalleryAPI.access(peer: nil, authorization: nil, galleryToken: gallery) == .unauthorized)
-    #expect(GalleryAPI.access(peer: nil, authorization: "Bearer mcp-token", galleryToken: gallery) == .unauthorized, "MCP's token isn't the gallery's")
-    #expect(GalleryAPI.access(peer: nil, authorization: "Bearer gallery-toke", galleryToken: gallery) == .unauthorized)
-    #expect(GalleryAPI.access(peer: RemoteIP("127.0.0.1"), authorization: nil, galleryToken: gallery) == .unauthorized, "this Mac sends it too")
-    #expect(GalleryAPI.access(peer: nil, authorization: "Bearer ", galleryToken: "") == .unauthorized)
-    #expect(GalleryAPI.access(peer: nil, authorization: "Bearer x", galleryToken: nil) == .unauthorized)
+    #expect(GalleryAPI.access(peer: nil, viaBridge: true, authorization: nil, galleryToken: gallery) == .unauthorized)
+    #expect(GalleryAPI.access(peer: nil, viaBridge: true, authorization: "Bearer mcp-token", galleryToken: gallery) == .unauthorized, "MCP's token isn't the gallery's")
+    #expect(GalleryAPI.access(peer: nil, viaBridge: true, authorization: "Bearer gallery-toke", galleryToken: gallery) == .unauthorized)
+    #expect(GalleryAPI.access(peer: RemoteIP("127.0.0.1"), viaBridge: false, authorization: nil, galleryToken: gallery) == .unauthorized, "this Mac sends it too")
+    #expect(GalleryAPI.access(peer: nil, viaBridge: true, authorization: "Bearer ", galleryToken: "") == .unauthorized)
+    #expect(GalleryAPI.access(peer: nil, viaBridge: true, authorization: "Bearer x", galleryToken: nil) == .unauthorized)
   }
 
   @Test func theGalleryTokenGetsPastTheHeadersButNotIntoMCP() {
     let gate = AgentAuth.Gate(networkOpen: true, requireToken: true, token: "mcp", galleryToken: "gallery")
-    #expect(AgentAuth.earlyRefusal(peer: nil, authorization: "Bearer gallery", gate: gate) == nil)
-    #expect(AgentAuth.earlyRefusal(peer: nil, authorization: "Bearer mcp", gate: gate) == nil)
-    #expect(AgentAuth.earlyRefusal(peer: nil, authorization: "Bearer other", gate: gate) == 401)
+    #expect(AgentAuth.earlyRefusal(peer: nil, target: "/gallery/v1/projects", headers: ["authorization": "Bearer gallery"], gate: gate) == nil)
+    #expect(AgentAuth.earlyRefusal(peer: nil, target: "/gallery/v1/projects", headers: ["authorization": "Bearer mcp"], gate: gate) == nil)
+    #expect(AgentAuth.earlyRefusal(peer: nil, target: "/gallery/v1/projects", headers: ["authorization": "Bearer other"], gate: gate) == 401)
     var off = gate
     off.galleryToken = nil
-    #expect(AgentAuth.earlyRefusal(peer: nil, authorization: "Bearer gallery", gate: off) == 401, "a gallery that's off takes nothing")
+    #expect(AgentAuth.earlyRefusal(peer: nil, target: "/gallery/v1/projects", headers: ["authorization": "Bearer gallery"], gate: off) == 401, "a gallery that's off takes nothing")
+    // Only the gallery's paths, and nothing to read: its routes are GET and HEAD.
+    let galleryToken = ["authorization": "Bearer gallery"]
+    #expect(AgentAuth.earlyRefusal(peer: nil, target: "/gallery/v1/info?x=1", headers: galleryToken, gate: gate) == nil)
+    #expect(AgentAuth.earlyRefusal(peer: nil, target: "/mcp", headers: galleryToken, gate: gate) == 401)
+    #expect(AgentAuth.earlyRefusal(peer: nil, target: "/galleryx", headers: galleryToken, gate: gate) == 401)
+    #expect(AgentAuth.earlyRefusal(peer: nil, target: "/mcp", headers: galleryToken.merging(["content-length": "67108864"]) { $1 }, gate: gate) == 401)
+    #expect(AgentAuth.earlyRefusal(peer: nil, target: "/gallery/v1/projects", headers: galleryToken.merging(["content-length": "67108864"]) { $1 }, gate: gate) == 413)
+    #expect(AgentAuth.earlyRefusal(peer: nil, target: "/gallery/v1/projects", headers: galleryToken.merging(["content-length": "0"]) { $1 }, gate: gate) == nil)
+    #expect(AgentAuth.earlyRefusal(peer: nil, target: "/mcp", headers: ["authorization": "Bearer mcp", "content-length": "5000"], gate: gate) == nil, "MCP's token, as before")
+    #expect(LoopbackHTTPServer.target(in: Data("GET /gallery/v1/info HTTP/1.1\r\nHost: x\r\n".utf8)) == "/gallery/v1/info")
+    #expect(LoopbackHTTPServer.target(in: Data("GET /gallery/v1/in".utf8)) == nil)
     // MCP's own check never takes the gallery's token, whatever Require Token says.
     #expect(AgentAuth.carries("Bearer gallery", token: "gallery"))
     #expect(!AgentAuth.carries("Bearer gallery", token: nil))
