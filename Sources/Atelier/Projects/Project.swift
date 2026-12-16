@@ -144,6 +144,14 @@ final nonisolated class Project: Sendable {
     }
   }
 
+  /// The step with the greatest key, `ProjectTree.newest`, which every new step becomes (it extends
+  /// the newest or forks into a greater lineage), read as one row.
+  func newestStep() -> StepID? {
+    workspace.fetch(for: TensorHistoryNode.self)
+      .all(limit: .limit(1), orderBy: [TensorHistoryNode.lineage.descending, TensorHistoryNode.logicalTime.descending])
+      .first.map { StepID(lineage: $0.lineage, logicalTime: $0.logicalTime) }
+  }
+
   /// The item for the step the agent job `id` saved (`Profile.agentJobId`), the newest when more
   /// than one records it; nil when none does. Only a step whose profile holds the id's bytes is
   /// decoded, and the tree is built only once one matches, so a miss in a large project is cheap.

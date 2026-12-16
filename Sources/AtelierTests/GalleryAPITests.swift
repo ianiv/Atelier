@@ -438,17 +438,16 @@ struct GalleryAPITests {
     #expect(HistoryStore.lastWrite(ofProjectAt: file) == later, "a log with writes in it")
   }
 
-  /// Two writers of one project's ratings (History's and the gallery's) each start from what's
-  /// stored, so neither loses the other's; 0 clears one; what's flushed is there when the file is
+  /// Each rating write starts from what's stored and changes only its own images; 0 clears a
+  /// rating, other values are clamped to 0...5, and what's flushed is there when the file is
   /// opened again.
-  @MainActor @Test func ratingWritesKeepEachOther() async throws {
+  @MainActor @Test func ratingWritesStartFromWhatsStored() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "GalleryAPITests-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appending(path: "Ratings.sqlite3")
     let project = Project(url: url)
     #expect(HistoryStore.writeRating(4, for: [11], in: project) == [11: 4])
-    // A writer whose own copy is from before the first write.
     #expect(HistoryStore.writeRating(2, for: [12, 13], in: project) == [11: 4, 12: 2, 13: 2])
     #expect(HistoryStore.writeRating(0, for: [12], in: project) == [11: 4, 13: 2])
     #expect(HistoryStore.writeRating(9, for: [13], in: project) == [11: 4, 13: 5], "clamped to 5")
@@ -459,6 +458,72 @@ struct GalleryAPITests {
     let reopened = Project(url: url)
     #expect(await reopened.read { $0.ratings } == [11: 4, 13: 5])
     await reopened.close()
+  }
+
+  private static func append(_ project: Project, after parent: Int64? = nil) async throws -> HistoryItem {
+    let image = try CanvasRefineTests.pattern(width: 64, height: 64)
+    return try await project.append(
+      tensor: try #require(ImageTensor.tensor(from: image)), model: "m", prompt: "", negativePrompt: "", seed: 1,
+      settings: [:], createdAt: Date(), duration: 0, reason: .generate, generated: true, inputTensorId: nil, after: parent,
+      refined: nil)
+  }
+
+  /// A list of a project that isn't current keeps up with the gallery's own rating write without
+  /// being read again, but not past a step saved while the rating was being written, nor when it
+  /// was already behind the file.
+  @MainActor @Test func aRatingWriteKeepsAListOnlyWhenNothingElseWrote() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "GalleryAPITests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let project = Project(url: folder.appending(path: "Listed.sqlite3"))
+    let first = try await Self.append(project)
+    let tree = await project.read { $0.tree() }
+    #expect(await project.read { $0.newestStep() } == tree.newest)
+
+    // How `GalleryService.rate` writes: dated before, flushed, then dated and read again.
+    func rate(_ stars: Int, alongside other: (() async throws -> Void)? = nil) async throws -> (listed: Date, written: Date, newest: StepID?) {
+      let listed = HistoryStore.lastWrite(ofProjectAt: project.url)
+      _ = HistoryStore.writeRating(stars, for: [first.tensorId], in: project)
+      try await other?()
+      let (written, newest) = await project.read { project in
+        project.flushDictionary()
+        return (HistoryStore.lastWrite(ofProjectAt: project.url), project.newestStep())
+      }
+      return (listed, written, newest)
+    }
+
+    let list = (stamp: HistoryStore.lastWrite(ofProjectAt: project.url), newest: tree.newest)
+    let alone = try await rate(3)
+    #expect(GalleryService.stamp(afterRating: list, listed: alone.listed, written: alone.written, newest: alone.newest) == alone.written)
+
+    let next = (stamp: alone.written, newest: tree.newest)
+    var saved: HistoryItem?
+    let alongside = try await rate(4) { saved = try await Self.append(project, after: first.tensorId) }
+    #expect(saved != nil && alongside.newest != tree.newest)
+    #expect(GalleryService.stamp(afterRating: next, listed: alongside.listed, written: alongside.written, newest: alongside.newest) == nil)
+
+    let behind = (stamp: Date.distantPast, newest: alongside.newest)
+    let later = try await rate(5)
+    #expect(GalleryService.stamp(afterRating: behind, listed: later.listed, written: later.written, newest: later.newest) == nil)
+    await project.close()
+  }
+
+  /// Deleting an image clears its rating in the project it was in, from what's stored there; one
+  /// with nothing to clear writes nothing.
+  @MainActor @Test func deletedImagesLoseTheirRatings() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "GalleryAPITests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let project = Project(url: folder.appending(path: "Pruned.sqlite3"))
+    let first = try await Self.append(project)
+    let second = try await Self.append(project, after: first.tensorId)
+    _ = HistoryStore.writeRating(2, for: [first.tensorId], in: project)
+    _ = HistoryStore.writeRating(5, for: [second.tensorId], in: project)
+    #expect(await HistoryStore.pruneRatings(in: project) == nil)
+    _ = try await project.delete(tensorId: second.tensorId)
+    #expect(await HistoryStore.pruneRatings(in: project) == [first.tensorId: 2])
+    #expect(project.ratings == [first.tensorId: 2])
+    await project.close()
   }
 
   // MARK: - Renders

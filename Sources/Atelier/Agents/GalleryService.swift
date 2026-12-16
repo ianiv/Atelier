@@ -54,18 +54,22 @@ final class GalleryService {
     var entries: [Entry]
     var byTensor: [Int64: Int]
     var ratings: [Int64: Int]
+    /// The project's newest step when the list was read (`Project.newestStep`); nil for the
+    /// current project's, which History keeps up to date.
+    var newest: StepID?
 
     nonisolated struct Entry: Sendable {
       var key: GalleryAPI.Key
       var item: HistoryItem
     }
 
-    init(items: [HistoryItem], ratings: [Int64: Int]) {
+    init(items: [HistoryItem], ratings: [Int64: Int], newest: StepID? = nil) {
       entries = items.filter { !$0.isEntry }
         .map { Entry(key: GalleryAPI.Key(wallClock: GalleryAPI.wallClock($0.sidecar.createdAt), tensorId: $0.tensorId), item: $0) }
         .sorted { $0.key.precedes($1.key) }
       byTensor = Dictionary(entries.enumerated().map { ($1.item.tensorId, $0) }, uniquingKeysWith: { a, _ in a })
       self.ratings = ratings
+      self.newest = newest
     }
 
     func item(tensorId: Int64) -> HistoryItem? {
@@ -224,25 +228,43 @@ final class GalleryService {
 
   /// Gives an image `stars` (0 clears it) and answers with the image, once the rating is in the
   /// file. The current project is refused while it loads, when History's ratings aren't read yet.
-  /// Another project's list is changed in place rather than read again for its new -wal date,
-  /// unless something else wrote to the project since it was listed.
+  /// Another project's list is changed in place rather than read again for its new -wal date
+  /// (`stamp(afterRating:listed:written:newest:)`).
   private func rate(_ projectID: String, _ imageID: String, stars: Int) async throws(GalleryAPI.Failure) -> Response {
     let project = try await project(id: projectID)
     if project === history.project, !history.isLoaded { throw .loading }
     let (item, _) = try await image(imageID, in: project)
+    // Read off the main actor, so the write below finds them cached rather than reading the file
+    // on it. The checks after it come last: nothing may wait between them and the write.
+    _ = await project.read { $0.ratings }
     guard project.isOpen else { throw .projectNotFound }
     if project === history.project, !history.isLoaded { throw .loading }
     let name = project.name
     let listed = HistoryStore.lastWrite(ofProjectAt: project.url)
     indexes[name]?.index.ratings = history.setRating(stars, tensorId: item.tensorId, in: project)
-    await project.read { $0.flushDictionary() }
+    let (written, newest) = await project.read { project in
+      project.flushDictionary()
+      // Dated before the steps are read, so a step saved in between is seen by one or the other.
+      return (HistoryStore.lastWrite(ofProjectAt: project.url), project.newestStep())
+    }
     // Renamed or deleted meanwhile: its id names nothing now.
     guard project.isOpen else { throw .projectNotFound }
     if let cached = indexes[name] {
       indexes[name]?.index.ratings = project.ratings
-      if cached.stamp == listed { indexes[name]?.stamp = HistoryStore.lastWrite(ofProjectAt: project.url) }
+      if let stamp = Self.stamp(afterRating: (cached.stamp, cached.index.newest), listed: listed, written: written, newest: newest) {
+        indexes[name]?.stamp = stamp
+      }
     }
     return .json(GalleryAPI.Image(item: item, rating: stars))
+  }
+
+  /// The date a project's list may be kept under once the gallery's own rating is in the file
+  /// (`written`, with `newest` read after it), so that write alone doesn't make it read again;
+  /// nil leaves the list's date, to be read again. Only a list that was current just before the
+  /// write (`listed`) and to which no step was added since: every new step becomes the newest.
+  /// What else writes to a project that isn't current saves steps (jobs that finish into it).
+  nonisolated static func stamp(afterRating list: (stamp: Date, newest: StepID?), listed: Date, written: Date, newest: StepID?) -> Date? {
+    list.stamp == listed && list.newest == newest ? written : nil
   }
 
   /// The project folder's names, listed again once they're `namesLifetime` old.
@@ -286,7 +308,12 @@ final class GalleryService {
       return cached.index
     }
     if let pending = loading[name], pending.stamp == stamp { return await pending.task.value }
-    let task = Task { await project.read { Index(items: $0.items(), ratings: $0.ratings) } }
+    let task = Task {
+      await project.read { project in
+        let tree = project.tree()
+        return Index(items: tree.itemsNewestFirst, ratings: project.ratings, newest: tree.newest)
+      }
+    }
     loading[name] = (stamp, task)
     let index = await task.value
     if loading[name]?.task == task { loading[name] = nil }

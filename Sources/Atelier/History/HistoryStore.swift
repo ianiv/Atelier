@@ -276,14 +276,13 @@ final class HistoryStore {
   func reload() async {
     let project = project
     let readsMasks = storedMasksProject != ObjectIdentifier(project)
-    let (tree, stored, output, _, masks, free) = await project.read {
-      project -> (ProjectTree, StepID?, ProjectOutput, [Int64: Int], [Int64: Bool]?, ProjectCompaction.Stats?) in
+    let (tree, stored, output, masks, free) = await project.read {
+      project -> (ProjectTree, StepID?, ProjectOutput, [Int64: Bool]?, ProjectCompaction.Stats?) in
       let tree = project.tree()
       // Once per opening, like the masks: whether to offer Compact Project….
       let free = readsMasks && !project.declinedCompaction ? ProjectCompaction.stats(at: project.url) : nil
-      return (
-        tree, project.storedCurrentStep(in: tree), project.output, project.ratings,
-        readsMasks ? project.storedMaskImages() : nil, free)
+      _ = project.ratings
+      return (tree, project.storedCurrentStep(in: tree), project.output, readsMasks ? project.storedMaskImages() : nil, free)
     }
     guard project === self.project else { return }
     if readsMasks {
@@ -291,8 +290,8 @@ final class HistoryStore {
       compactionOffer = free.flatMap { ProjectCompaction.offersCompaction($0) ? CompactionOffer(project: project.name, stats: $0) : nil }
     }
     self.output = output
-    // Read again here, where the gallery's writes are made (`setRating(_:tensorId:in:)`), so one
-    // made while the project was being read isn't lost from view; the read above cached it.
+    // Read here, where the gallery's writes are made (`setRating(_:tensorId:in:)`), so one made
+    // while the project was being read isn't lost from view; the read above cached them.
     self.ratings = project.ratings
     if let masks {
       storedMasks = masks
@@ -1228,9 +1227,8 @@ final class HistoryStore {
       $0.pruneStoredLayersHidden(keeping: tree)
       $0.pruneStoredDrawRecords(keeping: tree)
     }
-    // A later image could be given a deleted one's tensor: don't let it inherit the rating.
-    let kept = ratings.filter { byTensor[$0.key] != nil }
-    if kept.count != ratings.count { ratings = kept; project.ratings = kept }
+    // Nor its rating. `project` may no longer be current by now.
+    if let ratings = await Self.pruneRatings(in: project), project === self.project { self.ratings = ratings }
     cleanUpWhenIdle()
   }
 
@@ -1534,7 +1532,7 @@ final class HistoryStore {
   }
 
   /// Gives one image of `project`, current or not, `stars` (0 clears it), and returns the
-  /// project's ratings: the gallery app's ratings. `project` must be `project(named:)`'s, the one
+  /// project's ratings. For the gallery app; `project` must be `project(named:)`'s, the one
   /// instance every writer shares.
   @discardableResult
   func setRating(_ stars: Int, tensorId: Int64, in project: Project) -> [Int64: Int] {
@@ -1553,6 +1551,16 @@ final class HistoryStore {
     for tensorId in tensorIds { ratings[tensorId] = stars > 0 ? stars : nil }
     project.ratings = ratings
     return ratings
+  }
+
+  /// Clears the ratings of images no longer in `project` and returns its ratings; nil when none
+  /// went, and nothing was written.
+  static func pruneRatings(in project: Project) async -> [Int64: Int]? {
+    let gone = await project.read { project in
+      let tree = project.tree(items: false)
+      return project.ratings.keys.filter { tree.step(tensorId: $0) == nil }
+    }
+    return gone.isEmpty ? nil : writeRating(0, for: gone, in: project)
   }
 
   func item(_ id: StepID) -> HistoryItem? {
