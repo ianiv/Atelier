@@ -481,6 +481,8 @@ extension Automation {
       check(set.status == 200 && json(set.body)["rating"] as? Int == 4 && json(set.body)["id"] as? String == image, "gallery: PUT rating 4 200 (got \(set.status))")
       let read = await get("127.0.0.1", "/projects/\(id)/images/\(image)", token: token)
       check(json(read.body)["rating"] as? Int == 4, "gallery: the image reads back rating 4")
+      let tensorId = GalleryAPI.tensorId(imageID: image)
+      check(tensorId.map { history.ratings[$0] == 4 && history.project.ratings[$0] == 4 } == true, "gallery: History and its project hold rating 4")
       let page = await get("127.0.0.1", "/projects/\(id)/images?limit=500", token: token)
       let listed = (json(page.body)["images"] as? [[String: Any]])?.first { $0["id"] as? String == image }
       check(listed?["rating"] as? Int == 4, "gallery: its page lists rating 4")
@@ -506,7 +508,13 @@ extension Automation {
       let name = history.availableName("\(current) gallery rating")
       await Project(url: HistoryStore.url(for: name)).close()
       await rateInOtherProject(named: name, token: token)
-      if let trashed = try? await history.delete(name) { try? FileManager.default.removeItem(at: trashed) }
+      if let trashed = try? await history.delete(name) {
+        // Its -wal and -shm go to the Trash on their own, under their own names.
+        let inTrash = trashed.deletingLastPathComponent().appending(path: HistoryStore.url(for: name).lastPathComponent)
+        for file in Set([trashed] + ProjectFiles.sidecars(of: trashed) + ProjectFiles.sidecars(of: inTrash)) {
+          try? FileManager.default.removeItem(at: file)
+        }
+      }
       check(history.project(named: name) == nil, "gallery: \(name) deleted after the check")
     }
     func rateInOtherProject(named name: String, token: String) async {
@@ -522,7 +530,13 @@ extension Automation {
         let images = json(page.body)["images"] as? [[String: Any]]
         return (page.status, images?.first { $0["id"] as? String == image }?["rating"] as? Int, json(page.body)["total"] as? Int)
       }
-      let before = await listed()
+      // The gallery lists the projects folder at most once in `GalleryService.namesLifetime`.
+      var before = await listed()
+      let listedBy = ContinuousClock.now + .seconds(3)
+      while before.status == 404, ContinuousClock.now < listedBy {
+        try? await Task.sleep(for: .milliseconds(100))
+        before = await listed()
+      }
       check(before.status == 200 && before.rating == 0 && before.total == 1, "gallery: \(name), not current, lists its image unrated (got \(before))")
       let set = await get(
         "127.0.0.1", "/projects/\(id)/images/\(image)/rating", token: token, method: "PUT", headers: jsonType, body: Data(#"{"rating":3}"#.utf8))
