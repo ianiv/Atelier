@@ -5136,6 +5136,7 @@ extension CreateModel {
     // follows it through `projectRenames`.
     moodboard.renameProject(from: old, to: name)
     projectRenames.append((old, name))
+    canvasPlayback.projectRenamed(from: old, to: history.project)
     guard let step = imageStep, step.project == old else { return }
     relabelsImageStep = true
     imageStep = (name, step.tensorId)

@@ -470,6 +470,10 @@ final class HistoryStore {
         }
       }
       project = Project(url: target)
+      // And any started while the workspace closed.
+      for write in videoFiles.values {
+        _ = try? await write.value
+      }
       Self.renameClipFiles(from: oldName, to: name)
       if SessionState.isEnabled { UserDefaults.standard.set(name, forKey: Self.currentProjectKey) }
       didRenameProject?(oldName, name)

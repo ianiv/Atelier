@@ -215,15 +215,27 @@ extension Automation {
         let original = model.history.project.name
         let renamed = original + "-renamed"
         let oldFile = HistoryStore.cachedVideoFile(of: clip, tensorId: b.tensorId, project: model.history.project.url)
+        model.use(b, restoreInput: false)
+        let onCanvas = await wait(seconds: 5) { playback.loadedTensorId == b.tensorId && playback.playsFromVideoFile }
+        check(onCanvas, "B is on the canvas, from its cached video")
+        /// After a rename the canvas still shows B's frames from its (renamed) video.
+        @MainActor func stillFromFile(_ index: Int, _ when: String) async {
+          playback.seek(to: Double(index) / playback.framesPerSecond + 0.001)
+          let shownAt = await waitForFrame(index, of: b)
+          try? await Task.sleep(for: .milliseconds(300))
+          check(shownAt != nil && playback.playsFromVideoFile, "\(when), B's frame \(index) still shows from its cached video (\(shown()), from file \(playback.playsFromVideoFile))")
+        }
         do {
           try await model.history.renameCurrent(to: renamed)
           let newFile = HistoryStore.cachedVideoFile(of: clip, tensorId: b.tensorId, project: model.history.project.url)
           check(
             oldFile != nil && newFile != nil && !FileManager.default.fileExists(atPath: oldFile!.path),
             "renamed, B's cached video goes with the project (\(newFile?.lastPathComponent ?? "none"))")
+          await stillFromFile(100, "renamed")
           try await model.history.renameCurrent(to: original)
           let back = HistoryStore.cachedVideoFile(of: clip, tensorId: b.tensorId, project: model.history.project.url)
           check(back == oldFile && back != nil, "renamed back, so does it (\(back?.lastPathComponent ?? "none"))")
+          await stillFromFile(200, "renamed back")
         } catch {
           check(false, "rename: \(error.localizedDescription)")
         }

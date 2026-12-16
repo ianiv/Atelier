@@ -244,6 +244,8 @@ final class ClipPlayback {
   /// (`--canvas-clip-check` times both).
   @ObservationIgnored var readsVideoFile = true {
     didSet {
+      // Timed from nothing decoded, as a clip without a cached video would be.
+      if !readsVideoFile { decoded = [:] }
       stopReadingFile()
       showPlayhead()
     }
@@ -407,6 +409,25 @@ final class ClipPlayback {
     else { return }
     matchedVideoFile = candidate.url
     showPlayhead()
+  }
+
+  /// The clip's project was renamed to `project`'s name: its frames are read from the file now
+  /// there, and its cached video, renamed with it (`HistoryStore.renameClipFiles`), under its new
+  /// name. A clip of another project stays as it is.
+  func projectRenamed(from old: String, to project: Project) {
+    guard let loaded = self.project, loaded.name == old, file == nil else { return }
+    self.project = project
+    func renamed(_ url: URL) -> URL {
+      let file = url.lastPathComponent
+      guard file.hasPrefix(old + "-") else { return url }
+      return url.deletingLastPathComponent().appendingPathComponent(project.name + file.dropFirst(old.count))
+    }
+    if let candidate = fileCandidate { fileCandidate?.url = renamed(candidate.url) }
+    if let matched = matchedVideoFile {
+      stopReadingFile()
+      matchedVideoFile = renamed(matched)
+      showPlayhead()
+    }
   }
 
   /// Plays an imported video from its file (`Media`).
