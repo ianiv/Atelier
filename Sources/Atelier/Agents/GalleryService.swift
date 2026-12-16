@@ -241,7 +241,8 @@ final class GalleryService {
     if project === history.project, !history.isLoaded { throw .loading }
     let name = project.name
     let listed = HistoryStore.lastWrite(ofProjectAt: project.url)
-    indexes[name]?.index.ratings = history.setRating(stars, tensorId: item.tensorId, in: project)
+    let ratings = history.setRating(stars, tensorId: item.tensorId, in: project)
+    indexes[name]?.index.ratings = ratings
     let (written, newest) = await project.read { project in
       project.flushDictionary()
       // Dated before the steps are read, so a step saved in between is seen by one or the other.

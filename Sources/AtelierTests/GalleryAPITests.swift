@@ -508,6 +508,50 @@ struct GalleryAPITests {
     await project.close()
   }
 
+  /// A rating the gallery gives an image of the current project is written to its file and shown
+  /// by History and the gallery's own reads; 0 clears it.
+  @MainActor @Test func ratingTheCurrentProjectWritesIt() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "GalleryAPITests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appending(path: "Current.sqlite3")
+    let project = Project(url: url)
+    let item = try await Self.append(project)
+    let history = HistoryStore(project: project)
+    await history.reload()
+    let service = GalleryService(history: history)
+    let projectID = GalleryAPI.projectID(name: project.name)
+    let imageID = GalleryAPI.imageID(item.tensorId)
+
+    func rate(_ stars: Int) async -> GalleryService.Response {
+      await service.respond(to: .rating(project: projectID, image: imageID), query: [:], ifNoneMatch: nil, body: Data(#"{"rating":\#(stars)}"#.utf8))
+    }
+    func listed() async throws -> (image: Int?, page: Int?) {
+      let image = await service.respond(to: .image(project: projectID, image: imageID), query: [:], ifNoneMatch: nil)
+      let page = await service.respond(to: .images(project: projectID), query: [:], ifNoneMatch: nil)
+      let one = try JSONSerialization.jsonObject(with: image.body) as? [String: Any]
+      let all = try JSONSerialization.jsonObject(with: page.body) as? [String: Any]
+      let first = (all?["images"] as? [[String: Any]])?.first
+      return (one?["rating"] as? Int, first?["rating"] as? Int)
+    }
+
+    #expect(await rate(4).status == 200)
+    #expect(project.ratings == [item.tensorId: 4])
+    #expect(history.ratings == [item.tensorId: 4])
+    let rated = try await listed()
+    #expect(rated.image == 4 && rated.page == 4)
+    await project.read { $0.flushDictionary() }
+    let reopened = Project(url: url)
+    #expect(await reopened.read { $0.ratings } == [item.tensorId: 4])
+    await reopened.close()
+
+    #expect(await rate(0).status == 200)
+    #expect(project.ratings.isEmpty && history.ratings.isEmpty)
+    let cleared = try await listed()
+    #expect(cleared.image == 0 && cleared.page == 0)
+    await project.close()
+  }
+
   /// Deleting an image clears its rating in the project it was in, from what's stored there; one
   /// with nothing to clear writes nothing.
   @MainActor @Test func deletedImagesLoseTheirRatings() async throws {

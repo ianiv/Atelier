@@ -248,13 +248,13 @@ final class HistoryStore {
   static let defaultProjectName = "Atelier"
   private static let currentProjectKey = "currentProject"
 
-  init() {
+  convenience init() {
     // Scripted runs (Automation) pass `--project NAME` to keep their images out of the user's.
     let args = CommandLine.arguments
     let scripted = args.firstIndex(of: "--project").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
     let saved = SessionState.isEnabled
       ? UserDefaults.standard.string(forKey: Self.currentProjectKey) : nil
-    project = Project(url: Self.url(for: scripted ?? saved ?? Self.defaultProjectName))
+    self.init(project: Project(url: Self.url(for: scripted ?? saved ?? Self.defaultProjectName)))
     Task {
       await reload()
       #if DEBUG
@@ -262,6 +262,12 @@ final class HistoryStore {
       #endif
       await importLegacyHistory()
     }
+  }
+
+  /// A store on `project`, which may be anywhere, read only once `reload()` is called. The tests'
+  /// way to have a current project outside the projects folder.
+  init(project: Project) {
+    self.project = project
   }
 
   nonisolated static var projectsDirectory: URL {
