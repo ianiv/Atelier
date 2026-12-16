@@ -587,8 +587,8 @@ extension KandinskyVSRTests {
       RemoteUpscalers.self, from: Data(#"{"flashVSR":["turbo"],"superResolution":true}"#.utf8))
     #expect(upscalers.kandinskyVSR == nil && upscalers.kandinskyVSRPixelLimit == nil)
     // A scale saved as a whole number by an earlier build reads back as the same factor.
-    let defaults = try #require(UserDefaults(suiteName: "atelier-tests-\(UUID().uuidString)"))
-    defaults.set(4, forKey: "upscaleScale")
+    let defaults = MemoryDefaults.make()
+    defaults.set(NSNumber(value: 4), forKey: "upscaleScale")
     #expect(defaults.object(forKey: "upscaleScale") as? Double == 4)
   }
 
