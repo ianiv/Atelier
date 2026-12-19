@@ -466,7 +466,9 @@ enum DrawThingsJSON {
   /// is taken as given.
   static func decode(_ data: Data, readingOlderCopies: Bool = false) -> Pasted? {
     if let preset = try? JSONDecoder().decode(Preset.self, from: data) {
-      return Pasted(preset)
+      var pasted = Pasted(preset)
+      pasted.dump = withoutLoneDimension(pasted.dump)
+      return pasted
     }
     var decoded = try? JSONDecoder().decode(JSONValue.self, from: data)
     // A custom_configs.json with one entry is still that entry. With several there's no telling
@@ -496,9 +498,9 @@ enum DrawThingsJSON {
       }
     }
     // Only settings Atelier knows, so a stray object with a "name" doesn't count as settings.
-    let known = dump.filter {
+    let known = withoutLoneDimension(dump.filter {
       SettingsRegistry.byID[$0.key] != nil || $0.key == "width" || $0.key == "height"
-    }
+    })
     guard !known.isEmpty else { return nil }
     var seed: UInt32?
     if let value = json["seed"]?.doubleValue, value >= 0, value <= Double(UInt32.max) {
@@ -508,6 +510,16 @@ enum DrawThingsJSON {
     if case .string(let file)? = json["model"], !file.isEmpty { model = file }
     let older = readingOlderCopies && json[Snapback.anyModelKey] == nil && isAtelierCopy(json)
     return Pasted(dump: older ? Snapback.legacySettings(known, model: model) : known, model: model, seed: seed)
+  }
+
+  /// `dump` without a width or height that comes alone: a size changes only with both, so a lone
+  /// dimension mustn't apply, nor pair with the other one waiting in settings it's merged into.
+  static func withoutLoneDimension(_ dump: [String: JSONValue]) -> [String: JSONValue] {
+    guard (dump["width"] == nil) != (dump["height"] == nil) else { return dump }
+    var dump = dump
+    dump["width"] = nil
+    dump["height"] = nil
+    return dump
   }
 
   /// Whether `json` has the shape of Atelier's own copy (`encode` of every setting): a model, and

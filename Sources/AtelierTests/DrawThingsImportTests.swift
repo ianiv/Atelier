@@ -63,6 +63,18 @@ struct DrawThingsImportTests {
     #expect(DrawThingsJSON.decode(Self.export) == nil)
   }
 
+  @Test func aLoneDimensionIsLeftOut() throws {
+    let width = DrawThingsJSON.decode(Data(#"{"width": 768, "steps": 8}"#.utf8))
+    #expect(width?.dump["width"] == nil)
+    #expect(width?.dump["steps"] == .number(8))
+    #expect(DrawThingsJSON.decode(Data(#"{"height": 512}"#.utf8)) == nil)
+    let both = DrawThingsJSON.decode(Data(#"{"width": 768, "height": 512}"#.utf8))
+    #expect(both?.dump["width"] == .number(768))
+    #expect(both?.dump["height"] == .number(512))
+    let preset = Data(#"{"name": "Wide", "values": {"size": {"width": 768}}, "model": "m.ckpt"}"#.utf8)
+    #expect(try #require(DrawThingsJSON.decode(preset)).dump["width"] == nil)
+  }
+
   @Test func aFileWithNoSettingsReadsAsNothing() {
     #expect(DrawThingsJSON.presets(fromFile: Data("[]".utf8), named: "File").isEmpty)
     #expect(DrawThingsJSON.presets(fromFile: Data("not json".utf8), named: "File").isEmpty)

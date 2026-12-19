@@ -2726,6 +2726,7 @@ final class CreateModel {
   /// `pendingSettings` for the load under way keep waiting, with the paste merged in, and so does
   /// a rerun that waits for them.
   private func queuePaste(_ dump: [String: JSONValue], for model: String) {
+    let dump = DrawThingsJSON.withoutLoneDimension(dump)
     if isLoadingModel, model == selectedModel, var waiting = pendingSettings {
       waiting.merge(dump) { $1 }
       pendingSettings = waiting
