@@ -2318,8 +2318,11 @@ nonisolated enum JSONValue: Codable, Hashable, Sendable {
       fields["useClipSound"] = .bool(configuration.useClipSound)
       fields["keepUnchangedPixels"] = .bool(configuration.keepUnchangedPixels)
       fields["autoencoder"] = configuration.autoencoder.map(JSONValue.string) ?? .null
-      // Not a setting: the engine links no prompt expander (`GenerationEngine.generateInTurn`).
-      fields["expandPromptToJson"] = nil
+      // Not settings: the engine links no prompt expander, and its snapback never runs
+      // (`GenerationEngine.engineRunConfiguration`); Keep Unchanged Pixels is Atelier's.
+      for key in ["expandPromptToJson", "snapback", "snapbackPixelDifference", "snapbackBlur", "snapbackFeather", "snapbackShadeMatch"] {
+        fields[key] = nil
+      }
       return fields
     }
     var fields: [String: JSONValue] = [:]

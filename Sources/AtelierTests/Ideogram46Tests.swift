@@ -6,6 +6,7 @@ import Foundation
 @preconcurrency import ModelZoo
 @preconcurrency import NNC
 import ProjectFormat
+@preconcurrency import ScriptDataModels
 import Testing
 
 /// Ideogram 4.6 dev's rules from Ideogram's reference pipeline (github.com/ideogram-oss/ideogram4.6):
@@ -246,6 +247,25 @@ struct Ideogram46Tests {
     let pixels = try #require(Snapback.rgb8(Self.image(width: 100, height: 70)))
     let resized = try #require(Snapback.rgb8(Ideogram46.snappedReference(Self.image(width: 100, height: 70))))
     #expect(resized.rgb == Resample.resizeRGB8(pixels.rgb, width: 100, height: 70, toWidth: 96, height: 64))
+  }
+
+  /// The engine's own snapback never runs, on MGK runs or direct engine runs, whatever the
+  /// settings or the model's template say: Keep Unchanged Pixels is Atelier's (`Snapback`). Nor
+  /// does it reach a step's settings.
+  @MainActor @Test func engineSnapbackIsAlwaysOff() async throws {
+    var configuration = try await RemoteBackend.blankConfiguration(for: Self.ideogram46File())
+    configuration.base.snapback = true
+    configuration.base.expandPromptToJson = true
+    let run = GenerationEngine.engineRunConfiguration(configuration.base)
+    #expect(!run.snapback && !run.expandPromptToJson)
+    let template = JSGenerationConfiguration(configuration: .default)
+    template.snapback = true
+    #expect(!configuration.engineConfiguration(template: template.createGenerationConfiguration()).snapback)
+    let fields = JSONValue.fields(of: configuration)
+    for key in ["snapback", "snapbackPixelDifference", "snapbackBlur", "snapbackFeather", "snapbackShadeMatch"] {
+      #expect(fields[key] == nil, "\(key)")
+    }
+    #expect(fields["keepUnchangedPixels"] != nil)
   }
 
   /// There's no Expand Prompt to JSON (the engine links no expander): settings dumps and steps

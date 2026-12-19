@@ -116,8 +116,10 @@ nonisolated extension MediaGenerationPipeline.Configuration {
     options.compressionArtifacts = compressionArtifactsName
     options.compressionArtifactsQuality = compressionArtifactsQuality
     options.colorCalibration = colorCalibrationName
-    // As `GenerationEngine.generateInTurn`: the engine links no prompt expander.
+    // As `GenerationEngine.engineRunConfiguration`: the engine links no prompt expander, and Atelier
+    // keeps unchanged pixels itself (`Snapback`).
     options.expandPromptToJson = false
+    options.snapback = false
     return options
   }
 

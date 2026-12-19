@@ -363,6 +363,19 @@ actor GenerationEngine {
     }
   }
 
+  /// `base` as the engine runs it. The engine links no prompt expander, so the prompt always goes
+  /// in as written, whatever a preset, a project or an agent asks for; and Atelier keeps unchanged
+  /// pixels itself after the decode (`Snapback`), mask-aware and on servers too, so the engine's
+  /// own snapback never runs on top of it.
+  nonisolated static func engineRunConfiguration(
+    _ base: MediaGenerationPipeline.Configuration
+  ) -> MediaGenerationPipeline.Configuration {
+    var configuration = base
+    configuration.expandPromptToJson = false
+    configuration.snapback = false
+    return configuration
+  }
+
   /// `generate`'s run, in the engine's turn with the Performance settings applied.
   private func generateInTurn(
     _ request: Request, vae: VAEChoices.Override, pipeline: MediaGenerationPipeline,
@@ -385,11 +398,8 @@ actor GenerationEngine {
       throw MediaGenerationKitError.generationFailed(problem.localizedDescription)
     }
     let isIdeogram46 = Ideogram46.isIdeogram46(request.model)
-    pipeline.configuration = request.configuration.base
+    pipeline.configuration = Self.engineRunConfiguration(request.configuration.base)
     pipeline.configuration.seed = request.seed
-    // The engine links no prompt expander, so the prompt always goes in as written, whatever a
-    // preset, a project or an agent asks for.
-    pipeline.configuration.expandPromptToJson = false
     // Sol attention lives with the app's settings; MGK passes it on, and the engine uses it only
     // for MiniMax H3 Image here (`LocalImageGenerator.sampler`; H3 video runs `generateVideo`).
     pipeline.configuration.usesSolAttention = request.configuration.usesSolAttention
