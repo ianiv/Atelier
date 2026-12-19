@@ -46,10 +46,8 @@ final class ModelLibrary {
     /// Every version it's for: its own, then `alsoVersions`.
     var versions: [String] { [version] + alsoVersions }
     /// The readable family name of each of `versions`, as `loraFamilies(forModel:file:)` compares
-    /// them; for an Ideogram 4 LoRA trained for one version, that version's alone.
-    var families: [String] {
-      trainedFor.map { [LoRAVersions.familyName(trainedFor: $0)] } ?? versions.map(ModelLibrary.familyName)
-    }
+    /// them.
+    var families: [String] { versions.map(ModelLibrary.familyName) }
     /// The family name it shows: "MiniMax H3 Image and Video" for one listed for both,
     /// "Ideogram 4.6 dev" for one trained for it.
     var family: String {
@@ -1063,7 +1061,7 @@ final class ModelLibrary {
     version == .mossImage
       || ((version == .minimaxH3 || version == .minimaxH3Image || version == .longcatVideoAvatar1_5) && format == .rowwise)
       || (version == .minimaxH3Image && (format == .rowwise4Bit || format == .rowwise6BitHadamard || format == .rowwise8BitHadamard))
-      || (version == .ideogram4 && format != .rowwise4Bit)
+      || ((version == .ideogram4 || version == .ideogram4_6) && format != .rowwise4Bit)
   }
 
   /// The copies a model's details offer to make, for a model of `version`: 8-bit and 8-bit S
@@ -1072,7 +1070,7 @@ final class ModelLibrary {
   /// Ideogram 4, which has no install.
   nonisolated static func offeredEightBitFormats(_ version: ModelVersion?, merged: Bool) -> [MOSSImporter.EightBit] {
     let rotated: [MOSSImporter.EightBit] =
-      version == .ideogram4 ? [.rowwise6BitHadamard, .rowwise8BitHadamard]
+      version == .ideogram4 || version == .ideogram4_6 ? [.rowwise6BitHadamard, .rowwise8BitHadamard]
         : merged && version == .minimaxH3Image ? [.rowwise8BitHadamard] : []
     let formats: [MOSSImporter.EightBit] = [.palettized, .rowwise] + rotated
     return formats.filter { quantizes(version, to: $0) }
@@ -1143,7 +1141,7 @@ final class ModelLibrary {
       let failure = await Self.quantize(
         source, to: destination, format: format,
         miniMaxH3: specification.version == .minimaxH3 || specification.version == .minimaxH3Image,
-        longCat: specification.version == .longcatVideoAvatar1_5, ideogram4: specification.version == .ideogram4,
+        longCat: specification.version == .longcatVideoAvatar1_5, ideogram4: specification.version == .ideogram4 || specification.version == .ideogram4_6,
         progress: progress)
       if let failure {
         Log.library.error("\(format.title, privacy: .public) copy of \(model.file, privacy: .public) failed: \(String(describing: failure), privacy: .public)")
@@ -1780,10 +1778,8 @@ final class ModelLibrary {
   /// Model families (readable names, as MGK reports a model's `version`) whose LoRAs a run applies
   /// to a model of `family` (its file `file`), plus its refiner's: the rule LocalImageGenerator
   /// uses, which silently skips any other LoRA. Compared by name because ModelZoo only knows a
-  /// community catalog model's version once its pipeline has loaded. An Ideogram 4 model also
-  /// takes the LoRAs trained for its own version, 4.0 or 4.6 dev, as its file says
-  /// (`Ideogram46.isIdeogram46`); a run leaves out those trained for the other
-  /// (`LoRAVersions.skipped`).
+  /// community catalog model's version once its pipeline has loaded. A model a server lists as
+  /// Ideogram 4 with the `.kontext` modifier is Ideogram 4.6 dev (`Ideogram46.isIdeogram46`).
   nonisolated static func loraFamilies(
     forModel family: String?, file: String?, refiner: String? = nil, refinerFile: String? = nil
   ) -> Set<String> {
@@ -1792,8 +1788,8 @@ final class ModelLibrary {
       families.insert(ModelZoo.humanReadableNameForVersion(.v1))
     }
     let ideogram4 = ModelZoo.humanReadableNameForVersion(.ideogram4)
-    for case (ideogram4?, let file?) in [(family, file), (refiner, refinerFile)] {
-      families.insert(LoRAVersions.familyName(trainedFor: Ideogram46.isIdeogram46(file) ? LoRAVersions.ideogram46 : LoRAVersions.ideogram40))
+    for case (ideogram4?, let file?) in [(family, file), (refiner, refinerFile)] where Ideogram46.isIdeogram46(file) {
+      families.insert(ModelZoo.humanReadableNameForVersion(.ideogram4_6))
     }
     return families
   }
@@ -1812,7 +1808,7 @@ final class ModelLibrary {
       .v1, .v2, .sdxlBase, .ssd1b, .sd3, .sd3Large, .pixart, .auraflow, .flux1, .flux2,
       .flux2_9b, .flux2_4b, .flux3_5b, .hunyuanVideo, .wan21_1_3b, .wan21_14b, .wan22_5b,
       .hiDreamI1, .hiDreamO1, .qwenImage, .qwenImage2_1, .zImage, .ernieImage, .cosmos2_5_2b,
-      .ideogram4, .krea2, .ltx2, .ltx2_3, .minimaxH3, .minimaxH3Image, .mossImage, .fibo2,
+      .ideogram4, .ideogram4_6, .krea2, .ltx2, .ltx2_3, .minimaxH3, .minimaxH3Image, .mossImage, .fibo2,
     ]
     return versions.map { ($0.rawValue, ModelZoo.humanReadableNameForVersion($0)) }
       .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -1820,10 +1816,11 @@ final class ModelLibrary {
 
   /// `families` plus Both for MiniMax H3 (`LoRAVersions.bothChoice`) and Ideogram 4.0 and 4.6 dev
   /// each (`LoRAVersions.trainedForValues`), for a LoRA's family (`LoRAVersions.importChoice`).
-  /// Ideogram 4 itself, which fits both, is named so.
+  /// Ideogram 4 itself, which fits both, is named so; Ideogram 4.6 is the 4.6 dev choice.
   static let loraFamilyChoices: [(version: String, name: String)] = {
     let ideogram4 = ModelVersion.ideogram4.rawValue
-    let plain = families.map { $0.version == ideogram4 ? ($0.version, LoRAVersions.ideogramBothName) : $0 }
+    let plain = families.filter { $0.version != ModelVersion.ideogram4_6.rawValue }
+      .map { $0.version == ideogram4 ? ($0.version, LoRAVersions.ideogramBothName) : $0 }
     let both = (LoRAVersions.bothChoice, LoRAVersions.familyName(primary: LoRAVersions.h3Both.primary, also: LoRAVersions.h3Both.also))
     let ideogram = LoRAVersions.trainedForValues.map { ($0, LoRAVersions.familyName(trainedFor: $0)) }
     return (plain + [both] + ideogram).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -1885,6 +1882,7 @@ final class ModelLibrary {
           case .version(let version):
             answer = version
           case .ideogram4(let version):
+            answer = version == LoRAVersions.ideogram46 ? .ideogram4_6 : nil
             trainedFor = version
           case .minimaxH3 where asksH3:
             guard let reply = await askH3(item) else {

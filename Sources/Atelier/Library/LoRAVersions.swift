@@ -23,7 +23,10 @@ nonisolated enum LoRAVersions {
 
   /// The only versions one LoRA may be listed for together. The key comes from a file anyone can
   /// edit, so any other value is ignored: only these families take each other's LoRAs as they are.
-  static let allowedSets: [Set<String>] = [[ModelVersion.minimaxH3.rawValue, ModelVersion.minimaxH3Image.rawValue]]
+  static let allowedSets: [Set<String>] = [
+    [ModelVersion.minimaxH3.rawValue, ModelVersion.minimaxH3Image.rawValue],
+    [ModelVersion.ideogram4.rawValue, ModelVersion.ideogram4_6.rawValue],
+  ]
 
   /// "Both" for MiniMax H3: converted as H3 video, also listed for H3 Image.
   static let h3Both = (primary: ModelVersion.minimaxH3.rawValue, also: [ModelVersion.minimaxH3Image.rawValue])
@@ -72,30 +75,49 @@ nonisolated enum LoRAVersions {
     if !also.isEmpty, Set([primary] + also) == Set([h3Both.primary] + h3Both.also) {
       return "MiniMax H3 Image and Video"
     }
+    if !also.isEmpty, Set([primary] + also) == Set(ideogramVersions) { return ideogramBothName }
     return ([primary] + also).map(ModelLibrary.familyName).joined(separator: " and ")
   }
 
   // MARK: - Ideogram 4.0 and 4.6 dev
 
-  /// Ideogram 4.0 and Ideogram 4.6 dev are one `ModelVersion` to the engine (`.ideogram4`; 4.6 is
-  /// told apart by its `.kontext` modifier, `Ideogram46`), whose LoRA importer converts LoRAs for
-  /// both the same way, and whose `LocalImageGenerator` filter applies a LoRA to either. A LoRA
-  /// trained on one changes the other's pictures in ways nobody trained for, so Atelier's own key
-  /// on its entry names the version it was trained for, and Atelier offers it only for that one
-  /// and leaves it out of runs of the other (`skipped`). A LoRA without the key fits both.
+  /// Ideogram 4.0 and Ideogram 4.6 dev are two `ModelVersion`s to the engine (`.ideogram4`,
+  /// `.ideogram4_6`) whose LoRA importer converts LoRAs for both the same way; its
+  /// `LocalImageGenerator` filter applies a LoRA only to a model of its own version. A LoRA trained
+  /// on one changes the other's pictures in ways nobody trained for, so Atelier's own key on its
+  /// entry names the version it was trained for, and Atelier offers it only for that one and leaves
+  /// it out of runs of the other (`skipped`). A LoRA without the key fits both: listed as
+  /// `.ideogram4` and also for `.ideogram4_6` (`migrated`).
   static let trainedForKey = "atelier_trained_for"
   static let ideogram40 = "ideogram_4.0"
   static let ideogram46 = "ideogram_4.6"
   /// The values `trainedForKey` may hold, which are also the import pickers' tags for them: not
   /// `ModelVersion` raw values, like `bothChoice`.
   static let trainedForValues = [ideogram40, ideogram46]
+  /// The engine's two Ideogram 4 versions, as raw values.
+  static let ideogramVersions = [ModelVersion.ideogram4.rawValue, ModelVersion.ideogram4_6.rawValue]
 
   /// The Ideogram 4 version a LoRA of `primary` was trained for, from its entry's `trainedForKey`
   /// (`raw`, as decoded): one of `trainedForValues`, and only for an Ideogram 4 LoRA, else none.
   /// The key comes from a file anyone can edit.
   static func trainedFor(primary: String, raw: Any?) -> String? {
-    guard primary == ModelVersion.ideogram4.rawValue, let raw = raw as? String, trainedForValues.contains(raw) else { return nil }
+    guard ideogramVersions.contains(primary), let raw = raw as? String, trainedForValues.contains(raw) else { return nil }
     return raw
+  }
+
+  /// `entry` as this engine takes it. Entries written before the engine had `.ideogram4_6` list
+  /// every Ideogram 4 LoRA as `.ideogram4`: one trained for 4.6 is `.ideogram4_6`, and one trained
+  /// for neither is also listed for `.ideogram4_6`. Only the entry in memory changes; the list
+  /// keeps what it says, which older copies of Atelier still read.
+  static func migrated(_ entry: Entry) -> Entry {
+    guard entry.specification.version == .ideogram4 else { return entry }
+    var entry = entry
+    switch entry.trainedFor {
+    case ideogram46?: entry.specification.version = .ideogram4_6
+    case nil: entry.also = alsoVersions(primary: ModelVersion.ideogram4.rawValue, raw: entry.also + [ModelVersion.ideogram4_6.rawValue])
+    default: break
+    }
+    return entry
   }
 
   /// The family name of a `trainedForValues` value; what a model of that version offers its LoRAs
@@ -109,10 +131,10 @@ nonisolated enum LoRAVersions {
 
   /// What a LoRA import picker's choice (`ModelLibrary.loraFamilyChoices`) imports a LoRA as: a
   /// family's `ModelVersion` raw value as that family, `bothChoice` as MiniMax H3 video also listed
-  /// for H3 Image, one of `trainedForValues` as Ideogram 4 trained for that version.
+  /// for H3 Image, one of `trainedForValues` as that Ideogram 4 version, trained for it.
   static func importChoice(_ choice: String) -> (version: ModelVersion, also: [String], trainedFor: String?)? {
     if choice == bothChoice { return ModelVersion(rawValue: h3Both.primary).map { ($0, h3Both.also, nil) } }
-    if trainedForValues.contains(choice) { return (.ideogram4, [], choice) }
+    if trainedForValues.contains(choice) { return (choice == ideogram46 ? .ideogram4_6 : .ideogram4, [], choice) }
     return ModelVersion(rawValue: choice).map { ($0, [], nil) }
   }
 
@@ -131,7 +153,7 @@ nonisolated enum LoRAVersions {
   /// Which of `trainedForValues` the model `file` is, on this device or a server
   /// (`RemoteModelTraits`); nil for a model that isn't Ideogram 4.
   static func ideogramVersion(ofModel file: String) -> String? {
-    guard RemoteModelTraits.version(of: file) == .ideogram4 else { return nil }
+    guard ideogramVersions.contains(RemoteModelTraits.version(of: file).rawValue) else { return nil }
     return Ideogram46.isIdeogram46(file) ? ideogram46 : ideogram40
   }
 

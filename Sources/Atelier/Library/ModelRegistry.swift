@@ -357,11 +357,23 @@ nonisolated enum ModelRegistry {
   }
 
   /// Each entry as the engine's model specification, nil for one it can't decode (an unknown
-  /// version, say), in the same order. An entry naming any file that isn't a plain file name is
-  /// nil too (`namesAPath`): a list is only data, and deletes and moves join its files to a models
-  /// folder's path.
+  /// version, say), in the same order (`migrated`). An entry naming any file that isn't a plain
+  /// file name is nil too (`namesAPath`): a list is only data, and deletes and moves join its files
+  /// to a models folder's path.
   static func decodeModels(_ entries: [JSONValue]) -> [ModelZoo.Specification?] {
-    decode(ModelZoo.Specification.self, entries).map { $0.flatMap { files(of: $0).allSatisfy(isPlainFileName) ? $0 : nil } }
+    decode(ModelZoo.Specification.self, entries).map {
+      $0.flatMap { files(of: $0).allSatisfy(isPlainFileName) ? migrated($0) : nil }
+    }
+  }
+
+  /// `specification` as this engine takes it: entries written before the engine had
+  /// `.ideogram4_6` list Ideogram 4.6 dev as `.ideogram4` with the `.kontext` modifier. Only the
+  /// entry in memory changes; the list keeps what it says, which older copies of Atelier still read.
+  static func migrated(_ specification: ModelZoo.Specification) -> ModelZoo.Specification {
+    guard specification.version == .ideogram4, specification.modifier == .kontext else { return specification }
+    var specification = specification
+    specification.version = .ideogram4_6
+    return specification
   }
 
   /// Every file a model specification names itself: the model and its encoders, VAE and stage
@@ -405,9 +417,10 @@ nonisolated enum ModelRegistry {
           values.allSatisfy { $0.string != nil } ? values.compactMap(\.string) : nil
         } else { nil }
       let primary = specification.version.rawValue
-      return LoRAVersions.Entry(
-        specification: specification, also: LoRAVersions.alsoVersions(primary: primary, raw: also),
-        trainedFor: LoRAVersions.trainedFor(primary: primary, raw: raw[LoRAVersions.trainedForKey]?.string))
+      return LoRAVersions.migrated(
+        LoRAVersions.Entry(
+          specification: specification, also: LoRAVersions.alsoVersions(primary: primary, raw: also),
+          trainedFor: LoRAVersions.trainedFor(primary: primary, raw: raw[LoRAVersions.trainedForKey]?.string)))
     }
   }
 

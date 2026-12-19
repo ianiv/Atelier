@@ -138,7 +138,7 @@ nonisolated enum ModelRewriteGuard {
     case .hiDreamI1:
       [0, 3]
     case .minimaxH3, .minimaxH3Image, .pixart, .auraflow, .flux1, .zImage, .ernieImage, .flux2, .fibo2, .flux3_5b,
-         .mossImage, .flux2_9b, .flux2_4b, .ideogram4, .krea2, .cosmos2_5_2b, .cosmos2_5_2_9b, .ltx2, .ltx2_3,
+         .mossImage, .flux2_9b, .flux2_4b, .ideogram4, .ideogram4_6, .krea2, .cosmos2_5_2b, .cosmos2_5_2_9b, .ltx2, .ltx2_3,
          .hunyuanVideo, .wan21_1_3b, .wan21_14b, .wan22_5b, .longcatVideoAvatar1_5, .qwenImage2_1:
       [0]
     }

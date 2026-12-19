@@ -83,6 +83,15 @@ struct LayoutPromptTests {
     #expect(!written.contains("style_description") && !written.contains("color_palette"))
   }
 
+  /// MGK's version names pick the format; a file that is Ideogram 4.6 dev writes 4.6's whatever
+  /// its version is named.
+  @Test func formatFollowsTheVersion() {
+    #expect(LayoutPrompt.Format(version: "Ideogram 4.6") == .ideogram46)
+    #expect(LayoutPrompt.Format(version: "Ideogram 4") == .ideogram4)
+    #expect(LayoutPrompt.Format(model: nil, version: "Ideogram 4.6") == .ideogram46)
+    #expect(LayoutPrompt.Format(version: "Qwen Image") == nil)
+  }
+
   /// An edit's instruction caption is never a layout, in either Ideogram format.
   @Test func instructionCaptionsAreNotLayouts() {
     let instruction = Self.instructionCaption

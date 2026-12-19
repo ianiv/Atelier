@@ -125,7 +125,7 @@ struct ModelRewriteGuardTests {
     #expect(ModelRewriteGuard.textEncodersRewritten(by: .sd3, textEncoderVersion: nil) == [2])
     #expect(ModelRewriteGuard.textEncodersRewritten(by: .qwenImage, textEncoderVersion: nil) == [0, 1])
     #expect(ModelRewriteGuard.textEncodersRewritten(by: .hiDreamI1, textEncoderVersion: nil) == [0, 3])
-    for version in [ModelVersion.zImage, .qwenImage2_1, .minimaxH3Image, .ideogram4, .mossImage, .flux2_9b, .ltx2_3] {
+    for version in [ModelVersion.zImage, .qwenImage2_1, .minimaxH3Image, .ideogram4, .ideogram4_6, .mossImage, .flux2_9b, .ltx2_3] {
       #expect(ModelRewriteGuard.textEncodersRewritten(by: version, textEncoderVersion: nil) == [0], "\(version)")
     }
   }

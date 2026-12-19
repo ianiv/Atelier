@@ -136,7 +136,7 @@ final class AgentTools {
       "name": "list_loras",
       "title": "List LoRAs",
       "description":
-        "Lists the LoRAs downloaded on this Mac: file (for generate's settings.loras), name, version (the model family it's for, named as list_models names them), versions (every family it applies to: a MiniMax H3 LoRA can be for both H3 Image and H3 video; an Ideogram 4 LoRA trained for one version lists only Ideogram 4.0 or Ideogram 4.6 dev and applies only to models of that version, while one that lists Ideogram 4 fits both), prefix and trigger_words (words to put in the prompt), default_weight and weight_range ([lower, upper]). With model, only the LoRAs the engine applies to that model (it skips any other), by the model's own family: a refiner's isn't counted. When the model's family isn't known, every LoRA is listed and note says so.",
+        "Lists the LoRAs downloaded on this Mac: file (for generate's settings.loras), name, version (the model family it's for, named as list_models names them), versions (every family it applies to: a MiniMax H3 LoRA can be for both H3 Image and H3 video; an Ideogram 4 LoRA trained for one version lists only Ideogram 4 or Ideogram 4.6 and applies only to models of that version, while one that lists both fits both), prefix and trigger_words (words to put in the prompt), default_weight and weight_range ([lower, upper]). With model, only the LoRAs the engine applies to that model (it skips any other), by the model's own family: a refiner's isn't counted. When the model's family isn't known, every LoRA is listed and note says so.",
       "inputSchema": [
         "type": "object",
         "properties": [

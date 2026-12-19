@@ -25,13 +25,14 @@ nonisolated struct LayoutPrompt: Equatable {
       switch version {
       case "FLUX.3 5B": self = .flux3
       case "Ideogram 4": self = .ideogram4
+      case "Ideogram 4.6": self = .ideogram46
       case "MOSS Image": self = .moss
       default: return nil
       }
     }
 
     /// For `model` (a file name), whose MGK version name is `version`: 4.6's format for Ideogram
-    /// 4.6 dev, which MGK names "Ideogram 4" like 4.0.
+    /// 4.6 dev, also when a server's list names it "Ideogram 4" (`Ideogram46.isIdeogram46`).
     init?(model: String?, version: String?) {
       if let model, Ideogram46.isIdeogram46(model) {
         self = .ideogram46

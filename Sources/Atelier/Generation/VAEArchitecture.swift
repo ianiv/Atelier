@@ -46,7 +46,7 @@ nonisolated struct VAEArchitecture: Hashable, Sendable, CustomStringConvertible 
     // KL-f8, 32 channels with a quantization layer (FLUX.2's VAE, `FirstStage.decode`).
     case .ernieImage, .flux2, .flux2_9b, .flux2_4b, .flux3_5b, .fibo2, .mossImage:
       (builder, latentSpace) = ("kl-f8-32", "flux2")
-    case .ideogram4:
+    case .ideogram4, .ideogram4_6:
       (builder, latentSpace) = ("kl-f8-32", "ideogram4")
     // Wan 2.1's causal 3D VAE (`WanDecoderCausal3D`, wan22 false), whose latent mean and std the
     // engine shares between these (`ModelZoo.latentsScalingForModel`).

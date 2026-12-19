@@ -59,8 +59,12 @@ nonisolated struct ModelTraits: Equatable {
   /// version alone doesn't say: what takes reference clips and their sound.
   var isRef2VA = false
 
-  /// Ideogram 4.6 dev (`Ideogram46.isIdeogram46`), which MGK names "Ideogram 4" like 4.0.
-  var isIdeogram46 = false
+  /// A model a server's older list names "Ideogram 4" that the caller found to be Ideogram 4.6 dev
+  /// (`Ideogram46.isIdeogram46`).
+  var isListedIdeogram46 = false
+
+  /// Ideogram 4.6 dev: MGK's "Ideogram 4.6", or `isListedIdeogram46`.
+  var isIdeogram46: Bool { version == "Ideogram 4.6" || isListedIdeogram46 }
 
   /// The selected scheduler, for Ideogram 4.6 dev's own schedule (`runsIdeogram46Schedule`).
   var scheduler: Denoiser.Scheduler = .samplerDefault

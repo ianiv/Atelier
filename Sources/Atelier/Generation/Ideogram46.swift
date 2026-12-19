@@ -6,16 +6,15 @@ import Foundation
 @preconcurrency import NNC
 
 /// Ideogram 4.6 dev: the Ideogram 4 transformer with reference-image conditioning, distilled to
-/// run 12 steps without classifier-free guidance. The engine runs it as `.ideogram4`; what tells it
-/// apart from 4.0 is the `.kontext` modifier its import records (4.0 files have none). The rules
+/// run 12 steps without classifier-free guidance. The engine runs it as `.ideogram4_6`. The rules
 /// here follow Ideogram's reference pipeline (github.com/ideogram-oss/ideogram4.6,
 /// `src/ideogram4/pipeline_ideogram4_6.py` and `scheduler.py`).
 nonisolated enum Ideogram46 {
-  /// The engine itself picks 4.6's graph and schedule by probing the file for `ref_latent_proj`
-  /// (`Ideogram4HasReferenceConditioning`); the fork's importer writes that tensor and `.kontext`
-  /// together, so the modifier says the same.
+  /// `.ideogram4_6`, or a model list entry written before the engine had it: `.ideogram4` with the
+  /// `.kontext` modifier (Atelier's lists read those as `.ideogram4_6`, `ModelRegistry`, but an
+  /// older server may still send them).
   static func isIdeogram46(version: ModelVersion, modifier: SamplerModifier) -> Bool {
-    version == .ideogram4 && modifier == .kontext
+    version == .ideogram4_6 || (version == .ideogram4 && modifier == .kontext)
   }
 
   /// For `file` on this device or a server (`RemoteModelTraits`).
@@ -27,9 +26,8 @@ nonisolated enum Ideogram46 {
 
   /// Whether a 4.6 run steps on its own schedule, `V4_6_TURBO_12` (`Denoiser.LogitNormalDiscretization`
   /// at the output's pixel count): with DDIM Trailing and the sampler's own scheduler, as
-  /// `LocalImageGenerator.usesIdeogram4_6Schedule` decides. That predicate also probes the file,
-  /// which the modifier (`isIdeogram46`) already answers without reading it on the main actor.
-  /// Resolution-Dependent Shift is skipped exactly when this holds.
+  /// `LocalImageGenerator.usesIdeogram4_6Schedule` decides. Resolution-Dependent Shift is skipped
+  /// exactly when this holds.
   static func usesOwnSchedule(sampler: SamplerType?, scheduler: Denoiser.Scheduler) -> Bool {
     sampler == .dDIMTrailing && scheduler == .samplerDefault
   }

@@ -134,8 +134,11 @@ struct Ideogram46Tests {
     #expect(message.hasPrefix("Ideogram 4.6 dev can't make a 240 × 1024 image: it takes each side from 256 to 8,192 pixels"))
   }
 
-  /// 4.6 is `.ideogram4` with `.kontext`; 4.0 files have no modifier.
-  @Test func ideogram46IsIdeogram4WithKontext() {
+  /// 4.6 is `.ideogram4_6`, or `.ideogram4` with `.kontext` in lists written before the engine
+  /// had it; 4.0 files have no modifier.
+  @Test func ideogram46IsItsOwnVersionOrIdeogram4WithKontext() {
+    #expect(Ideogram46.isIdeogram46(version: .ideogram4_6, modifier: .none))
+    #expect(Ideogram46.isIdeogram46(version: .ideogram4_6, modifier: .kontext))
     #expect(Ideogram46.isIdeogram46(version: .ideogram4, modifier: .kontext))
     #expect(!Ideogram46.isIdeogram46(version: .ideogram4, modifier: .none))
     #expect(!Ideogram46.isIdeogram46(version: .minimaxH3Image, modifier: .kontext))
@@ -144,10 +147,11 @@ struct Ideogram46Tests {
   /// The defaults go to 4.6 alone; 4.0 keeps MGK's catalog values, and families matched by
   /// version alone still match whatever their modifier.
   @Test func fallbackMatchesOnlyIdeogram46() throws {
-    let fallback = try #require(ModelDefaults.fallback(file: "ideogram_4.6_dev_f16.ckpt", version: .ideogram4, modifier: .kontext))
+    let fallback = try #require(ModelDefaults.fallback(file: "ideogram_4.6_dev_i8x.ckpt", version: .ideogram4_6, modifier: nil))
     #expect(fallback.steps == 12 && fallback.guidanceScale == 1 && fallback.shift == 1)
     #expect(!fallback.resolutionDependentShift && fallback.sampler == .dDIMTrailing && fallback.replacesCatalog)
     #expect(fallback.size?.width == 1024 && fallback.size?.height == 1024)
+    #expect(ModelDefaults.fallback(file: "ideogram_4.6_dev_f16.ckpt", version: .ideogram4, modifier: .kontext)?.steps == 12)
     #expect(ModelDefaults.fallback(file: "ideogram_4_f16.ckpt", version: .ideogram4, modifier: SamplerModifier.none) == nil)
     #expect(ModelDefaults.fallback(file: "ideogram_4_f16.ckpt", version: .ideogram4, modifier: nil) == nil)
     #expect(ModelDefaults.fallback(file: "h3.ckpt", version: .minimaxH3Image, modifier: .kontext)?.steps == 6)
@@ -158,8 +162,10 @@ struct Ideogram46Tests {
   /// Ideogram 4 gets 8-bit, 8-bit S, 6-bit SH and 8-bit SH copies; what stays FP16 follows
   /// the engine's tensor names (`Ideogram4.swift`).
   @Test func eightBitCopies() {
-    #expect(ModelLibrary.offeredEightBitFormats(.ideogram4, merged: false) == [.palettized, .rowwise, .rowwise6BitHadamard, .rowwise8BitHadamard])
-    #expect(!ModelLibrary.quantizes(.ideogram4, to: .rowwise4Bit))
+    for version in [ModelVersion.ideogram4, .ideogram4_6] {
+      #expect(ModelLibrary.offeredEightBitFormats(version, merged: false) == [.palettized, .rowwise, .rowwise6BitHadamard, .rowwise8BitHadamard])
+      #expect(!ModelLibrary.quantizes(version, to: .rowwise4Bit))
+    }
     func codec(_ name: String, _ shape: [Int], _ format: MOSSImporter.EightBit = .rowwise8BitHadamard) -> DynamicGraph.Store.Codec {
       MOSSImporter.ideogram4Codec(key: "__dit__[t-\(name)]", shape: TensorShape(shape), format: format)
     }

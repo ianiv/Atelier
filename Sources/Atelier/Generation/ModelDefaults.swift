@@ -34,13 +34,10 @@ nonisolated enum ModelDefaults {
     /// Matches every file of this model family instead of a file name prefix, for imports whose
     /// name is the user's.
     var version: ModelVersion?
-    /// With `version`: matches only files of that family with this modifier, for a model the
-    /// engine runs as another's version (Ideogram 4.6 dev is `.ideogram4` with `.kontext`).
-    var modifier: SamplerModifier?
 
-    func matches(file: String, version: ModelVersion?, modifier: SamplerModifier?) -> Bool {
+    func matches(file: String, version: ModelVersion?) -> Bool {
       guard let own = self.version else { return file.hasPrefix(prefix) }
-      return own == version && (self.modifier.map { $0 == modifier } ?? true)
+      return own == version
     }
   }
 
@@ -259,12 +256,12 @@ nonisolated enum ModelDefaults {
     // Ideogram 4.6 dev, imported: distilled for 12 steps without CFG (`sampler_configs.py`'s
     // `V4_6_TURBO_12`, the only preset), Euler on its logit-normal schedule
     // (`Denoiser.LogitNormalDiscretization`), which DDIM Trailing runs at Shift 1 and already moves with the
-    // image's size, so Resolution-Dependent Shift is off. Ideogram 4.0 files (no modifier) keep
-    // MGK's catalog values.
+    // image's size, so Resolution-Dependent Shift is off. Replaces the catalog's values, whose
+    // Shift 3.85 isn't this schedule. Ideogram 4.0 keeps MGK's catalog values.
     Fallback(
       prefix: "", steps: 12, guidanceScale: 1, shift: 1,
       resolutionDependentShift: false, sampler: .dDIMTrailing, size: (1024, 1024),
-      replacesCatalog: true, version: .ideogram4, modifier: .kontext),
+      replacesCatalog: true, version: .ideogram4_6),
     // LongCat-Video Avatar 1.6: 1.5's values, with the OPSD half taking the last four of the
     // eight steps as the official recipe does (`refinerStart(kickInStep: 4, steps: 8, shift: 7)`
     // is about 0.10).
@@ -341,9 +338,11 @@ nonisolated enum ModelDefaults {
     Ideogram46.isIdeogram46(model)
   }
 
-  /// The first entry of `fallbacks` for a file of this name, version and modifier.
+  /// The first entry of `fallbacks` for a file of this name, version and modifier: the modifier
+  /// tells Ideogram 4.6 dev in a list entry written as `.ideogram4` (`Ideogram46.isIdeogram46`).
   static func fallback(file: String, version: ModelVersion?, modifier: SamplerModifier?) -> Fallback? {
-    fallbacks.first { $0.matches(file: file, version: version, modifier: modifier) }
+    let version = version.map { Ideogram46.isIdeogram46(version: $0, modifier: modifier ?? .none) ? .ideogram4_6 : $0 }
+    return fallbacks.first { $0.matches(file: file, version: version) }
   }
 
   /// ConfigurationResolver is internal to MGK, so infer "not in the catalog" from MGK having

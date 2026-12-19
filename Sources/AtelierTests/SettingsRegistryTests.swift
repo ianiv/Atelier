@@ -63,8 +63,8 @@ struct SettingsRegistryTests {
     #expect(InspectorLayout.standard.isShown("emptyPictureSteps"))
   }
 
-  /// Ideogram 4.6 dev reads as "Ideogram 4" (a modifier, not a version: `isIdeogram46`): no
-  /// Guidance (no CFG), Resolution-Dependent Shift disabled on its own schedule (DDIM Trailing with
+  /// Ideogram 4.6 dev ("Ideogram 4.6", or "Ideogram 4" from a server's older list, which the
+  /// caller marks `isIdeogram46`): no Guidance (no CFG), Resolution-Dependent Shift disabled on its own schedule (DDIM Trailing with
   /// the sampler's own scheduler, which follows the size itself) and enabled on any other.
   /// Ideogram 4.0 keeps both. There's no Expand Prompt to JSON: the engine links no expander, and
   /// presets and layouts that name it drop it when they load.
@@ -72,9 +72,12 @@ struct SettingsRegistryTests {
     let guidance = try #require(SettingsRegistry.byID["guidanceScale"])
     let resolutionShift = try #require(SettingsRegistry.byID["resolutionDependentShift"])
     let ideogram40 = traits("Ideogram 4")
-    var ideogram46 = ideogram40
-    ideogram46.isIdeogram46 = true
-    #expect(ideogram46.isWithoutCFG && !ideogram40.isWithoutCFG)
+    let ideogram46 = traits("Ideogram 4.6")
+    var legacy46 = ideogram40
+    legacy46.isListedIdeogram46 = true
+    #expect(ideogram46.isIdeogram46 && !ideogram40.isIdeogram46)
+    #expect(ideogram46.isWithoutCFG && legacy46.isWithoutCFG && !ideogram40.isWithoutCFG)
+    #expect(!guidance.applies(legacy46) && resolutionShift.hasNoEffect(legacy46))
     #expect(guidance.applies(ideogram40) && !guidance.applies(ideogram46))
     #expect(resolutionShift.applies(ideogram40) && resolutionShift.applies(ideogram46))
     #expect(!resolutionShift.hasNoEffect(ideogram40) && resolutionShift.hasNoEffect(ideogram46))

@@ -39,6 +39,23 @@ struct ModelRegistryMigrationTests {
     }
   }
 
+  /// Model entries from before the engine had Ideogram 4.6 (`ideogram_4` with `kontext`) read as
+  /// `.ideogram4_6`, in Atelier's file and in Draw Things' lists, and neither file is rewritten:
+  /// older copies of Atelier still read them.
+  @Test func ideogram46EntriesReadAsTheirOwnVersionWithoutRewriting() throws {
+    try withTestFolder { folder in
+      let legacy = #"[{"name": "I46", "file": "ideogram_4.6_dev_i8xh.ckpt", "version": "ideogram_4", "modifier": "kontext", "prefix": "", "upcast_attention": false, "default_scale": 16}, {"name": "I40", "file": "ideogram_4_i8x.ckpt", "version": "ideogram_4", "prefix": "", "upcast_attention": false, "default_scale": 16}, {"name": "New", "file": "ideogram_4.6_dev_i8x.ckpt", "version": "ideogram_4.6", "modifier": "kontext", "prefix": "", "upcast_attention": false, "default_scale": 16}]"#
+      try write(#"{"format": 1, "models": \#(legacy)}"#, ModelRegistry.url(in: folder).lastPathComponent, in: folder)
+      let file = try #require(try ModelRegistry.read(folder: folder))
+      #expect(ModelRegistry.decodeModels(file.models).map { $0?.version } == [.ideogram4_6, .ideogram4, .ideogram4_6])
+      #expect(ModelRegistry.decodeModels(file.models).map { $0?.modifier } == [.kontext, nil, .kontext])
+      #expect(file.models[0]["version"] == .string("ideogram_4"))
+      #expect(text(ModelRegistry.url(in: folder)) == #"{"format": 1, "models": \#(legacy)}"#)
+      let list = try #require(ModelRegistry.parseDrawThingsList(Data(legacy.utf8)))
+      #expect(ModelRegistry.decodeModels(list).map { $0?.version } == [.ideogram4_6, .ideogram4, .ideogram4_6])
+    }
+  }
+
   @Test func runsOnceAndLaterChangesStayInDrawThingsList() throws {
     try withTestFolder { folder in
       try write(models, "custom.json", in: folder)

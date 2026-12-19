@@ -1316,7 +1316,7 @@ final class CreateModel {
       teaCache: settings.map { $0.teaCache && $0.teaCacheThreshold > 0 } ?? false)
     traits.isRef2VA = videoModel?.takesReferences == true
     if let file = selectedModel, Ideogram46.isIdeogram46(file) {
-      traits.isIdeogram46 = true
+      traits.isListedIdeogram46 = true
       traits.scheduler = settings?.scheduler ?? .samplerDefault
     }
     return traits
