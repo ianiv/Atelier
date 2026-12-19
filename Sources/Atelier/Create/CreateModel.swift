@@ -245,11 +245,13 @@ final class CreateModel {
       loras: catalog.loras.map {
         // Only its name, families and weight are read here: it lives on the server. The other
         // versions it's for and the version it was trained for come from the server, so they're
-        // checked as a file's would be.
-        ModelLibrary.LoRA(
-          name: $0.name, file: $0.file, prefix: $0.prefix, version: $0.version, size: 1, source: .atelier(URL(filePath: "/")), weight: $0.weight,
-          alsoVersions: LoRAVersions.alsoVersions(primary: $0.version, raw: $0.alsoVersions),
-          trainedFor: LoRAVersions.trainedFor(primary: $0.version, raw: $0.trainedFor))
+        // checked as a file's would be, and read as this engine takes them (`LoRAVersions.migrated`).
+        let trainedFor = LoRAVersions.trainedFor(primary: $0.version, raw: $0.trainedFor)
+        let (version, also) = LoRAVersions.migrated(
+          version: $0.version, also: LoRAVersions.alsoVersions(primary: $0.version, raw: $0.alsoVersions), trainedFor: trainedFor)
+        return ModelLibrary.LoRA(
+          name: $0.name, file: $0.file, prefix: $0.prefix, version: version, size: 1, source: .atelier(URL(filePath: "/")), weight: $0.weight,
+          alsoVersions: also, trainedFor: trainedFor)
       },
       files: catalog.files, upscalers: catalog.upscalers, features: catalog.features, vaes: catalog.vaes)
     refreshVAEOffer()

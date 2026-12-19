@@ -1783,13 +1783,14 @@ final class ModelLibrary {
   nonisolated static func loraFamilies(
     forModel family: String?, file: String?, refiner: String? = nil, refinerFile: String? = nil
   ) -> Set<String> {
-    var families = Set([family, refiner].compactMap(\.self))
+    let ideogram4 = ModelZoo.humanReadableNameForVersion(.ideogram4)
+    var families = Set(
+      [(family, file), (refiner, refinerFile)].compactMap { name, file -> String? in
+        guard name == ideogram4, let file, Ideogram46.isIdeogram46(file) else { return name }
+        return ModelZoo.humanReadableNameForVersion(.ideogram4_6)
+      })
     if families.contains(ModelZoo.humanReadableNameForVersion(.kandinsky21)) {
       families.insert(ModelZoo.humanReadableNameForVersion(.v1))
-    }
-    let ideogram4 = ModelZoo.humanReadableNameForVersion(.ideogram4)
-    for case (ideogram4?, let file?) in [(family, file), (refiner, refinerFile)] where Ideogram46.isIdeogram46(file) {
-      families.insert(ModelZoo.humanReadableNameForVersion(.ideogram4_6))
     }
     return families
   }

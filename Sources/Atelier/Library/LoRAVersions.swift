@@ -110,14 +110,26 @@ nonisolated enum LoRAVersions {
   /// for neither is also listed for `.ideogram4_6`. Only the entry in memory changes; the list
   /// keeps what it says, which older copies of Atelier still read.
   static func migrated(_ entry: Entry) -> Entry {
-    guard entry.specification.version == .ideogram4 else { return entry }
+    let (version, also) = migrated(version: entry.specification.version.rawValue, also: entry.also, trainedFor: entry.trainedFor)
+    guard let modelVersion = ModelVersion(rawValue: version) else { return entry }
     var entry = entry
-    switch entry.trainedFor {
-    case ideogram46?: entry.specification.version = .ideogram4_6
-    case nil: entry.also = alsoVersions(primary: ModelVersion.ideogram4.rawValue, raw: entry.also + [ModelVersion.ideogram4_6.rawValue])
-    default: break
-    }
+    entry.specification.version = modelVersion
+    entry.also = also
     return entry
+  }
+
+  /// `migrated` for a LoRA known by its version raw value, other versions and the version it was
+  /// trained for, already checked: a server's (`RemoteLoRAInfo`), which an older server lists as
+  /// the entries it read.
+  static func migrated(version: String, also: [String], trainedFor: String?) -> (version: String, also: [String]) {
+    guard version == ModelVersion.ideogram4.rawValue else { return (version, also) }
+    switch trainedFor {
+    case ideogram46?:
+      let version = ModelVersion.ideogram4_6.rawValue
+      return (version, alsoVersions(primary: version, raw: also))
+    case nil: return (version, alsoVersions(primary: version, raw: also + [ModelVersion.ideogram4_6.rawValue]))
+    default: return (version, also)
+    }
   }
 
   /// The family name of a `trainedForValues` value; what a model of that version offers its LoRAs

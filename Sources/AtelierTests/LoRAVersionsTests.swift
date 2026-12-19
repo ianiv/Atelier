@@ -259,6 +259,25 @@ struct LoRAVersionsTests {
     }
   }
 
+  /// A server's LoRAs, which an older server lists as the entries it read, migrate as an entry does.
+  @Test func serverLoRAsMigrateAsEntriesDo() {
+    func migrated(_ version: String, _ also: [String], _ trainedFor: String?) -> [String] {
+      let migrated = LoRAVersions.migrated(version: version, also: also, trainedFor: trainedFor)
+      return [migrated.version] + migrated.also
+    }
+    #expect(migrated(ideogram, [], nil) == [ideogram, ideogram46])
+    #expect(migrated(ideogram, [], tag40) == [ideogram])
+    #expect(migrated(ideogram, [], tag46) == [ideogram46])
+    #expect(migrated(ideogram, [ideogram46], nil) == [ideogram, ideogram46])
+    #expect(migrated(ideogram46, [], tag46) == [ideogram46])
+    #expect(migrated(h3Image, [], nil) == [h3Image])
+    for trainedFor in [nil, tag40, tag46] {
+      let specification = LoRAZoo.Specification(name: "L", file: "l.ckpt", prefix: "", version: .ideogram4)
+      let entry = LoRAVersions.migrated(LoRAVersions.Entry(specification: specification, trainedFor: trainedFor))
+      #expect([entry.specification.version.rawValue] + entry.also == migrated(ideogram, [], trainedFor))
+    }
+  }
+
   /// LoRAs as their entries decode (`LoRAVersions.migrated`): untagged ones listed for both
   /// versions, ones trained for 4.6 as 4.6's.
   @Test func familiesFollowTheVersions() {
@@ -297,7 +316,9 @@ struct LoRAVersionsTests {
     let for46 = ModelLibrary.loraFamilies(forModel: name46, file: model46)
     #expect(untagged.fits(for40) && old.fits(for40) && !new.fits(for40))
     #expect(untagged.fits(for46) && !old.fits(for46) && new.fits(for46))
-    #expect(new.fits(ModelLibrary.loraFamilies(forModel: name40, file: legacy46)))
+    let forLegacy46 = ModelLibrary.loraFamilies(forModel: name40, file: legacy46)
+    #expect(forLegacy46 == for46)
+    #expect(untagged.fits(forLegacy46) && !old.fits(forLegacy46) && new.fits(forLegacy46))
     // A refiner's version counts too.
     let fluxWith46 = ModelLibrary.loraFamilies(forModel: fluxName, file: flux, refiner: name46, refinerFile: model46)
     #expect(untagged.fits(fluxWith46) && !old.fits(fluxWith46) && new.fits(fluxWith46))
