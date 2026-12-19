@@ -211,11 +211,11 @@ final class AgentTools {
           "seed": ["type": "integer", "minimum": 0, "maximum": 4_294_967_295, "description": "Sets the seed and turns off Random, so every Generate uses it."],
           "random_seed": ["type": "boolean", "description": "true: a new seed for every Generate (the Random checkbox). false: keep the current seed."],
           "count": ["type": "integer", "description": "How many images each press of Generate makes: 1, 2, 3, 4, 6, 8, 12 or 16."],
-          "layout_editor": ["type": "boolean", "description": "Open (true) or close (false) the Layout editor, which draws a layout prompt's boxes on the canvas. Only for models that take layout prompts (FLUX.3, Ideogram 4, MOSS Image). While it's open, a new layout prompt moves the boxes on screen."],
+          "layout_editor": ["type": "boolean", "description": "Open (true) or close (false) the Layout editor, which draws a layout prompt's boxes on the canvas. Only for models that take layout prompts (FLUX.3, Ideogram 4, Ideogram 4.6 dev, MOSS Image). While it's open, a new layout prompt moves the boxes on screen."],
           "canvas_mode": ["type": "string", "enum": ["generate", "edit"], "description": "The canvas's Generate / Edit switch: Edit sends the canvas (and its mask) to the model. set_canvas_image switches to Edit."],
           "trigger_words": [
             "type": "array",
-            "description": "Turn the selected LoRAs' trigger words on or off (get_create_screen lists them). Generate puts the ones turned on in front of the prompt, except words the prompt already has, JSON prompts (Ideogram 4, MOSS Image layouts) and LoRAs for another model family. Applied after `settings`, so a LoRA added there can be included.",
+            "description": "Turn the selected LoRAs' trigger words on or off (get_create_screen lists them). Generate puts the ones turned on in front of the prompt, except words the prompt already has, JSON prompts (Ideogram 4 and 4.6, MOSS Image layouts) and LoRAs for another model family. Applied after `settings`, so a LoRA added there can be included.",
             "items": [
               "type": "object",
               "properties": [

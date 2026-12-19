@@ -15,7 +15,7 @@ While an image generates, the canvas shows a preview at each step. Click **Stop*
 
 ### Layout prompts
 
-FLUX.3, Ideogram 4 and MOSS Image can place things where you put them. With one of them picked, click **Layout** beside the prompt, above Generate:
+FLUX.3, Ideogram 4, Ideogram 4.6 dev and MOSS Image can place things where you put them. With one of them picked, click **Layout** beside the prompt, above Generate:
 
 - **Drag on the canvas** to draw a box, or click **+** in the Layout panel to add one in the middle. Drag a box to move it; the picked box has corner handles to resize it. Right-click a box, or click its trash button, to delete it.
 - In the **Layout panel**, write the **Caption** (the whole image: medium, setting, light) and, for each box, what goes in it. Make a box **Text** to give the exact words to show; MOSS also has **Character**. Ideogram adds a **Background** field. FLUX.3 cites boxes in the caption by id, such as `<object_1>`: the button beside a box adds its id to the caption.

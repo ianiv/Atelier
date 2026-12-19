@@ -7,7 +7,7 @@ Atelier is a native macOS app for generating images with local models, with an i
 What it does today:
 
 - Text to image with sensible per-model defaults, and every advanced setting one search away.
-- Layout prompts for FLUX.3, Ideogram 4 and MOSS Image: draw boxes on the canvas and say what goes in each.
+- Layout prompts for FLUX.3, Ideogram 4, Ideogram 4.6 dev and MOSS Image: draw boxes on the canvas and say what goes in each.
 - Image to image: edit an image on the canvas, outpaint by moving it in the frame, and give edit models reference images on a moodboard.
 - Video with LTX-2, MiniMax H3, Wan and the other video models the engine runs: text or an image to video, first and last frames, references, and sound (LTX and H3 make a soundtrack; H3 and LongCat take an audio file). Clips play inline and save as MP4.
 - A video editor to put clips together on a timeline: trim, split, crossfade, continue a new video from any frame, and export one MP4.
