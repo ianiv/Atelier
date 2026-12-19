@@ -276,7 +276,7 @@ struct KeepUnchangedPixelsTests {
   /// marker; one echoed back is accepted without a note.
   @MainActor @Test func agentSettings() throws {
     for (tool, model) in [("get_settings", "flux_2_klein_4b_q8p.ckpt"), ("get_create_screen", "ideogram_4.6_dev_i8xh.ckpt")] {
-      let (dump, ignored) = try AgentTools.settingsArgument(["model": model, "keepUnchangedPixels": true, "steps": 4], seeAlso: tool)
+      let (dump, ignored, _) = try AgentTools.settingsArgument(["model": model, "keepUnchangedPixels": true, "steps": 4], seeAlso: tool)
       #expect(dump["keepUnchangedPixels"] == .bool(true))
       #expect(ignored.isEmpty)
     }
@@ -285,6 +285,13 @@ struct KeepUnchangedPixelsTests {
     #expect(echoed.ignored.isEmpty)
     let unknown = try AgentTools.settingsArgument(["keepUnchangedPixels": false, "nope": 1], seeAlso: "get_settings")
     #expect(unknown.ignored == ["nope"])
+    let lone = try AgentTools.settingsArgument(["steps": 4, "width": 768], seeAlso: "get_settings")
+    #expect(lone.ignored.isEmpty)
+    #expect(lone.loneDimension == "width")
+    #expect(lone.dump["width"] == nil)
+    #expect(throws: AgentTools.ToolError.self) { try AgentTools.settingsArgument(["height": 512, "model": "m.ckpt"], seeAlso: "get_settings") }
+    let both = try AgentTools.settingsArgument(["width": 768, "height": 512], seeAlso: "get_settings")
+    #expect(both.loneDimension == nil)
 
     let output = try #require(DrawThingsJSON.encode(["keepUnchangedPixels": .bool(true)], model: nil, seed: nil))
     let fields = try JSONDecoder().decode([String: JSONValue].self, from: output)

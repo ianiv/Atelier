@@ -1131,10 +1131,11 @@ final class AgentTools {
     }
     var sizeGiven = false
     if let settings = arguments["settings"] as? [String: Any], !settings.isEmpty {
-      let (dump, ignored) = try Self.settingsArgument(settings, seeAlso: "get_settings")
+      let (dump, ignored, lone) = try Self.settingsArgument(settings, seeAlso: "get_settings")
       SettingsRegistry.apply(dump: dump, to: &configuration)
       sizeGiven = dump["width"] != nil || dump["height"] != nil
       if !ignored.isEmpty { notes.append("Ignored unknown settings: \(ignored.joined(separator: ", ")).") }
+      if let lone { notes.append(Self.loneDimensionNote(lone)) }
     }
     let width = Self.int(arguments["width"])
     let height = Self.int(arguments["height"])
@@ -1167,20 +1168,33 @@ final class AgentTools {
 
   /// Refuses a `settings` `autoencoder` that can't name a VAE file (a path, an empty name), which
   /// the setting would otherwise read as Model Default.
-  /// An agent's `settings` argument as a settings dump, and the keys in it that aren't settings
+  /// An agent's `settings` argument as a settings dump, the keys in it that aren't settings
   /// (`model` and `seed` are read as arguments of their own, and `Snapback.anyModelKey`, which
-  /// copied settings carry, is accepted without a note). The values are taken as the agent gives
-  /// them, for whatever model it names.
-  static func settingsArgument(_ settings: [String: Any], seeAlso tool: String) throws -> (dump: [String: JSONValue], ignored: [String]) {
+  /// copied settings carry, is accepted without a note), and a `width` or `height` left out because
+  /// `settings` changes the size only with both, as Paste Settings does
+  /// (`DrawThingsJSON.withoutLoneDimension`). The values are taken as the agent gives them, for
+  /// whatever model it names.
+  static func settingsArgument(_ settings: [String: Any], seeAlso tool: String) throws -> (
+    dump: [String: JSONValue], ignored: [String], loneDimension: String?
+  ) {
     try checkVAEArgument(settings)
+    let loneDimension = ["width", "height"].filter { settings[$0] != nil }
+    let lone = loneDimension.count == 1 ? loneDimension[0] : nil
     let data = try JSONSerialization.data(withJSONObject: settings)
     guard let pasted = DrawThingsJSON.decode(data) else {
+      if let lone, settings.keys.allSatisfy({ $0 == lone || $0 == "model" || $0 == "seed" || $0 == Snapback.anyModelKey }) {
+        throw ToolError(Self.loneDimensionNote(lone))
+      }
       throw ToolError("None of the keys in `settings` are settings Atelier knows. See \(tool).")
     }
     let ignored = settings.keys.filter {
-      pasted.dump[$0] == nil && $0 != "model" && $0 != "seed" && $0 != Snapback.anyModelKey
+      pasted.dump[$0] == nil && $0 != lone && $0 != "model" && $0 != "seed" && $0 != Snapback.anyModelKey
     }
-    return (pasted.dump, ignored.sorted())
+    return (pasted.dump, ignored.sorted(), lone)
+  }
+
+  static func loneDimensionNote(_ dimension: String) -> String {
+    "Ignored `\(dimension)` in `settings`, which changes the size only with both `width` and `height`; the `\(dimension)` argument sets one side."
   }
 
   private static func checkVAEArgument(_ settings: [String: Any]) throws {
@@ -1795,9 +1809,10 @@ final class AgentTools {
       throw ToolError(create.errorMessage ?? "\(model)'s settings didn't load.")
     }
     if let settings = arguments["settings"] as? [String: Any], !settings.isEmpty {
-      let (dump, ignored) = try Self.settingsArgument(settings, seeAlso: "get_create_screen")
+      let (dump, ignored, lone) = try Self.settingsArgument(settings, seeAlso: "get_create_screen")
       SettingsRegistry.apply(dump: dump, to: &configuration)
       if !ignored.isEmpty { notes.append("Ignored unknown settings: \(ignored.joined(separator: ", ")).") }
+      if let lone { notes.append(Self.loneDimensionNote(lone)) }
     }
     let width = Self.int(arguments["width"])
     let height = Self.int(arguments["height"])
