@@ -2679,19 +2679,14 @@ final class CreateModel {
   /// seed is kept for the following generations.
   func paste(_ pasted: DrawThingsJSON.Pasted, undoManager: UndoManager?) {
     if let seed = pasted.seed { self.seed = seed }
-    // A refiner-only file selects its model (`selectedModel`), whose load takes up the paste.
-    if let file = pasted.model, case let model = ModelDefaults.hiddenModelParents[file] ?? file,
-       model != selectedModel, availableModels.contains(where: { $0.file == file })
-    {
-      generateWhenLoaded = false
-      pendingPaste = (model, pasted.dump)
+    if let model = switchTarget(pasted.model) {
+      queuePaste(pasted.dump, for: model)
       selectedModel = model
       return
     }
     if isLoadingModel, let selectedModel {
       // The load under way replaces the values with what it keeps; the paste goes on top of those.
-      generateWhenLoaded = false
-      pendingPaste = (selectedModel, pasted.dump)
+      queuePaste(pasted.dump, for: selectedModel)
       return
     }
     guard let settings else { return }
@@ -2706,7 +2701,7 @@ final class CreateModel {
   /// defaults once they load. A pasted seed is kept for the following generations.
   private func applyOnDefaults(_ pasted: DrawThingsJSON.Pasted, actionName: String, undoManager: UndoManager?) {
     if let seed = pasted.seed { self.seed = seed }
-    if let model = pasted.model, model != selectedModel, availableModels.contains(where: { $0.file == model }) {
+    if let model = switchTarget(pasted.model) {
       pendingSettings = pasted.dump
       selectedModel = model
       return
@@ -2715,6 +2710,32 @@ final class CreateModel {
     SettingsRegistry.apply(dump: pasted.dump, to: &configuration)
     registerUndo(restoring: settings, undoManager, actionName: actionName)
     self.settings = configuration
+  }
+
+  /// The model pasted or loaded settings naming `file` switch to, if it's another available one. A
+  /// refiner-only file stands for its model, which is what `selectedModel` takes.
+  private func switchTarget(_ file: String?) -> String? {
+    guard let file else { return nil }
+    let model = ModelDefaults.hiddenModelParents[file] ?? file
+    guard model != selectedModel, availableModels.contains(where: { $0.file == model }) else { return nil }
+    return model
+  }
+
+  /// Leaves a paste for `model`'s load, under way or about to start, on top of what already waits
+  /// for it, as Draw Things' pastes add up (a later paste's keys win). Settings waiting in
+  /// `pendingSettings` for the load under way keep waiting, with the paste merged in, and so does
+  /// a rerun that waits for them.
+  private func queuePaste(_ dump: [String: JSONValue], for model: String) {
+    if isLoadingModel, model == selectedModel, var waiting = pendingSettings {
+      waiting.merge(dump) { $1 }
+      pendingSettings = waiting
+    } else if var waiting = pendingPaste, waiting.model == model {
+      waiting.dump.merge(dump) { $1 }
+      pendingPaste = waiting
+    } else {
+      generateWhenLoaded = false
+      pendingPaste = (model, dump)
+    }
   }
 
   /// Replaces the inspector's values as one undo step, for an agent's edits. Undo goes back to
