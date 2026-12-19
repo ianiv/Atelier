@@ -2572,7 +2572,7 @@
 			repositoryURL = "https://github.com/liuliu/dflat.git";
 			requirement = {
 				kind = revision;
-				revision = 73925e51e4f44add842177a229f9990cb13711ff;
+				revision = ebaa395e885fa150432967164b8b92815fdf9717;
 			};
 		};
 		A4CE7021663F6A67DB66A52E /* XCRemoteSwiftPackageReference "draw-things-community" */ = {
@@ -2580,7 +2580,7 @@
 			repositoryURL = "https://github.com/ianiv/draw-things-community";
 			requirement = {
 				kind = revision;
-				revision = 5adf2e1b1cc12cb122df2f8c5ac07c72fc9ae3e6;
+				revision = 4409748b08861952ba2e704c75bf5dc23832aae0;
 			};
 		};
 		FA3B96D181CC9804C2FF9474 /* XCRemoteSwiftPackageReference "flatbuffers" */ = {

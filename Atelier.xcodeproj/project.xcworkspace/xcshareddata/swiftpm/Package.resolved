@@ -6,7 +6,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ianiv/ccv.git",
       "state" : {
-        "revision" : "a38f67536db4df15b1e0f03f5737df142b769005"
+        "revision" : "41d9168e15df12f4d47153a21f7a96a245547648"
       }
     },
     {
@@ -14,7 +14,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/liuliu/dflat.git",
       "state" : {
-        "revision" : "73925e51e4f44add842177a229f9990cb13711ff"
+        "revision" : "ebaa395e885fa150432967164b8b92815fdf9717"
       }
     },
     {
@@ -22,7 +22,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ianiv/draw-things-community",
       "state" : {
-        "revision" : "5adf2e1b1cc12cb122df2f8c5ac07c72fc9ae3e6"
+        "revision" : "4409748b08861952ba2e704c75bf5dc23832aae0"
       }
     },
     {
@@ -47,7 +47,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ianiv/s4nnc.git",
       "state" : {
-        "revision" : "0e4bcb5d6e6af5183c7ec43a792cca6835b8e16c"
+        "revision" : "ac62b87dbc66c206f37686ee59547508d37c9986"
       }
     },
     {
