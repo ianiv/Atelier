@@ -259,9 +259,7 @@ nonisolated enum MOSSImporter {
             }
             continue
           }
-          // Not Tensor(from:): ccv's direct BFloat16 to Float16 conversion reads its output instead
-          // of its input, and the engine's helper (LoRALoader.swift) goes by way of Float32.
-          let fp16 = Tensor<Float16>(bfloat16SafeFrom: tensor)
+          let fp16 = Tensor<Float16>(from: tensor)
           if miniMaxH3 {
             let isMatrix = fp16.shape.filter { $0 > 1 }.count > 1
             let isSmallAdaLN =
