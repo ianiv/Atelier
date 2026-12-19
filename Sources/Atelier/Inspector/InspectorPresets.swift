@@ -78,7 +78,7 @@ struct PresetMenu: View {
         model.paste(pasted, undoManager: undoManager)
       }
       .disabled(model.settings == nil)
-      .help("Applies settings copied from Draw Things or Atelier, on top of the model's defaults.")
+      .help("Applies settings copied from Draw Things or Atelier. Only the settings the copy names change.")
       Divider()
       Button("Import Preset…") {
         fileDialogs.open = FileDialogs.Open(types: [.json]) { urls in

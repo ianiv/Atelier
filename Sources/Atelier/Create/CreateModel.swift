@@ -767,8 +767,16 @@ final class CreateModel {
     imageIsPreview && canvasFollowsRun ? livePreviewFrames : []
   }
   private var loadTask: Task<Void, Never>?
-  /// A history item's configuration dump to apply once the model's defaults finish loading.
-  private var pendingSettings: [String: JSONValue]?
+  /// A history item's configuration dump to apply on top of the model's defaults once they
+  /// finish loading. It and `pendingPaste` exclude each other: the last one set wins.
+  private var pendingSettings: [String: JSONValue]? {
+    didSet { if pendingSettings != nil { pendingPaste = nil } }
+  }
+  /// Pasted settings waiting for `model`'s load: they go on top of what an ordinary switch to it
+  /// keeps, so the paste changes only the settings it names.
+  @ObservationIgnored private var pendingPaste: (model: String, dump: [String: JSONValue])? {
+    didSet { if pendingPaste != nil { pendingSettings = nil } }
+  }
   /// The last launch's session, until the model list loads and its model and settings apply.
   private var restored: SessionState?
   /// While a slider drags, its changes share the undo step registered when the drag began.
@@ -1995,14 +2003,15 @@ final class CreateModel {
     loadCanvasImageSettings(undoManager: undoManager)
   }
 
-  /// Loads the prompts, model, seed and settings the canvas image carries, like Paste Settings
-  /// plus the prompts. The Random checkbox stays as it is.
+  /// Loads the prompts, model, seed and settings the canvas image carries: every setting it
+  /// carries on top of the model's defaults (and its default preset), after switching to its model
+  /// when that's downloaded. The Random checkbox stays as it is.
   func loadCanvasImageSettings(undoManager: UndoManager?) {
     guard let loaded = canvasImageSettings else { return }
     restorePrompts(loaded.prompt, loaded.negativePrompt, settings: loaded.pasted.dump, model: loaded.pasted.model)
     errorMessage = nil
     statusNote = nil
-    paste(loaded.pasted, undoManager: undoManager)
+    applyOnDefaults(loaded.pasted, actionName: "Load Settings from Image", undoManager: undoManager)
     if let file = loaded.pasted.model, !availableModels.contains(where: { $0.file == file }) {
       statusNote = "\(file) isn't downloaded, so its settings apply to the current model."
     }
@@ -2664,9 +2673,38 @@ final class CreateModel {
       values(for: SettingsRegistry.all.map(\.id)), model: model, seed: seed, marked: true)
   }
 
-  /// Applies pasted settings on top of the model defaults, like a preset. A pasted model that's
-  /// downloaded is switched to first; a pasted seed is kept for the following generations.
+  /// Applies pasted settings as Draw Things does: only the settings the JSON names change, the
+  /// rest stay as they are. A pasted model that's downloaded is switched to first, as an ordinary
+  /// model switch, and the pasted settings go on top of what it keeps once it loads. A pasted
+  /// seed is kept for the following generations.
   func paste(_ pasted: DrawThingsJSON.Pasted, undoManager: UndoManager?) {
+    if let seed = pasted.seed { self.seed = seed }
+    // A refiner-only file selects its model (`selectedModel`), whose load takes up the paste.
+    if let file = pasted.model, case let model = ModelDefaults.hiddenModelParents[file] ?? file,
+       model != selectedModel, availableModels.contains(where: { $0.file == file })
+    {
+      generateWhenLoaded = false
+      pendingPaste = (model, pasted.dump)
+      selectedModel = model
+      return
+    }
+    if isLoadingModel, let selectedModel {
+      // The load under way replaces the values with what it keeps; the paste goes on top of those.
+      generateWhenLoaded = false
+      pendingPaste = (selectedModel, pasted.dump)
+      return
+    }
+    guard let settings else { return }
+    var configuration = settings
+    SettingsRegistry.apply(dump: pasted.dump, to: &configuration)
+    registerUndo(restoring: settings, undoManager, actionName: "Paste Settings")
+    self.settings = configuration
+  }
+
+  /// Applies `pasted` on top of the model's defaults (and its default preset), like a preset: a
+  /// pasted model that's downloaded is switched to first, and the settings go on top of its
+  /// defaults once they load. A pasted seed is kept for the following generations.
+  private func applyOnDefaults(_ pasted: DrawThingsJSON.Pasted, actionName: String, undoManager: UndoManager?) {
     if let seed = pasted.seed { self.seed = seed }
     if let model = pasted.model, model != selectedModel, availableModels.contains(where: { $0.file == model }) {
       pendingSettings = pasted.dump
@@ -2675,7 +2713,7 @@ final class CreateModel {
     }
     guard var configuration = recommended, let settings else { return }
     SettingsRegistry.apply(dump: pasted.dump, to: &configuration)
-    registerUndo(restoring: settings, undoManager, actionName: "Paste Settings")
+    registerUndo(restoring: settings, undoManager, actionName: actionName)
     self.settings = configuration
   }
 
@@ -4810,6 +4848,7 @@ final class CreateModel {
 
   private func loadDefaults(for model: String) {
     loadTask?.cancel()
+    if pendingPaste?.model != model { pendingPaste = nil }
     isLoadingModel = true
     refreshVAEOffer()
     let backend = self.backend(for: runTarget)
@@ -4838,6 +4877,9 @@ final class CreateModel {
           settings.autoencoder = vaeAfterModelSwitch(
             current.autoencoder, from: settingsModel, to: model, recommended: recommended.autoencoder)
         }
+        if let pendingPaste, pendingPaste.model == model {
+          SettingsRegistry.apply(dump: pendingPaste.dump, to: &settings)
+        }
         self.settings = settings
         settingsModel = model
       } catch {
@@ -4846,6 +4888,7 @@ final class CreateModel {
       guard selectedModel == model else { return }
       let shouldGenerate = generateWhenLoaded && pendingSettings != nil && errorMessage == nil
       pendingSettings = nil
+      pendingPaste = nil
       generateWhenLoaded = false
       isLoadingModel = false
       let restore = pendingRestore

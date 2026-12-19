@@ -1943,6 +1943,24 @@ enum Automation {
       } else {
         check(false, "decode Draw Things sample")
       }
+      // A partial paste changes only what it names, as Draw Things' Paste does.
+      if var settings = model.settings {
+        settings.steps += 3
+        model.settings = settings
+      }
+      let partialSample = #"{"guidanceScale": 3.25, "shift": 2.5}"#
+      if let partial = DrawThingsJSON.decode(Data(partialSample.utf8), readingOlderCopies: true) {
+        let unpasted = model.values(for: SettingsRegistry.all.map(\.id))
+        model.paste(partial, undoManager: nil)
+        let pasted = model.values(for: SettingsRegistry.all.map(\.id))
+        let changed = Set(unpasted.keys.filter { unpasted[$0] != pasted[$0] })
+        let s = model.settings!
+        check(
+          changed.isSubset(of: ["guidanceScale", "shift"]) && abs(s.guidanceScale - 3.25) < 1e-4 && abs(s.shift - 2.5) < 1e-4,
+          "partial paste changes only what it names (changed: \(changed.sorted()), guidance \(s.guidanceScale), shift \(s.shift))")
+      } else {
+        check(false, "decode partial sample")
+      }
       (model.prompt, model.negativePrompt, model.seed, model.seedLocked, model.settings) = saved
 
       // ⌘↑/⌘↓ walk the recent prompts and come back to the draft.
