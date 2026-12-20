@@ -133,6 +133,12 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
     return Self.scales + (offersMax(width: width, height: height) ? [Self.maxScale] : [])
   }
 
+  /// The Upscale Image sheet's Scale segments for a `width`×`height` image with this upscaler:
+  /// `pickerScales`, 1× only for Kandinsky ImageSR, then Max when it makes a size of its own.
+  func segments(width: Int, height: Int) -> [Int] {
+    Self.pickerScales.filter { $0 != 1 || isKandinsky } + (offersMax(width: width, height: height) ? [Self.maxScale] : [])
+  }
+
   /// This with a remembered Max settled when Max isn't offered for this image: the largest scale
   /// that works, or the largest if none does.
   func resolved(width: Int, height: Int) -> ImageUpscale {
@@ -545,6 +551,76 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
       }
     }
     return nil
+  }
+
+  /// The scales `method` offers for a `width`×`height` clip where it runs: on this device
+  /// (`offeredScales`), or on `server`. What Apple's model offers depends on the device and the
+  /// size: a server's isn't asked, this device's is the best guess, and a server that differs
+  /// fails the job saying so. Kandinsky VSR's limit is the memory of the Mac that runs it: a
+  /// server's own, or none when it doesn't say (it checks when the job arrives).
+  static func offeredScales(width: Int, height: Int, method: Method, server: RemoteUpscalers?) -> [Double] {
+    if server != nil, method == .system {
+      let here = offeredScales(width: width, height: height, method: .system)
+      return here.isEmpty ? scales.map(Double.init) : here
+    }
+    if let server, method == .kandinskyVSR {
+      return offeredScales(width: width, height: height, method: .kandinskyVSR, kandinskyLimit: server.kandinskyVSRPixelLimit ?? .max)
+    }
+    return offeredScales(width: width, height: height, method: method)
+  }
+
+  /// The SeedVR2 models where it runs: `modelFiles`' (this device's models folders), or the
+  /// server's.
+  static func seedVR2Models(modelFiles: [String], server: RemoteUpscalers?) -> [(file: String, name: String)] {
+    ImageUpscale.seedVR2Models(in: server.map { $0.seedVR2 ?? [] } ?? modelFiles)
+  }
+
+  /// Why the Upscale Video and Export Video controls (`UpscaleControls`) can't upscale with these
+  /// choices where they'd run: on `server` (Run on), by what it has, or on this device
+  /// (`problem(width:height:scale:method:…)`). nil when it can.
+  static func problem(
+    width: Int, height: Int, scale: Double, method: Method, variant: FlashVSRFiles.Variant, weights: ReCaVSRFiles.Weights,
+    seedVR2Model: String, modelFiles: [String], frames: Int?, server: (name: String, upscalers: RemoteUpscalers)?,
+    kandinskyMissing: (UpscaleWeights) -> KandinskyVSRFiles.Failure?
+  ) -> String? {
+    let offered = offeredScales(width: width, height: height, method: method, server: server?.upscalers)
+    if let server {
+      if method != .kandinskyVSR, scale == twoAndAQuarter {
+        return "Only Kandinsky VSR scales by 2.25×; choose 2× or 4×."
+      }
+      if !maxMethods.contains(method), scale == maxFactor {
+        return "Kandinsky VSR and Fast have no Max; choose a scale."
+      }
+      switch method {
+      case .flashVSR:
+        guard server.upscalers.flashVSR.contains(variant) else {
+          return "\(server.name) doesn't have FlashVSR+ \(variant.title). Download it there."
+        }
+        return offered.contains(scale) ? nil : "That's too large for FlashVSR+."
+      case .system:
+        return server.upscalers.superResolution ? nil : "\(server.name) doesn't support Apple Super Resolution."
+      case .recaVSR:
+        guard (server.upscalers.recaVSR ?? []).contains(weights) else {
+          return "\(server.name) doesn't have ReCaVSR \(weights.title). Set it up there."
+        }
+        return offered.contains(scale) ? nil : "That's too large for ReCaVSR."
+      case .kandinskyVSR:
+        guard (server.upscalers.kandinskyVSR ?? []).contains(weights) else {
+          return "\(server.name) doesn't have Kandinsky VSR \(weights.title). Set it up there."
+        }
+        return offered.contains(scale) ? nil : "That's too large for Kandinsky VSR on \(server.name)."
+      case .seedVR2:
+        guard (server.upscalers.seedVR2 ?? []).contains(seedVR2Model) else {
+          return "\(server.name) doesn't have a SeedVR2 model. Add one to its models folder."
+        }
+        return offered.contains(scale) ? nil : "That's too large for SeedVR2."
+      }
+    }
+    let models = seedVR2Models(modelFiles: modelFiles, server: nil)
+    return problem(
+      width: width, height: height, scale: scale, method: method, variant: variant, weights: weights,
+      seedVR2Model: models.contains { $0.file == seedVR2Model } ? seedVR2Model : "", frames: frames,
+      kandinskyMissing: kandinskyMissing)
   }
 
   /// `samples` ([channels, samples] PCM) at `target` Hz instead of `source`; as they are when

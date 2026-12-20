@@ -3822,17 +3822,33 @@ final class CreateModel {
     variant: FlashVSRFiles.Variant = .turbo, weights: ReCaVSRFiles.Weights = .full, seedVR2Model: String = "",
     frameLimit: Int? = nil
   ) async {
-    guard item.isVideo else { return }
+    let target = runTarget
+    guard let request = await clipUpscaleRequest(
+      item, method: method, scale: scale, variant: variant, weights: weights, seedVR2Model: seedVR2Model,
+      frameLimit: frameLimit, target: target)
+    else { return }
+    statusNote = nil
+    queue.append([request], currentTensorId: history.currentTensorId, target: target, project: history.project.name)
+    runNext()
+  }
+
+  /// The request `upscale(_:method:scale:…)` queues for `item` to run on `target`, whose backend
+  /// gives the model's configuration; nil when `item` isn't a clip or there's no configuration to
+  /// start from.
+  func clipUpscaleRequest(
+    _ item: HistoryItem, method: ClipUpscale.Method, scale: Double, variant: FlashVSRFiles.Variant = .turbo,
+    weights: ReCaVSRFiles.Weights = .full, seedVR2Model: String = "", frameLimit: Int? = nil, target: JobTarget
+  ) async -> GenerationEngine.Request? {
+    guard item.isVideo else { return nil }
     let sidecar = item.sidecar
     let model = sidecar.model
     var configuration: PipelineConfiguration
-    let target = runTarget
     if let loaded = try? await backend(for: target).loadPipeline(for: model) {
       configuration = ModelDefaults.recommended(for: model, configuration: loaded)
     } else if let settings {
       configuration = settings
     } else {
-      return
+      return nil
     }
     SettingsRegistry.apply(dump: sidecar.configuration, to: &configuration)
     // Not a generation: the VAE picked for Create doesn't go with it (nor does the step's).
@@ -3851,9 +3867,7 @@ final class CreateModel {
       variant: method == .flashVSR ? variant : nil,
       weights: method == .recaVSR || method == .kandinskyVSR ? weights : nil, fractionalScale: split.fractionalScale,
       seedVR2Model: method == .seedVR2 ? seedVR2Model : nil)
-    statusNote = nil
-    queue.append([request], currentTensorId: history.currentTensorId, target: target, project: history.project.name)
-    runNext()
+    return request
   }
 
   /// Upscale… on the canvas image is choosing how.
@@ -3867,16 +3881,32 @@ final class CreateModel {
 
   /// Queues upscaling the canvas image. The result is a new History entry after it.
   func upscaleCanvasImage(_ upscale: ImageUpscale) {
-    // A sketch with its strokes (it has no item: it's an entry, so the image goes in as one from outside).
-    guard canUpscaleCanvasImage, let image = canvasExportImage else { return }
-    self.upscale(image: image, item: imageItem, as: upscale)
+    guard let source = canvasUpscaleSource else { return }
+    self.upscale(image: source.image, item: source.item, as: upscale)
+  }
+
+  /// What Upscale… on the canvas image upscales: the image as it leaves the canvas, and its step
+  /// when it's a saved image. A sketch comes with its strokes and no item: it's an entry, so the
+  /// image goes in as one from outside. Nil when Upscale… is off (`canUpscaleCanvasImage`).
+  var canvasUpscaleSource: (image: CGImage, item: HistoryItem?)? {
+    guard canUpscaleCanvasImage, let image = canvasExportImage else { return nil }
+    return (image, imageItem)
   }
 
   /// Queues upscaling `image`, which is `item` when it's a saved image; a frame of a video or an
   /// imported image has no settings of its own to carry, and goes after the current step.
   func upscale(image: CGImage, item: HistoryItem?, as upscale: ImageUpscale) {
+    guard let request = imageUpscaleRequest(image: image, item: item, as: upscale) else { return }
+    statusNote = nil
+    queue.append([request], currentTensorId: history.currentTensorId, target: .local, project: history.project.name)
+    runNext()
+  }
+
+  /// The request `upscale(image:item:as:)` queues, which always runs on this device; nil when
+  /// there are no settings or model to start from.
+  func imageUpscaleRequest(image: CGImage, item: HistoryItem?, as upscale: ImageUpscale) -> GenerationEngine.Request? {
     let source = item?.isVideo == true ? nil : item
-    guard var configuration = settings, let model = source?.sidecar.model ?? selectedModel else { return }
+    guard var configuration = settings, let model = source?.sidecar.model ?? selectedModel else { return nil }
     if let source { SettingsRegistry.apply(dump: source.sidecar.configuration, to: &configuration) }
     // Not a generation: the VAE picked for Create doesn't go with it (nor does the step's).
     configuration.autoencoder = nil
@@ -3891,9 +3921,7 @@ final class CreateModel {
     request.canvasTensorId = source?.tensorId
     request.parentTensorId = source.map(HistoryStore.tip(of:))
     request.imageUpscale = upscale
-    statusNote = nil
-    queue.append([request], currentTensorId: history.currentTensorId, target: .local, project: history.project.name)
-    runNext()
+    return request
   }
 
   // MARK: - Match Colors to Original

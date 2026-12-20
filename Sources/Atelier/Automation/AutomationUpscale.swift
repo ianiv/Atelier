@@ -942,6 +942,284 @@ extension Automation {
     try? manager.removeItem(at: root)
     return failed
   }
+  /// Checks the `upscale` agent tool (through `AgentTools`, as an agent calls it) with the queue
+  /// paused, so no upscale runs: on a made-up image step and a two-frame clip it adds to the
+  /// project, each call queues the job the Upscale Image or Upscale Video sheet queues for the
+  /// same choices (the request `CreateModel.imageUpscaleRequest` / `clipUpscaleRequest` builds:
+  /// upscaler, scale, options, source step, size, model, project and where it runs), and
+  /// cancel_job takes it off the queue. ESRGAN, FlashVSR+, ReCaVSR and SeedVR2 are queued when
+  /// their files are in the models folders and refused with the sheet's reason when they aren't;
+  /// Kandinsky ImageSR and VSR read an empty temporary folder, so they're refused as missing,
+  /// with the note that the tool downloads nothing. The canvas is the source without
+  /// history_step: its image, or the clip playing there. Refused too: a scale the sheet doesn't
+  /// offer, an option for another upscaler, ESRGAN for a video and ReCaVSR for an image. Prints
+  /// PASS/FAIL lines.
+  ///
+  /// `--run` then upscales the image with Apple Super Resolution for real, at the first scale it
+  /// takes on this Mac, waiting for the answer: a step that size after the source.
+  ///
+  ///   Atelier --agent-upscale-check --project NAME [--run] [--quit]
+  ///
+  /// Always pass a scratch `--project`: it adds steps to it. The queue's pause is put back, and
+  /// no weights are read or downloaded.
+  static func agentUpscaleCheck(_ model: CreateModel, presets: PresetStore) {
+    let args = CommandLine.arguments
+    Task { @MainActor in
+      var failures = 0
+      func check(_ ok: Bool, _ message: String) {
+        if !ok { failures += 1 }
+        print("\(ok ? "PASS" : "FAIL") \(message)")
+        fflush(stdout)
+      }
+      let wasPaused = model.queue.isPaused
+      let empty = FileManager.default.temporaryDirectory.appending(path: "atelier-agent-upscale-\(UUID().uuidString)", directoryHint: .isDirectory)
+      @MainActor func finish() {
+        model.queue.isPaused = wasPaused
+        KandinskyImageSRFiles.folderForChecks = nil
+        KandinskyVSRFiles.folderForChecks = nil
+        try? FileManager.default.removeItem(at: empty)
+        print(failures == 0 ? "agent upscale check: all passed" : "agent upscale check: \(failures) failed")
+        fflush(stdout)
+        if args.contains("--quit") { AppLifecycle.quit() }
+      }
+      while !model.history.isLoaded || model.settings == nil || model.isBusy {
+        try? await Task.sleep(for: .milliseconds(100))
+      }
+      guard let settings = model.settings else { return finish() }
+      model.queue.isPaused = true
+      try? FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+      KandinskyImageSRFiles.folderForChecks = empty
+      KandinskyVSRFiles.folderForChecks = empty
+      let history = model.history
+      let projectName = history.project.name
+
+      // A gradient image and a two-frame clip of it, by a made-up model, so nothing loads one.
+      let side = 256
+      var pixels = [UInt8]()
+      for y in 0..<side {
+        for x in 0..<side { pixels += [UInt8(x), UInt8(y), UInt8((x + y) / 2)] }
+      }
+      guard let picture = Snapback.cgImage(rgb: pixels, width: side, height: side), let tensor = ImageTensor.tensor(from: picture) else {
+        check(false, "the check's image couldn't be made")
+        return finish()
+      }
+      var configuration = settings
+      configuration.width = side
+      configuration.height = side
+      configuration.upscaler = nil
+      let modelFile = "agent-upscale-check.ckpt"
+      let request = GenerationEngine.Request(
+        model: modelFile, prompt: "agent upscale check: a gradient", negativePrompt: "", seed: 7, configuration: configuration)
+      let image: HistoryItem, clip: HistoryItem
+      do {
+        image = try await history.save(GenerationEngine.Output(frames: [tensor]), request: request, startedAt: Date(), finishedAt: Date())
+        var frames = GenerationEngine.Output(frames: [tensor, tensor])
+        frames.framesPerSecond = 8
+        clip = try await history.save(frames, request: request, startedAt: Date(), finishedAt: Date())
+      } catch {
+        check(false, "saving the check's steps: \(error.localizedDescription)")
+        return finish()
+      }
+      await history.reload()
+      guard let image = history.item(tensorId: image.tensorId), let clip = history.item(tensorId: clip.tensorId) else {
+        check(false, "the check's steps are in History")
+        return finish()
+      }
+      print("project \(projectName): image \(image.tensorId), clip \(clip.tensorId)")
+
+      let tools = AgentTools(create: model, presets: presets)
+      @MainActor func call(_ tool: String, _ arguments: [String: Any]) async throws -> [String: Any] {
+        let result = try await tools.call(tool, arguments: arguments) { _ in }
+        if let structured = result["structuredContent"] as? [String: Any] { return structured }
+        let text = (result["content"] as? [[String: Any]])?.first?["text"] as? String ?? "{}"
+        return (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any] ?? [:]
+      }
+      /// Calls upscale in the background and returns the job it queued, once it's waiting.
+      @MainActor func queued(_ arguments: [String: Any], _ what: String) async -> (job: JobQueue.Job, id: String)? {
+        var arguments = arguments
+        arguments["background"] = true
+        do {
+          let answer = try await call("upscale", arguments)
+          guard let id = answer["job_id"] as? String else {
+            check(false, "\(what): upscale answers with a job_id (\(answer))")
+            return nil
+          }
+          for _ in 0..<200 {
+            if let job = model.queue.waiting.first(where: { $0.request?.agentJobID == id }) { return (job, id) }
+            try? await Task.sleep(for: .milliseconds(50))
+          }
+          check(false, "\(what): job \(id) joins the queue")
+        } catch {
+          check(false, "\(what): upscale fails: \(error.localizedDescription)")
+        }
+        return nil
+      }
+      /// cancel_job takes `id` off the queue, and get_job then says it was cancelled.
+      @MainActor func cancelled(_ id: String, _ what: String) async {
+        _ = try? await call("cancel_job", ["job_id": id])
+        var gone = false
+        for _ in 0..<100 {
+          gone = !model.queue.waiting.contains { $0.request?.agentJobID == id }
+          if gone { break }
+          try? await Task.sleep(for: .milliseconds(50))
+        }
+        let status = (try? await call("get_job", ["job_id": id, "wait_seconds": 5])).map { "\($0)" } ?? "cancelled"
+        check(gone && status == "cancelled", "\(what): cancel_job takes it off the queue")
+      }
+      @MainActor func refused(_ arguments: [String: Any], _ hint: String, _ what: String) async {
+        do {
+          let answer = try await call("upscale", arguments)
+          check(false, "\(what): upscale should refuse (\(answer))")
+          if let id = answer["job_id"] as? String { _ = try? await call("cancel_job", ["job_id": id]) }
+        } catch {
+          check(error.localizedDescription.contains(hint), "\(what): refused (“\(error.localizedDescription)”)")
+        }
+      }
+      /// An image job: the request the sheet's path builds for the same source and choice.
+      @MainActor func imageJob(
+        _ arguments: [String: Any], _ upscale: ImageUpscale, source: HistoryItem, picture: CGImage, _ what: String
+      ) async {
+        guard let (job, id) = await queued(arguments, what), let queuedRequest = job.request else { return }
+        let sheet = model.imageUpscaleRequest(image: picture, item: source, as: upscale)
+        let size = upscale.outputSize(width: picture.width, height: picture.height)
+        check(
+          queuedRequest.imageUpscale == upscale && sheet?.imageUpscale == upscale
+            && queuedRequest.canvasTensorId == source.tensorId && queuedRequest.canvasIsImported == false
+            && queuedRequest.parentTensorId == HistoryStore.tip(of: source) && queuedRequest.parentTensorId == sheet?.parentTensorId
+            && queuedRequest.model == modelFile && queuedRequest.seed == sheet?.seed && queuedRequest.prompt == sheet?.prompt
+            && queuedRequest.configuration.width == size.width && queuedRequest.configuration.height == size.height
+            && queuedRequest.canvas?.width == picture.width && queuedRequest.upscale == nil
+            && job.project == projectName && job.target == .local && job.fromAgent,
+          "\(what): queues \(upscale.upscaler) at \(upscale.scale == ImageUpscale.maxScale ? "Max" : "\(upscale.scale)×") of step_id \(source.tensorId), \(size.width) × \(size.height), on this Mac in \(projectName)")
+        await cancelled(id, what)
+      }
+      /// A clip job, likewise.
+      @MainActor func clipJob(_ arguments: [String: Any], _ choice: UpscaleArguments.ClipChoice, _ what: String) async {
+        guard let (job, id) = await queued(arguments, what), let queuedRequest = job.request else { return }
+        let target = model.runTarget
+        let sheet = await model.clipUpscaleRequest(
+          clip, method: choice.method, scale: choice.scale, variant: choice.variant, weights: choice.weights,
+          seedVR2Model: choice.seedVR2Model, target: target)
+        let size = ClipUpscale.outputSize(width: side, height: side, scale: choice.scale, method: choice.method)
+        check(
+          queuedRequest.upscale != nil && queuedRequest.upscale == sheet?.upscale && queuedRequest.upscale?.sourceTensorId == clip.tensorId
+            && queuedRequest.upscale?.method == choice.method && queuedRequest.upscale?.factor == (choice.scale == ClipUpscale.maxFactor ? 0 : choice.scale)
+            && queuedRequest.parentTensorId == HistoryStore.tip(of: clip) && queuedRequest.imageUpscale == nil
+            && queuedRequest.configuration.width == size.width && queuedRequest.configuration.height == size.height
+            && job.project == projectName && job.target == target && job.fromAgent,
+          "\(what): queues \(queuedRequest.upscale.map { "\($0)" } ?? "nothing") of step_id \(clip.tensorId), \(size.width) × \(size.height)")
+        await cancelled(id, what)
+      }
+
+      // Images, by step_id. Apple's scales are this Mac's.
+      let imageStep: [String: Any] = ["history_step_id": image.tensorId]
+      func with(_ base: [String: Any], _ more: [String: Any]) -> [String: Any] { base.merging(more) { _, new in new } }
+      let appleImage = SystemSuperResolution.scaleFactors(width: side, height: side, input: .image).first
+      let appleClip = SystemSuperResolution.scaleFactors(width: side, height: side).first.map(Double.init)
+      if let appleImage {
+        await imageJob(
+          with(imageStep, ["method": "apple_super_resolution", "scale": appleImage]), ImageUpscale(upscaler: .video(.system, nil), scale: appleImage),
+          source: image, picture: picture, "Apple Super Resolution on an image")
+      } else {
+        await refused(with(imageStep, ["method": "apple_super_resolution"]), "Apple Super Resolution", "Apple Super Resolution where it isn't offered")
+      }
+      if let first = ImageUpscale.installed.first?.file {
+        await imageJob(with(imageStep, ["method": "esrgan"]), ImageUpscale(upscaler: .model(first), scale: 4), source: image, picture: picture, "ESRGAN, the first model, 4× by default")
+      } else {
+        await refused(with(imageStep, ["method": "esrgan"]), "no ESRGAN upscaler", "ESRGAN with none installed")
+      }
+      if !ImageUpscale.installed.isEmpty {
+        await refused(with(imageStep, ["method": "esrgan", "model": "not-an-upscaler.ckpt"]), "isn't one of the ESRGAN upscalers", "an unknown ESRGAN model")
+      }
+      if let seedVR2 = ImageUpscale.seedVR2Models(in: model.modelFiles).first?.file {
+        await imageJob(
+          with(imageStep, ["method": "seedvr2", "scale": "max"]), ImageUpscale(upscaler: .seedVR2(seedVR2), scale: ImageUpscale.maxScale),
+          source: image, picture: picture, "SeedVR2 at Max")
+      } else {
+        await refused(with(imageStep, ["method": "seedvr2"]), "no SeedVR2 model", "SeedVR2 with none installed")
+      }
+      if FlashVSRFiles.installed(.base) != nil {
+        await imageJob(
+          with(imageStep, ["method": "flashvsr", "variant": "base", "scale": 2]), ImageUpscale(upscaler: .video(.flashVSR, .base), scale: 2),
+          source: image, picture: picture, "FlashVSR+ Base on an image")
+      } else {
+        await refused(with(imageStep, ["method": "flashvsr", "variant": "base", "scale": 2]), "isn't downloaded yet." + UpscaleArguments.setUpHint, "FlashVSR+ Base not downloaded")
+      }
+      await refused(
+        with(imageStep, ["method": "kandinsky", "scale": 1, "creativity": 6]),
+        KandinskyImageSRFiles.Failure.missing.localizedDescription + UpscaleArguments.setUpHint, "Kandinsky ImageSR without its files")
+      await refused(with(imageStep, ["method": "esrgan", "scale": 1]), "scales by 2, 4", "1× for ESRGAN")
+      await refused(with(imageStep, ["method": "apple_super_resolution", "variant": "base"]), "`variant`", "a FlashVSR+ variant for Apple's")
+      await refused(with(imageStep, ["method": "recavsr"]), "ReCaVSR upscales videos", "ReCaVSR for an image")
+
+      // The clip, by step_id.
+      let clipStep: [String: Any] = ["history_step_id": clip.tensorId]
+      if let appleClip {
+        await clipJob(with(clipStep, ["method": "apple_super_resolution"]), .init(method: .system, scale: appleClip), "Apple Super Resolution on a clip, the sheet's scale by default")
+      }
+      if FlashVSRFiles.installed(.base) != nil {
+        await clipJob(with(clipStep, ["method": "flashvsr", "variant": "base", "scale": 4]), .init(method: .flashVSR, scale: 4, variant: .base), "FlashVSR+ Base 4× on a clip")
+      } else {
+        await refused(with(clipStep, ["method": "flashvsr", "variant": "base"]), "Download FlashVSR+ Base to use Quality." + UpscaleArguments.setUpHint, "FlashVSR+ Base not downloaded")
+      }
+      if ReCaVSRFiles.missing(.eightBit, in: ReCaVSRFiles.folder) == nil {
+        await clipJob(with(clipStep, ["method": "recavsr", "weights": "8bit", "scale": "max"]), .init(method: .recaVSR, scale: ClipUpscale.maxFactor, weights: .eightBit), "ReCaVSR 8-bit at Max")
+      } else {
+        await refused(with(clipStep, ["method": "recavsr", "weights": "8bit"]), UpscaleArguments.setUpHint, "ReCaVSR 8-bit not set up")
+      }
+      if let seedVR2 = ImageUpscale.seedVR2Models(in: model.modelFiles).first?.file {
+        await clipJob(with(clipStep, ["method": "seedvr2", "model": seedVR2]), .init(method: .seedVR2, scale: 2, seedVR2Model: seedVR2), "SeedVR2 on a clip")
+      } else {
+        await refused(with(clipStep, ["method": "seedvr2"]), "Add a SeedVR2 model", "SeedVR2 on a clip with none installed")
+      }
+      await refused(
+        with(clipStep, ["method": "kandinsky", "scale": 2.25, "weights": "8bit"]),
+        (KandinskyVSRFiles.missing(.eightBit, in: empty)?.localizedDescription ?? "?") + UpscaleArguments.setUpHint, "Kandinsky VSR 8-bit without its files")
+      await refused(with(clipStep, ["method": "apple_super_resolution", "scale": 2.25]), "Only Kandinsky VSR scales by 2.25×", "2.25× for Apple's")
+      await refused(with(clipStep, ["method": "esrgan"]), "not videos", "ESRGAN for a clip")
+      await refused(with(clipStep, ["method": "kandinsky", "creativity": 3]), "`creativity`", "creativity for a clip")
+
+      // The canvas: its image, then the clip playing there.
+      model.show(image)
+      for _ in 0..<100 where !(model.imageItem?.tensorId == image.tensorId && model.image != nil && !model.isLoadingCanvasImage) {
+        try? await Task.sleep(for: .milliseconds(100))
+      }
+      if let canvas = model.canvasUpscaleSource, canvas.item?.tensorId == image.tensorId {
+        await imageJob(["method": "esrgan", "scale": 2], ImageUpscale(upscaler: .model(ImageUpscale.installed.first?.file ?? ""), scale: 2), source: image, picture: canvas.image, "the canvas image")
+      } else {
+        check(false, "the canvas shows the image")
+      }
+      model.show(clip)
+      for _ in 0..<100 where model.canvasClip?.tensorId != clip.tensorId {
+        try? await Task.sleep(for: .milliseconds(100))
+      }
+      if model.canvasClip?.tensorId == clip.tensorId {
+        await clipJob(["method": "seedvr2", "scale": "max"], .init(method: .seedVR2, scale: ClipUpscale.maxFactor, seedVR2Model: ImageUpscale.seedVR2Models(in: model.modelFiles).first?.file ?? ""), "the clip on the canvas")
+      } else {
+        check(false, "the canvas plays the clip")
+      }
+      check(!model.queue.waiting.contains { $0.fromAgent }, "nothing the check queued is left waiting")
+
+      if args.contains("--run"), let appleImage {
+        model.queue.isPaused = false
+        do {
+          let answer = try await call("upscale", with(imageStep, ["method": "apple_super_resolution", "scale": appleImage]))
+          let made = (answer["step_id"] as? NSNumber).flatMap { history.item(tensorId: $0.int64Value) }
+          check(
+            made?.sidecar.width == appleImage * side && made?.sidecar.height == appleImage * side && answer["width"] as? Int == appleImage * side
+              && (answer["source_step_id"] as? NSNumber)?.int64Value == image.tensorId && answer["method"] as? String == "apple_super_resolution"
+              && answer["project"] as? String == projectName && answer["job_id"] != nil,
+            "Apple Super Resolution runs: \(answer)")
+          if let made, let upscaled = await history.image(for: made) {
+            check(upscaled.width == appleImage * side && upscaled.height == appleImage * side, "its image is \(upscaled.width) × \(upscaled.height)")
+          }
+        } catch {
+          check(false, "Apple Super Resolution runs: \(error.localizedDescription)")
+        }
+      }
+      finish()
+    }
+  }
 }
 
 #endif

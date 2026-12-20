@@ -158,7 +158,7 @@ enum Automation {
       "--show", "--resize-bench", "--inspector-check", "--library-check", "--project-check",
       "--reuse", "--generate", "--ux-check", "--edit-input-check", "--refine-check", "--agent-canvas-check", "--agent-net-check", "--agent-skills-check",
       "--automask-check", "--queue-check",
-      "--timeline-check", "--upscale-check", "--timeline-export-check", "--flashvsr-check", "--recavsr-check", "--kandinsky-image-check", "--kandinsky-video-check",
+      "--timeline-check", "--upscale-check", "--agent-upscale-check", "--timeline-export-check", "--flashvsr-check", "--recavsr-check", "--kandinsky-image-check", "--kandinsky-video-check",
       "--model-folders-check", "--styles-check", "--use-settings-style-check", "--cleanup-check", "--engine-check", "--playback-check",
       "--remote-check", "--remote-net-check", "--remote-shots", "--remote-url-check", "--remote-tailnet-check",
       "--catalog-retry-check", "--model-move-check", "--library-batch-check", "--add-folder-check", "--registry-check", "--hf-link-check", "--color-match-check", "--keep-unchanged-check", "--depth-check", "--vae-check", "--merge-lora-check", "--canvas-clip-check",
@@ -401,6 +401,10 @@ enum Automation {
     }
     if args.contains("--upscale-check") {
       upscaleCheck(model)
+      return
+    }
+    if args.contains("--agent-upscale-check") {
+      agentUpscaleCheck(model, presets: presets)
       return
     }
     if args.contains("--depth-check") {

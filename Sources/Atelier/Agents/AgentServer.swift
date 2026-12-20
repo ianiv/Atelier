@@ -252,7 +252,9 @@ final class AgentServer {
     matching a reference photo's colors and grain), use edit_image_look, with \
     list_grain_profiles and measure_reference; crop_image crops and heal_image removes spots and \
     blemishes, copying from a source point you pick beside each. extract_depth_map makes an \
-    image's depth map (near white) as a new step, for a depth control's input. Coordinates are always the image's own pixels from its top left. \
+    image's depth map (near white) as a new step, for a depth control's input. upscale \
+    upscales an image or a video as Upscale… does (ESRGAN, FlashVSR+, Apple Super Resolution, \
+    ReCaVSR, Kandinsky or SeedVR2). Coordinates are always the image's own pixels from its top left. \
     History steps have numbers, but sibling branches share them and deletes renumber them: \
     every answer naming a step also gives its step_id, which names it for good; pass that as \
     history_step_id (any step argument's name plus _id) to be sure of the step. \

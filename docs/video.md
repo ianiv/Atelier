@@ -129,7 +129,7 @@ Videos are stored in the project the way Draw Things stores them: one step per f
 
 ## Upscaling videos
 
-To make a larger, sharper copy of a video, right-click it in History and choose **Upscale…**, click **Upscale…** in its detail panel, or, while it plays on the canvas, Control-click the canvas and choose **Upscale…**. Pick a method and a scale; the sheet shows the size it will make.
+To make a larger, sharper copy of a video, right-click it in History and choose **Upscale…**, click **Upscale…** in its detail panel, or, while it plays on the canvas, Control-click the canvas and choose **Upscale…**. Pick a method and a scale; the sheet shows the size it will make. Agents can queue the same upscale with the `upscale` tool (see [MCP.md](../MCP.md)).
 
 Quality, ReCaVSR and SeedVR2 also offer **Max**: the largest size each makes in the video's shape (a 1280×720 video becomes 1792×1024 with Quality, 1920×1088 with ReCaVSR or SeedVR2), for a video that 2× would make too large for them. Max is offered when it's larger than the video and than the other scales; Kandinsky and Fast scale only by their set amounts.
 

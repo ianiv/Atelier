@@ -75,7 +75,7 @@ final class AgentTools {
     /// Whether answers name it by what it does (`label`) rather than a prompt.
     var isLabelled: Bool {
       tool == "match_colors" || tool == "edit_image_look" || tool == "crop_image" || tool == "heal_image" || tool == "extract_depth_map"
-        || tool == "keep_unchanged_pixels"
+        || tool == "keep_unchanged_pixels" || tool == "upscale"
     }
 
     var status: String {
@@ -102,7 +102,7 @@ final class AgentTools {
   let presets: PresetStore
   /// What an agent's run is doing, for the Agents settings tab.
   private(set) var activity: String?
-  private(set) var lastResult: String?
+  var lastResult: String?
   /// Jobs by id; finished ones are kept for an hour, at most `AgentTasks.finishedLimit` of them.
   @ObservationIgnored private var jobs: [String: Job] = [:]
 
@@ -110,6 +110,7 @@ final class AgentTools {
   /// ones that answer a client declaring the Tasks extension with a task.
   static let jobTools: Set<String> = [
     "generate", "edit_image", "match_colors", "keep_unchanged_pixels", "extract_depth_map", "edit_image_look", "crop_image", "heal_image",
+    "upscale",
   ]
 
   /// The Edit screen's profile library when the app hands it over (`grainProfiles`).
@@ -128,8 +129,10 @@ final class AgentTools {
 
   /// Every tool, as tools/list gives them: the ones here, then the canvas edit tools
   /// (`AgentToolsCanvasEdit.swift`), edit_image, crop_image and heal_image
-  /// (`AgentToolsEditImage.swift`) and rate_image (`AgentToolsRating.swift`).
-  static let definitions: [[String: Any]] = baseDefinitions + canvasEditDefinitions + [editImageDefinition, cropImageDefinition, healImageDefinition, rateImageDefinition]
+  /// (`AgentToolsEditImage.swift`), rate_image (`AgentToolsRating.swift`) and upscale
+  /// (`AgentToolsUpscale.swift`).
+  static let definitions: [[String: Any]] =
+    baseDefinitions + canvasEditDefinitions + [editImageDefinition, cropImageDefinition, healImageDefinition, rateImageDefinition, upscaleDefinition]
 
   private static let baseDefinitions: [[String: Any]] = [
     [
@@ -714,8 +717,8 @@ final class AgentTools {
       "name": "get_job",
       "title": "Get job",
       "description": """
-        Checks on a generate, edit_image, match_colors, keep_unchanged_pixels, extract_depth_map, edit_image_look, crop_image or \
-        heal_image job. \
+        Checks on a generate, edit_image, match_colors, keep_unchanged_pixels, extract_depth_map, edit_image_look, crop_image, \
+        heal_image or upscale job. \
         Until it ends it answers with its status (waiting: queued behind other runs; running, with step and total); once \
         done, with everything the job's tool returns (for generate and edit_image text, image and structured result); \
         a failed or cancelled job answers with its error. Waits up to wait_seconds for it to finish first, so calling it \
@@ -734,14 +737,14 @@ final class AgentTools {
     [
       "name": "list_jobs",
       "title": "List jobs",
-      "description": "Lists generate, edit_image, match_colors, keep_unchanged_pixels, extract_depth_map, edit_image_look, crop_image and heal_image jobs from the last hour, newest first: job_id, tool, status (waiting, running, done, failed or cancelled), progress, elapsed time and prompt (label for the tools other than generate and edit_image). A call that timed out, was cancelled or lost its connection keeps running and shows here.",
+      "description": "Lists generate, edit_image, match_colors, keep_unchanged_pixels, extract_depth_map, edit_image_look, crop_image, heal_image and upscale jobs from the last hour, newest first: job_id, tool, status (waiting, running, done, failed or cancelled), progress, elapsed time and prompt (label for the tools other than generate and edit_image). A call that timed out, was cancelled or lost its connection keeps running and shows here.",
       "inputSchema": ["type": "object", "properties": [String: Any]()],
       "annotations": ["readOnlyHint": true],
     ],
     [
       "name": "cancel_job",
       "title": "Cancel job",
-      "description": "Stops a generate, edit_image, match_colors, keep_unchanged_pixels, extract_depth_map, edit_image_look, crop_image or heal_image job, like Cancel in Atelier's Queue: a waiting job leaves the queue and a running one stops.",
+      "description": "Stops a generate, edit_image, match_colors, keep_unchanged_pixels, extract_depth_map, edit_image_look, crop_image, heal_image or upscale job, like Cancel in Atelier's Queue: a waiting job leaves the queue and a running one stops.",
       "inputSchema": [
         "type": "object",
         "required": ["job_id"],
@@ -795,6 +798,7 @@ final class AgentTools {
     case "edit_image_look": return try await editImageLook(arguments, progress: progress)
     case "crop_image": return try await cropImage(arguments, progress: progress)
     case "heal_image": return try await healImage(arguments, progress: progress)
+    case "upscale": return try await upscale(arguments, progress: progress)
     case "list_grain_profiles": return try Self.textResult(json: listGrainProfiles())
     case "list_skills": return try Self.textResult(json: await listSkills())
     case "read_skill": return try await readSkill(arguments)

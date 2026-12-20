@@ -68,7 +68,7 @@ struct ImageUpscaleSheet: View {
 
   /// The scale the sheet starts at, and what a 1× falls back to when an upscaler other than
   /// Kandinsky ImageSR is chosen.
-  static let defaultScale = 4
+  nonisolated static let defaultScale = 4
 
   init(width: Int, height: Int) {
     self.width = width
@@ -192,9 +192,7 @@ struct ImageUpscaleSheet: View {
     let kandinskyBusy = kandinsky.downloading || kandinsky.copying != nil
     let problem = upscale.problem(width: width, height: height) { kandinsky.missing[$0] }
     let sizeText = "\(width) × \(height) → " + (problem != nil ? "—" : "\(size.width) × \(size.height)")
-    let segments: [Int] =
-      ImageUpscale.pickerScales.filter { $0 != 1 || kandinskyWeights != nil }
-        + (upscale.offersMax(width: width, height: height) ? [ImageUpscale.maxScale] : [])
+    let segments = upscale.segments(width: width, height: height)
     let kandinskyNote: String? =
       kandinsky.downloading
         ? "Downloading Kandinsky ImageSR… \(Int(kandinsky.fraction * 100))%"
@@ -464,19 +462,7 @@ struct UpscaleControls: View {
 
   /// The scales the chosen method can do at this size.
   private var scales: [Double] {
-    // What Apple's model offers depends on the device and the size. A server's isn't asked; this
-    // device's is the best guess, and a server that differs fails the job saying so.
-    if server != nil, method == .system {
-      let here = ClipUpscale.offeredScales(width: width, height: height, method: .system)
-      return here.isEmpty ? ClipUpscale.scales.map(Double.init) : here
-    }
-    // Kandinsky VSR's limit is the memory of the Mac that runs it: a server's own, or none when
-    // it doesn't say (it checks when the job arrives).
-    if let server, method == .kandinskyVSR {
-      return ClipUpscale.offeredScales(
-        width: width, height: height, method: .kandinskyVSR, kandinskyLimit: server.upscalers.kandinskyVSRPixelLimit ?? .max)
-    }
-    return method.map { ClipUpscale.offeredScales(width: width, height: height, method: $0) } ?? []
+    method.map { ClipUpscale.offeredScales(width: width, height: height, method: $0, server: server?.upscalers) } ?? []
   }
 
   /// The Scale picker's segments: the method's scales, and always ×2.25, which only Kandinsky VSR
@@ -489,7 +475,7 @@ struct UpscaleControls: View {
 
   /// The SeedVR2 models where it would run: this device's, or the server's.
   private var seedVR2Models: [(file: String, name: String)] {
-    ImageUpscale.seedVR2Models(in: server.map { $0.upscalers.seedVR2 ?? [] } ?? modelFiles)
+    ClipUpscale.seedVR2Models(modelFiles: modelFiles, server: server?.upscalers)
   }
 
   /// An iPad doesn't run ReCaVSR or Kandinsky VSR; it can send them to a paired Mac that has them.
@@ -499,42 +485,10 @@ struct UpscaleControls: View {
   /// Why it can't upscale with these choices; nil when it can (or isn't upscaling).
   var problem: String? {
     guard let method else { return nil }
-    if let server {
-      if method != .kandinskyVSR, scale == ClipUpscale.twoAndAQuarter {
-        return "Only Kandinsky VSR scales by 2.25×; choose 2× or 4×."
-      }
-      if !ClipUpscale.maxMethods.contains(method), scale == ClipUpscale.maxFactor {
-        return "Kandinsky VSR and Fast have no Max; choose a scale."
-      }
-      switch method {
-      case .flashVSR:
-        guard server.upscalers.flashVSR.contains(variant) else {
-          return "\(server.name) doesn't have FlashVSR+ \(variant.title). Download it there."
-        }
-        return scales.contains(scale) ? nil : "That's too large for FlashVSR+."
-      case .system:
-        return server.upscalers.superResolution ? nil : "\(server.name) doesn't support Apple Super Resolution."
-      case .recaVSR:
-        guard (server.upscalers.recaVSR ?? []).contains(weights) else {
-          return "\(server.name) doesn't have ReCaVSR \(weights.title). Set it up there."
-        }
-        return scales.contains(scale) ? nil : "That's too large for ReCaVSR."
-      case .kandinskyVSR:
-        guard (server.upscalers.kandinskyVSR ?? []).contains(weights) else {
-          return "\(server.name) doesn't have Kandinsky VSR \(weights.title). Set it up there."
-        }
-        return scales.contains(scale) ? nil : "That's too large for Kandinsky VSR on \(server.name)."
-      case .seedVR2:
-        guard (server.upscalers.seedVR2 ?? []).contains(seedVR2Model) else {
-          return "\(server.name) doesn't have a SeedVR2 model. Add one to its models folder."
-        }
-        return scales.contains(scale) ? nil : "That's too large for SeedVR2."
-      }
-    }
     let kandinsky = kandinsky
     return ClipUpscale.problem(
       width: width, height: height, scale: scale, method: method, variant: variant, weights: weights,
-      seedVR2Model: seedVR2Models.contains { $0.file == seedVR2Model } ? seedVR2Model : "", frames: heldFrames,
+      seedVR2Model: seedVR2Model, modelFiles: modelFiles, frames: heldFrames, server: server,
       kandinskyMissing: { kandinsky.missing[$0] })
   }
 
