@@ -167,6 +167,21 @@ struct SavedQueueTests {
     }
   }
 
+  /// A Keep Unchanged Pixels job names its own project too, and comes back with its step, original
+  /// and settings.
+  @Test func aKeepUnchangedPixelsJobComesBack() throws {
+    try withTestFolder { folder in
+      let job = Snapback.Job(
+        project: "Own", sourceTensorId: 12, originalTensorId: 11, options: .init(changeThreshold: 30, blur: 2, feather: 90, shadeMatch: false))
+      let json = try #require(String(data: JSONEncoder().encode(job), encoding: .utf8))
+      try write(
+        [entry(project: "Open").replacingOccurrences(of: #""moodboardWeights":[]"#, with: #""moodboardWeights":[],"snapback":\#(json)"#)],
+        to: folder)
+      let jobs = SavedQueue.load(from: folder, projectExists: { _ in true })
+      #expect(jobs.count == 1 && jobs.first?.snapback == job && jobs.first?.project == "Own")
+    }
+  }
+
   /// A Kandinsky ImageSR upscale comes back with its weights, scale and creativity; one saved
   /// before creativity existed comes back without it (the default).
   @Test func aKandinskyImageUpscaleComesBack() throws {

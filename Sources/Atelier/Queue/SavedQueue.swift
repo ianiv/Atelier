@@ -53,6 +53,8 @@ nonisolated enum SavedQueue {
     var edit: Edit.Job?
     /// An Extract Depth Map job (`DepthMap.Job`): as `colorMatch`, it names its project.
     var depthMap: DepthMap.Job?
+    /// A Keep Unchanged Pixels job (`Snapback.Job`): as `colorMatch`, it names its project.
+    var snapback: Snapback.Job?
     /// H3 Ref2VA's reference video: the clip, a step of `project` (`Request.referenceVideo`). Its
     /// frames are read when the job starts.
     var referenceTensorId: Int64?
@@ -96,6 +98,7 @@ nonisolated enum SavedQueue {
     var colorMatch: ColorMatch.Job? { entry.colorMatch }
     var edit: Edit.Job? { entry.edit }
     var depthMap: DepthMap.Job? { entry.depthMap }
+    var snapback: Snapback.Job? { entry.snapback }
     var imageUpscale: ImageUpscale? { entry.imageUpscale }
     /// It took clips or audio files from the moodboard and one of them can't come back: an audio
     /// file's copy is gone, or a reference doesn't read. It can't run as it was queued, under the
@@ -172,6 +175,7 @@ nonisolated enum SavedQueue {
       request.colorMatch = entry.colorMatch
       request.edit = entry.edit
       request.depthMap = entry.depthMap
+      request.snapback = entry.snapback
       request.referenceVideo = entry.referenceTensorId.map { ReferenceVideo(sourceTensorId: $0, project: entry.project) }
       request.references = boardReferences ?? []
       return request
@@ -239,7 +243,7 @@ nonisolated enum SavedQueue {
           placement: request.placement, upscale: request.upscale, imageUpscale: request.imageUpscale,
           target: job.target, hasMask: request.mask != nil, merge: mergeRecord,
           canvasSourceMask: request.canvasSourceMask, colorMatch: request.colorMatch, edit: request.edit,
-          depthMap: request.depthMap, referenceTensorId: request.referenceVideo?.sourceTensorId))
+          depthMap: request.depthMap, snapback: request.snapback, referenceTensorId: request.referenceVideo?.sourceTensorId))
       if !request.references.isEmpty {
         entries[entries.count - 1].references = request.references.map { reference in
           switch reference {
@@ -273,10 +277,11 @@ nonisolated enum SavedQueue {
     else { return [] }
     let jobs = entries.compactMap { entry -> Job? in
       var entry = entry
-      // A job naming its own project inside (Match Colors, Edit, Extract Depth Map) is that
-      // project's: a queue saved before every job had one stamped each entry with the project
-      // open at the quit, which may be another. Two such names that disagree say nothing reliable.
-      let inner = Set([entry.colorMatch?.project, entry.edit?.project, entry.depthMap?.project].compactMap(\.self))
+      // A job naming its own project inside (Match Colors, Edit, Extract Depth Map, Keep Unchanged
+      // Pixels) is that project's: a queue saved before every job had one stamped each entry with
+      // the project open at the quit, which may be another. Two such names that disagree say
+      // nothing reliable.
+      let inner = Set([entry.colorMatch?.project, entry.edit?.project, entry.depthMap?.project, entry.snapback?.project].compactMap(\.self))
       guard inner.count <= 1 else {
         Log.queue.notice("Dropped a saved job: it names more than one project")
         return nil

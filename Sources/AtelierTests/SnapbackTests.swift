@@ -109,6 +109,65 @@ struct SnapbackTests {
   /// so does one changed by less than the threshold everywhere (nothing counts as edited, so all
   /// of it is the reference's). A repainted square stays, shifted to the reference's shade, and
   /// pixels beyond the 60-pixel feather are the reference's exactly.
+  /// Each setting does what the Keep Unchanged Pixels… sheet says: a higher threshold puts back
+  /// more, no feather leaves a hard edge, shade matching off moves nothing, and the preview's
+  /// scaled-down comparison puts back close to the share the full size does.
+  @Test func settingsChangeTheOutcome() throws {
+    let width = 128, height = 128
+    var reference = [UInt8](), output = [UInt8]()
+    for y in 0..<height {
+      for x in 0..<width {
+        for c in 0..<3 {
+          let value = UInt8((x + y * 2 + c * 70) % 220 + 20)
+          reference.append(value)
+          // A block repainted, a band nudged by 10, and the rest by 2.
+          let nudge: UInt8 = (0..<16).contains(y) ? 10 : 2
+          output.append((48..<80).contains(x) && (48..<80).contains(y) ? [230, 30, 60][c] : value &+ nudge)
+        }
+      }
+    }
+    func outcome(threshold: Float = 15, blur: Double = 2, feather: Double = 12, shadeMatch: Bool = true) -> Snapback.Outcome {
+      Snapback.run(
+        output: output, reference: reference, width: width, height: height, changeThreshold: threshold, blur: blur, feather: feather,
+        shadeMatch: shadeMatch)
+    }
+    let low = outcome(threshold: 6), high = outcome(threshold: 30)
+    #expect(high.restored > low.restored && high.changed < low.changed, "the band counts as changed only under a low threshold")
+
+    let hard = outcome(blur: 0, feather: 0, shadeMatch: false)
+    let edge = (64 * width + 47) * 3, inside = (64 * width + 48) * 3
+    #expect(Array(hard.pixels[edge..<edge + 3]) == Array(reference[edge..<edge + 3]), "next to the block, the original")
+    #expect(Array(hard.pixels[inside..<inside + 3]) == [230, 30, 60], "in it, the edit")
+    #expect(outcome(shadeMatch: false).shift == nil && outcome().shift != nil)
+
+    // At half size, with the blur and feather halved, as the sheet previews it.
+    func half(_ image: [UInt8]) -> [UInt8] {
+      (0..<(height / 2)).flatMap { y in (0..<(width / 2)).flatMap { x in (0..<3).map { image[((y * 2) * width + x * 2) * 3 + $0] } } }
+    }
+    let full = outcome()
+    let small = Snapback.run(
+      output: half(output), reference: half(reference), width: width / 2, height: height / 2, changeThreshold: 15, blur: 1, feather: 6)
+    #expect(abs(small.restored - full.restored) < 0.05 && abs(small.changed - full.changed) < 0.05, "\(small.restored) \(full.restored)")
+
+    // Stopped between stages when asked.
+    var stages: [Double] = []
+    #expect(throws: CancellationError.self) {
+      try Snapback.run(
+        output: output, reference: reference, width: width, height: height, changeThreshold: 15, blur: 2, feather: 12,
+        shadeMatch: true, keepsAlpha: true
+      ) { fraction in
+        stages.append(fraction)
+        if fraction >= 0.5 { throw CancellationError() }
+      }
+    }
+    #expect(stages == [0.1, 0.3, 0.5])
+    let weighed = try Snapback.run(
+      output: output, reference: reference, width: width, height: height, changeThreshold: 15, blur: 2, feather: 12,
+      shadeMatch: true, keepsAlpha: true
+    ) { _ in }
+    #expect(weighed.alpha?.count == width * height && weighed.pixels == full.pixels)
+  }
+
   @Test func scriptDefaults() {
     let width = 160, height = 160
     let reference = (0..<width * height * 3).map { UInt8(($0 / 3 % width + $0 / 3 / width + $0 % 3 * 50) % 200 + 20) }

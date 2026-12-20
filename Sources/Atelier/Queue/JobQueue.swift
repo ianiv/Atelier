@@ -128,11 +128,11 @@ final class JobQueue {
 
   var isEmpty: Bool { waiting.isEmpty && running == nil && runningRemote.isEmpty }
 
-  /// Whether a waiting or running job uses `model`. A Match Colors to Original, Edit or Extract
-  /// Depth Map job only names the model its step was made with; it never loads it.
+  /// Whether a waiting or running job uses `model`. A step job (`Request.isStepJob`) only names
+  /// the model its step was made with; it never loads it.
   func uses(_ model: String) -> Bool {
     func uses(_ job: Job) -> Bool {
-      job.request?.model == model && job.request?.colorMatch == nil && job.request?.edit == nil && job.request?.depthMap == nil
+      job.request?.model == model && job.request?.isStepJob == false
     }
     return running.map(uses) == true || waiting.contains(where: uses)
   }
@@ -154,9 +154,15 @@ final class JobQueue {
     ((running.map { [$0] } ?? []) + waiting).first { $0.request?.depthMap?.isSameJob(as: job) == true }
   }
 
+  /// The waiting or running Keep Unchanged Pixels job for the same step, original and settings as
+  /// `job`, if any.
+  func pendingSnapback(_ job: Snapback.Job) -> Job? {
+    ((running.map { [$0] } ?? []) + waiting).first { $0.request?.snapback?.isSameJob(as: job) == true }
+  }
+
   /// Every job of the project renamed from `old` follows it to `name`: waiting, running (here
   /// and on servers) and recent ones (their rows, Show in History, Run Again), with the project
-  /// their request names inside (Match Colors, Edit, Extract Depth Map, a timeline placement, a
+  /// their request names inside (Match Colors, Edit, Extract Depth Map, Keep Unchanged Pixels, a timeline placement, a
   /// reference video, moodboard clips), and the lines and inputs kept for it.
   func renameProject(from old: String, to name: String) {
     guard old != name else { return }
@@ -167,6 +173,7 @@ final class JobQueue {
       if request.colorMatch?.project == old { request.colorMatch?.project = name }
       if request.edit?.project == old { request.edit?.project = name }
       if request.depthMap?.project == old { request.depthMap?.project = name }
+      if request.snapback?.project == old { request.snapback?.project = name }
       if request.placement?.project == old { request.placement?.project = name }
       if request.referenceVideo?.project == old { request.referenceVideo?.project = name }
       // H3 Ref2VA's moodboard clips, each read from its project when the job starts.
@@ -247,6 +254,13 @@ final class JobQueue {
     running?.work = .generation(request)
   }
 
+  /// Records what a running Keep Unchanged Pixels job saved, as `setColorMatchRecord(_:id:)` does.
+  func setSnapbackRecord(_ record: Snapback.Record, id: UUID) {
+    guard running?.id == id, case .generation(var request)? = running?.work else { return }
+    request.snapback?.record = record
+    running?.work = .generation(request)
+  }
+
   /// Records what a running Edit job saved, as `setColorMatchRecord(_:id:)` does.
   func setEditRecord(_ record: Edit.Record, id: UUID) {
     guard running?.id == id, case .generation(var request)? = running?.work else { return }
@@ -267,10 +281,10 @@ final class JobQueue {
     fromAgent: Bool = false, styleThumbnail: String? = nil, detached: Bool = false, project: String?
   ) -> [UUID] {
     if let project, !acceptsProject(project) { return [] }
-    // Match Colors to Original, Edit and Extract Depth Map jobs read and save their own project's
-    // steps, which only this device has: they always run here.
+    // Step jobs read and save their own project's steps, which only this device has: they always
+    // run here.
     func runsOn(_ request: GenerationEngine.Request) -> JobTarget {
-      request.colorMatch != nil || request.edit != nil || request.depthMap != nil ? .local : target
+      request.isStepJob ? .local : target
     }
     if detached {
       for request in requests {

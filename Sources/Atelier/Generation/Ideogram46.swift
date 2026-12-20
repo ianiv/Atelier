@@ -150,10 +150,9 @@ nonisolated extension Ideogram46 {
   /// Why `request` can't run, for an Ideogram 4.6 dev run: its output size, or its references
   /// (the canvas, which the engine takes at the output size, then each moodboard image), as
   /// `checkSizes` finds them. The engine checks none of this itself. Nil for other models, and for
-  /// jobs that don't run the model (upscales, colour matches, Edit screen saves, depth maps).
+  /// jobs that don't run the model (upscales and step jobs: `GenerationEngine.Request.isStepJob`).
   static func problem(_ request: GenerationEngine.Request) -> SizeProblem? {
-    guard request.upscale == nil, request.imageUpscale == nil, request.colorMatch == nil, request.edit == nil,
-          request.depthMap == nil, isIdeogram46(request.model)
+    guard request.upscale == nil, request.imageUpscale == nil, !request.isStepJob, isIdeogram46(request.model)
     else { return nil }
     let width = request.configuration.width, height = request.configuration.height
     let canvas = request.canvas != nil ? [(width: width, height: height)] : []

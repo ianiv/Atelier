@@ -1086,7 +1086,8 @@ final class CreateModel {
           ? "an upscaled export is running"
           : running.request?.colorMatch != nil
           ? "colors are being matched" : running.request?.edit != nil ? "an edit is being saved"
-          : running.request?.depthMap != nil ? "a depth map is being made" : "a generation is running")
+          : running.request?.depthMap != nil ? "a depth map is being made"
+          : running.request?.snapback != nil ? "unchanged pixels are being put back" : "a generation is running")
     }
     if !queue.isPaused, !queue.waiting.isEmpty {
       parts.append(queue.waiting.count == 1 ? "1 job is queued" : "\(queue.waiting.count) jobs are queued")
@@ -2257,15 +2258,15 @@ final class CreateModel {
     }
   }
 
-  /// Saved jobs' requests, their settings put back on their models' defaults. A Match Colors to
-  /// Original or Edit job never loads its model, so it stays when the model is gone, on the
-  /// current settings instead.
+  /// Saved jobs' requests, their settings put back on their models' defaults. A step job (Match
+  /// Colors to Original, Edit, Extract Depth Map, Keep Unchanged Pixels) never loads its model, so
+  /// it stays when the model is gone, on the current settings instead.
   func savedRequests(_ saved: [SavedQueue.Job]) async -> [(request: GenerationEngine.Request, saved: SavedQueue.Job)] {
     var defaults: [String: PipelineConfiguration] = [:]
     var requests: [(request: GenerationEngine.Request, saved: SavedQueue.Job)] = []
     for job in saved {
       let downloaded = models.contains(where: { $0.file == job.model })
-      let modelFree = job.colorMatch != nil || job.edit != nil || job.depthMap != nil
+      let modelFree = job.colorMatch != nil || job.edit != nil || job.depthMap != nil || job.snapback != nil
       guard downloaded || modelFree else { continue }
       if downloaded, defaults[job.model] == nil, let configuration = try? await engine.loadPipeline(for: job.model) {
         defaults[job.model] = ModelDefaults.recommended(for: job.model, configuration: configuration)
@@ -3244,6 +3245,8 @@ final class CreateModel {
           "Saving an edit"
         } else if job.request?.depthMap != nil {
           "Making a depth map"
+        } else if job.request?.snapback != nil {
+          "Keeping unchanged pixels"
         } else if job.request?.configuration.videoModel != nil {
           "Generating a video"
         } else {
@@ -3438,6 +3441,7 @@ final class CreateModel {
     if let match = request.colorMatch { return run(match, request: request, job: job) }
     if let edit = request.edit { return runEdit(edit, request: request, job: job) }
     if let depth = request.depthMap { return runDepthMap(depth, request: request, job: job) }
+    if let snapback = request.snapback { return runKeepUnchanged(snapback, request: request, job: job) }
     let startedAt = Date()
     beginRun(job, message: "Preparing…", totalSteps: request.configuration.steps, startedAt: startedAt)
     let backend = self.backend(for: job.target)
@@ -3923,6 +3927,10 @@ final class CreateModel {
     colorMatchSheetItem = imageItem
   }
 
+  /// The step the Keep Unchanged Pixels… sheet (`KeepUnchangedSheet`) is open for, kept as the
+  /// Match Colors… sheet keeps its own.
+  var keepUnchangedSheetItem: HistoryItem?
+
   /// The step Extract Depth Map asks to download the depth model for (`DepthModelSheet`), which
   /// it queues once the model is in.
   var depthModelSheetItem: HistoryItem?
@@ -3976,8 +3984,9 @@ final class CreateModel {
     !item.isVideo && !item.isEntry && item.sidecar.depthMap == nil && (item.sidecar.colorMatch != nil || item.inputTensorId != nil || item.weightedMoodboardCount > 0)
   }
 
-  /// The image an edit was made from: a Match Colors result's own original, else the step's input
-  /// (the canvas it was edited from), else its first moodboard image with weight. The parent isn't
+  /// The image an edit was made from: a Keep Unchanged Pixels or Match Colors result's own
+  /// original, else the step's input (the canvas it was edited from), else its first moodboard
+  /// image with weight. The parent isn't
   /// used: a step that took no canvas wasn't made from it. Also says which tensor it is (nil for a
   /// moodboard image), which the result records, and the moodboard image to carry along. Read from
   /// `project`, the step's own, which by default is the current one.
@@ -3991,6 +4000,11 @@ final class CreateModel {
             let entry = await project.read({ $0.moodboard(at: item.id) }).first(where: { $0.weight > 0 })
       else { return nil }
       return (entry.image, nil, GenerationEngine.Reference(image: entry.image, weight: entry.weight))
+    }
+    // A Keep Unchanged Pixels result's input is the edit it was made from; its original is the
+    // record's.
+    if let record = item.sidecar.snapback {
+      return await project.read { $0.image(tensorId: record.originalTensorId) }.map { ($0, record.originalTensorId, nil) }
     }
     // Matching a match again goes back to its original, not to the image it was matched from.
     if let record = item.sidecar.colorMatch {
@@ -4523,8 +4537,7 @@ final class CreateModel {
   /// Whether the foreground run's steps are sampling steps, reported as each one starts.
   private var stepsReportStarts: Bool {
     guard let request = foregroundJob?.request else { return false }
-    return request.upscale == nil && request.colorMatch == nil && request.edit == nil
-      && request.depthMap == nil
+    return request.upscale == nil && !request.isStepJob
   }
 
   // MARK: - Recent prompts
@@ -4813,6 +4826,10 @@ final class CreateModel {
     }
     if let depth = queue.recent.first(where: { $0.id == id })?.request?.depthMap, queue.pendingDepthMap(depth) != nil {
       statusNote = "A depth map of that image is already queued, so it wasn't queued again."
+      return
+    }
+    if let snapback = queue.recent.first(where: { $0.id == id })?.request?.snapback, queue.pendingSnapback(snapback) != nil {
+      statusNote = "Keep Unchanged Pixels with those settings is already queued for that image, so it wasn't queued again."
       return
     }
     queue.retry(id)

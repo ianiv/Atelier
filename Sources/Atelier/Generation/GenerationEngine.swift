@@ -83,6 +83,15 @@ actor GenerationEngine {
     /// (`CreateModel.runDepthMap(_:request:job:)`), as `colorMatch` does. Always on this device;
     /// never sent to a server.
     var depthMap: DepthMap.Job?
+    /// Saves a saved step with its unchanged pixels put back from its original (`Snapback.Job`)
+    /// as a new step after it instead of generating (`CreateModel.runKeepUnchanged(_:request:job:)`),
+    /// as `colorMatch` does. Always on this device; never sent to a server.
+    var snapback: Snapback.Job?
+
+    /// A job that makes a step from a saved one on this device rather than running the model:
+    /// Match Colors to Original, an Edit screen save, Extract Depth Map or Keep Unchanged Pixels.
+    /// It names the model its step was made with, but never loads it.
+    var isStepJob: Bool { colorMatch != nil || edit != nil || depthMap != nil || snapback != nil }
   }
 
   /// What a run made: one frame for an image, every frame of a clip and its soundtrack for video.

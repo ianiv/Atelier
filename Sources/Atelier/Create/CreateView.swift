@@ -1092,6 +1092,8 @@ struct CanvasView: View {
     .disabled(!model.canMatchCanvasColors)
     Button("Match Colors…") { model.openMatchColors() }
       .disabled(!model.canOpenMatchColors)
+    Button("Keep Unchanged Pixels") { model.keepCanvasUnchanged() }
+      .disabled(!model.canKeepCanvasUnchanged)
     Button("Extract Depth Map") { model.extractCanvasDepthMap() }
       .disabled(!model.canExtractCanvasDepthMap)
     Button("Open in Edit") {

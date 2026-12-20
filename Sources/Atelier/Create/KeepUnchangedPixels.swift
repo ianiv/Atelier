@@ -1,0 +1,423 @@
+import CoreGraphics
+import Foundation
+
+/// Keep Unchanged Pixels after a generation: the canvas command that runs `Snapback` on a saved
+/// edit, against the image it was edited from, and saves the result as a new step after it. The
+/// same comparison a run makes with the setting on (`keepingUnchangedPixels`), but on any edit
+/// once it's made, with its four settings chosen (the Keep Unchanged Pixels… sheet,
+/// `KeepUnchangedSheet`) or the script's defaults (the one-click item).
+///
+/// A step this makes records it (`Record`, `profile_data` `snapback`), and running it again on
+/// that step goes back to the step it was made from (its input) and the same original, so other
+/// settings start from the edit and not from what was already put back. A Match Colors step is
+/// taken as it is and compared with its own original, which keeps the match; a mask on the canvas
+/// doesn't count, since the original and the edit line up wherever the model left them alone.
+///
+/// The job runs in `CreateModel.runKeepUnchanged(_:request:job:)`.
+nonisolated extension Snapback {
+  /// The menu command's and Queue row's symbol.
+  static let symbol = "square.dashed.inset.filled"
+
+  /// The four settings, in the image's own pixels. Whole numbers, kept to what agents may ask for;
+  /// the sheet's sliders cover the useful part (`sheetThreshold` and the rest).
+  struct Options: Codable, Sendable, Hashable {
+    /// The average RGB difference (out of 255) from which a pixel counts as changed and is kept
+    /// as made; anything under it is put back from the original.
+    var changeThreshold: Int
+    /// How far the differences are blurred before that, in pixels (the Gaussian's sigma), so
+    /// grain and fine noise don't count as change.
+    var blur: Int
+    /// How far a changed area fades into what's put back, in pixels.
+    var feather: Int
+    /// Whether the changed part is moved in Lab to the colour of what's around it.
+    var shadeMatch: Bool
+
+    static let thresholdRange = 1...255
+    static let blurRange = 0...64
+    static let featherRange = 0...512
+    static let sheetThreshold = 1...64
+    static let sheetBlur = 0...32
+    static let sheetFeather = 0...200
+
+    /// The script's defaults (`snapback.py`), as a run with the setting on uses them.
+    init() {
+      self.init(
+        changeThreshold: Int(Snapback.changeThreshold), blur: Int(Snapback.blur), feather: Int(Snapback.feather), shadeMatch: true)
+    }
+
+    init(changeThreshold: Int, blur: Int, feather: Int, shadeMatch: Bool) {
+      self.changeThreshold = changeThreshold
+      self.blur = blur
+      self.feather = feather
+      self.shadeMatch = shadeMatch
+    }
+
+    /// Each kept to its range, so the same settings always make the same job (`Job.isSameJob`).
+    var snapped: Options {
+      Options(
+        changeThreshold: min(max(changeThreshold, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound),
+        blur: min(max(blur, Self.blurRange.lowerBound), Self.blurRange.upperBound),
+        feather: min(max(feather, Self.featherRange.lowerBound), Self.featherRange.upperBound), shadeMatch: shadeMatch)
+    }
+
+    /// `value` as a whole number in `range`; nil when it isn't a finite number.
+    static func whole(_ value: Double?, in range: ClosedRange<Int>) -> Int? {
+      guard let value, value.isFinite else { return nil }
+      return Int(min(max(value.rounded(), Double(range.lowerBound)), Double(range.upperBound)))
+    }
+
+    private enum CodingKeys: String, CodingKey { case changeThreshold, blur, feather, shadeMatch }
+
+    /// Read from a saved step or queue, which are untrusted: numbers are read as any number, kept
+    /// to their ranges, and a missing or unreadable one is the default.
+    init(from decoder: Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      func number(_ key: CodingKeys) -> Double? { (try? c.decodeIfPresent(Double.self, forKey: key)) ?? nil }
+      let defaults = Options()
+      changeThreshold = Self.whole(number(.changeThreshold), in: Self.thresholdRange) ?? defaults.changeThreshold
+      blur = Self.whole(number(.blur), in: Self.blurRange) ?? defaults.blur
+      feather = Self.whole(number(.feather), in: Self.featherRange) ?? defaults.feather
+      shadeMatch = ((try? c.decodeIfPresent(Bool.self, forKey: .shadeMatch)) ?? nil) ?? defaults.shadeMatch
+    }
+  }
+
+  /// What a step Keep Unchanged Pixels made keeps in its `profile_data` (`snapback`): how, against
+  /// which original, and what it did. The edit it was made from is the step's input, as for Match
+  /// Colors to Original. Draw Things ignores the key; its own `snapback_*` settings are configuration
+  /// fields, not profile ones.
+  struct Record: Codable, Hashable, Sendable {
+    var options: Options
+    /// The original's image tensor.
+    var originalTensorId: Int64
+    /// The share of the picture put back exactly, and the share that changed by the threshold or
+    /// more.
+    var restored: Double?
+    var changed: Double?
+    /// What shade matching moved the changed part by, L, a and b; nil when it didn't.
+    var shift: [Float]?
+
+    init(options: Options, originalTensorId: Int64, restored: Double? = nil, changed: Double? = nil, shift: SIMD3<Float>? = nil) {
+      self.options = options
+      self.originalTensorId = originalTensorId
+      self.restored = restored
+      self.changed = changed
+      self.shift = shift.map { [$0.x, $0.y, $0.z] }
+    }
+
+    private enum CodingKeys: String, CodingKey { case originalTensorId, restored, changed, shift }
+
+    /// Read from a project file: a record without an original is none; shares outside 0...1, a
+    /// shift that isn't three finite numbers and the like are left out.
+    init(from decoder: Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      options = try Options(from: decoder)
+      let original = try c.decode(Int64.self, forKey: .originalTensorId)
+      guard original > 0 else { throw DecodingError.dataCorruptedError(forKey: .originalTensorId, in: c, debugDescription: "No original") }
+      originalTensorId = original
+      func share(_ key: CodingKeys) -> Double? {
+        let value = (try? c.decodeIfPresent(Double.self, forKey: key)) ?? nil
+        return value.flatMap { $0.isFinite && (0...1).contains($0) ? $0 : nil }
+      }
+      restored = share(.restored)
+      changed = share(.changed)
+      shift = ((try? c.decodeIfPresent([Float].self, forKey: .shift)) ?? nil).flatMap {
+        $0.count == 3 && $0.allSatisfy { $0.isFinite && abs($0) <= 200 } ? $0 : nil
+      }
+    }
+
+    func encode(to encoder: Encoder) throws {
+      try options.encode(to: encoder)
+      var c = encoder.container(keyedBy: CodingKeys.self)
+      try c.encode(originalTensorId, forKey: .originalTensorId)
+      try c.encodeIfPresent(restored, forKey: .restored)
+      try c.encodeIfPresent(changed, forKey: .changed)
+      try c.encodeIfPresent(shift, forKey: .shift)
+    }
+
+    /// For the status bar and agents, in plain words.
+    var summary: String {
+      guard let restored else { return "Kept the unchanged pixels." }
+      return "Put back \(Snapback.percent(restored)) of the picture exactly."
+    }
+  }
+
+  /// `fraction` as a whole percent, never 0% or 100% for a share that isn't quite.
+  static func percent(_ fraction: Double) -> String {
+    var value = Int((fraction * 100).rounded())
+    if value == 0, fraction > 0 { value = 1 }
+    if value == 100, fraction < 1 { value = 99 }
+    return "\(value)%"
+  }
+
+  /// A queued Keep Unchanged Pixels (`GenerationEngine.Request.snapback`): which step, in which
+  /// project, against which original, and how. It names its project, as `ColorMatch.Job` does,
+  /// because it reads from and saves into that one whichever project is open when it runs. Both
+  /// images are found when it's queued, so it's kept across a quit with no images of its own.
+  struct Job: Codable, Hashable, Sendable {
+    var project: String
+    /// The step whose image is compared, by the key History lists it by, which stays the same
+    /// when steps are renumbered. For a step this made, the step it was made from.
+    var sourceTensorId: Int64
+    /// The original's image tensor.
+    var originalTensorId: Int64
+    var options: Options
+    /// What the saved step records, once the job has run.
+    var record: Record?
+
+    /// The same step against the same original with the same settings: its result would be the
+    /// same image, so it's never queued twice.
+    func isSameJob(as other: Job) -> Bool {
+      project == other.project && sourceTensorId == other.sourceTensorId && originalTensorId == other.originalTensorId
+        && options.snapped == other.options.snapped
+    }
+  }
+
+  /// What's known of a step without reading its images: enough to say whether Keep Unchanged
+  /// Pixels can run on it (`unavailable`) and what it compares (`pair`).
+  struct StepFacts: Sendable {
+    var tensorId: Int64
+    var isVideo = false
+    /// An input entry (Imported, Moodboard and the like), a depth map, or a step saved from the Edit
+    /// screen: none of them is an edit a model made.
+    var isEntry = false
+    var isDepthMap = false
+    var isEditScreen = false
+    /// The step's input: the canvas image it was made from (an entry's key, sometimes).
+    var inputTensorId: Int64?
+    var model = ""
+    var loras: [String] = []
+    var strength: Float = 1
+    var upscaler: String?
+    /// Keep Unchanged Pixels as the step ran it (`ProjectMapping.keepUnchangedPixels`).
+    var keepUnchangedPixels = false
+    var colorMatch: ColorMatch.Record?
+    var snapback: Record?
+  }
+
+  /// A step's facts, read from its settings as `ProjectMapping` writes them.
+  static func facts(of item: HistoryItem) -> StepFacts {
+    let settings = item.sidecar.configuration
+    var facts = StepFacts(tensorId: item.tensorId)
+    facts.isVideo = item.isVideo
+    facts.isEntry = item.isEntry
+    facts.isDepthMap = item.sidecar.depthMap != nil
+    facts.isEditScreen = item.sidecar.edit != nil
+    facts.inputTensorId = item.inputTensorId
+    facts.model = item.sidecar.model
+    if case .array(let loras)? = settings["loras"] {
+      facts.loras = loras.compactMap {
+        guard case .object(let fields) = $0, case .string(let file)? = fields["file"], !file.isEmpty else { return nil }
+        return file
+      }
+    }
+    if case .number(let strength)? = settings["strength"], strength.isFinite { facts.strength = Float(min(max(strength, 0), 1)) }
+    if case .string(let upscaler)? = settings["upscaler"], !upscaler.isEmpty { facts.upscaler = upscaler }
+    facts.keepUnchangedPixels = settings["keepUnchangedPixels"] == .bool(true)
+    facts.colorMatch = item.sidecar.colorMatch
+    facts.snapback = item.sidecar.snapback
+    return facts
+  }
+
+  /// Why Keep Unchanged Pixels can't run on `step`, as far as its facts say; nil when it may (its
+  /// images can still not line up: `pixels(edited:original:)`). It runs on an image a model made
+  /// by editing the canvas (`editsCanvas`), on a Match Colors to Original result with an original
+  /// in the project, and on its own results; never on one made with an upscaler, which is larger
+  /// than what it was made from.
+  static func unavailable(_ step: StepFacts) -> Failure? {
+    if step.isVideo { return .video }
+    if step.isEntry || step.isDepthMap || step.isEditScreen { return .notAnEdit }
+    if step.upscaler != nil { return .upscaled }
+    if step.snapback != nil { return step.inputTensorId == nil ? .noOriginal : nil }
+    if let match = step.colorMatch { return match.originalTensorId == nil ? .noOriginal : nil }
+    guard step.inputTensorId != nil, editsCanvas(model: step.model, loras: step.loras, strength: step.strength) else {
+      return .notAnEdit
+    }
+    return nil
+  }
+
+  /// What a run on `step` compares: the step whose image it takes (a key History lists steps by)
+  /// and the original. The original is an image tensor, or with `originalIsKey` the step's input,
+  /// whose image is the original (an entry's key names its canvas's). Nil when it can't run
+  /// (`unavailable`).
+  static func pair(_ step: StepFacts) -> (source: Int64, original: Int64, originalIsKey: Bool)? {
+    guard unavailable(step) == nil else { return nil }
+    if let record = step.snapback, let input = step.inputTensorId { return (input, record.originalTensorId, false) }
+    if let original = step.colorMatch?.originalTensorId { return (step.tensorId, original, false) }
+    guard let input = step.inputTensorId else { return nil }
+    return (step.tensorId, input, true)
+  }
+
+  /// Whether `step` was made with Keep Unchanged Pixels on, so what it already put back can't come
+  /// back however the settings are set (the sheet says so). A mask on the canvas would have
+  /// stopped it, which a step doesn't record; the note holds either way.
+  static func ranDuringGeneration(_ step: StepFacts) -> Bool {
+    step.snapback == nil && step.colorMatch == nil && step.keepUnchangedPixels && step.inputTensorId != nil
+      && editsCanvas(model: step.model, loras: step.loras, strength: step.strength)
+  }
+
+  /// What the sheet says for a step made with it on (`ranDuringGeneration`).
+  static let ranDuringGenerationNote = "Made with Keep Unchanged Pixels on: a higher threshold puts back more; nothing can bring back what was put back."
+
+  /// Whether running `options` against `original` on `step` would make the image it already is: a
+  /// step this made, with its own settings and original.
+  static func repeats(_ step: StepFacts, options: Options, original: Int64) -> Bool {
+    guard let record = step.snapback else { return false }
+    return record.options.snapped == options.snapped && record.originalTensorId == original
+  }
+
+  /// Both images as interleaved 8-bit RGB, once they're known to line up: the same size, and the
+  /// original opaque (a transparent pixel has nothing to put back).
+  static func pixels(edited: CGImage, original: CGImage) throws(Failure) -> (edited: [UInt8], original: [UInt8]) {
+    guard edited.width == original.width, edited.height == original.height else {
+      throw .sizeMismatch(original: (original.width, original.height), image: (edited.width, edited.height))
+    }
+    guard let reference = rgb8(original), let made = rgb8(edited) else { throw .unreadable }
+    guard reference.isOpaque else { throw .transparentOriginal }
+    return (made.rgb, reference.rgb)
+  }
+
+  /// `edited` with its unchanged pixels put back from `original` with `options`, away from the
+  /// main actor; `progress` hears how far it is (0 to 1). Stops with `CancellationError` between
+  /// stages when the task is cancelled.
+  @concurrent static func keepingUnchanged(
+    _ edited: CGImage, original: CGImage, options: Options, progress: @escaping @Sendable (Double) -> Void = { _ in }
+  ) async throws -> (image: CGImage, outcome: Outcome) {
+    let (made, reference) = try pixels(edited: edited, original: original)
+    try Task.checkCancellation()
+    progress(0.1)
+    let options = options.snapped
+    let outcome = try run(
+      output: made, reference: reference, width: edited.width, height: edited.height,
+      changeThreshold: Float(options.changeThreshold), blur: Double(options.blur), feather: Double(options.feather),
+      shadeMatch: options.shadeMatch, keepsAlpha: false
+    ) { fraction in
+      try Task.checkCancellation()
+      progress(0.1 + 0.85 * fraction)
+    }
+    guard let image = cgImage(rgb: outcome.pixels, width: edited.width, height: edited.height) else { throw Failure.unreadable }
+    return (image, outcome)
+  }
+
+  /// An opaque image of interleaved 8-bit RGB.
+  static func cgImage(rgb: [UInt8], width: Int, height: Int) -> CGImage? {
+    guard width > 0, height > 0, rgb.count == width * height * 3,
+          let provider = CGDataProvider(data: Data(rgb) as CFData)
+    else { return nil }
+    return CGImage(
+      width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 24, bytesPerRow: width * 3,
+      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+      provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+  }
+
+  /// What the Keep Unchanged Pixels… sheet previews with: both images fit to `side`, compared
+  /// with the blur and feather scaled down as far as the images were, so the preview shows close to
+  /// what the full-size job makes (the threshold is a pixel difference, which doesn't scale).
+  struct Preview: Sendable {
+    var edited: [UInt8]
+    var original: [UInt8]
+    var width: Int
+    var height: Int
+    /// The shown size over the full size.
+    var scale: Double
+    /// The edit as shown, beside the result.
+    var editedImage: CGImage
+
+    /// As Match Colors… shows its pictures.
+    static let side = ColorMatch.Preview.side
+
+    /// The result of `options` at the preview's size, with the changed areas marked over it, and
+    /// the shares put back exactly and changed.
+    struct Rendered: Sendable {
+      var image: CGImage
+      var marked: CGImage
+      var restored: Double
+      var changed: Double
+    }
+
+    /// `options` at the preview's size (`scale`). `check` runs between the comparison's stages and
+    /// can throw to stop.
+    func render(_ options: Options, check: () throws -> Void) rethrows -> Rendered? {
+      let options = options.snapped
+      let outcome = try Snapback.run(
+        output: edited, reference: original, width: width, height: height, changeThreshold: Float(options.changeThreshold),
+        blur: Double(options.blur) * scale, feather: Double(options.feather) * scale, shadeMatch: options.shadeMatch,
+        keepsAlpha: true
+      ) { _ in try check() }
+      guard let image = cgImage(rgb: outcome.pixels, width: width, height: height), let alpha = outcome.alpha else { return nil }
+      // The kept part tinted toward a strong magenta, as far as it was kept.
+      var marked = outcome.pixels
+      let tint: (Float, Float, Float) = (255, 0, 160)
+      for i in 0..<alpha.count where alpha[i] > 0 {
+        let a = alpha[i] * 0.55
+        marked[i * 3] = UInt8(Float(marked[i * 3]) * (1 - a) + tint.0 * a)
+        marked[i * 3 + 1] = UInt8(Float(marked[i * 3 + 1]) * (1 - a) + tint.1 * a)
+        marked[i * 3 + 2] = UInt8(Float(marked[i * 3 + 2]) * (1 - a) + tint.2 * a)
+      }
+      guard let markedImage = cgImage(rgb: marked, width: width, height: height) else { return nil }
+      return Rendered(image: image, marked: markedImage, restored: outcome.restored, changed: outcome.changed)
+    }
+
+    /// `render` away from the main actor, stopping with `CancellationError` when the task is
+    /// cancelled: a slider being dragged asks for many, and only the last matters.
+    @concurrent func rendering(_ options: Options) async throws -> Rendered? {
+      try render(options) { try Task.checkCancellation() }
+    }
+
+    /// Reads both images and fits them to `side`, away from the main actor; throws when they don't
+    /// line up (`pixels(edited:original:)`).
+    @concurrent static func make(edited: CGImage, original: CGImage) async throws(Failure) -> Preview {
+      guard edited.width == original.width, edited.height == original.height else {
+        throw .sizeMismatch(original: (original.width, original.height), image: (edited.width, edited.height))
+      }
+      guard let editedRGBA = ColorMatch.rgba(edited), let originalRGBA = ColorMatch.rgba(original) else { throw .unreadable }
+      guard !stride(from: 3, to: originalRGBA.count, by: 4).contains(where: { originalRGBA[$0] != 255 }) else {
+        throw .transparentOriginal
+      }
+      let size = ColorMatch.fitSize(width: edited.width, height: edited.height, side: side)
+      func rgb(_ rgba: [UInt8]) -> [UInt8] {
+        let small = ColorMatch.downsampled(rgba, width: edited.width, height: edited.height, fit: side)
+        var rgb = [UInt8](repeating: 0, count: size.width * size.height * 3)
+        for i in 0..<(size.width * size.height) {
+          rgb[i * 3] = small[i * 4]
+          rgb[i * 3 + 1] = small[i * 4 + 1]
+          rgb[i * 3 + 2] = small[i * 4 + 2]
+        }
+        return rgb
+      }
+      let shownEdit = rgb(editedRGBA)
+      guard let editedImage = cgImage(rgb: shownEdit, width: size.width, height: size.height) else { throw .unreadable }
+      return Preview(
+        edited: shownEdit, original: rgb(originalRGBA), width: size.width, height: size.height,
+        scale: Double(size.width) / Double(edited.width), editedImage: editedImage)
+    }
+  }
+
+  /// Why Keep Unchanged Pixels can't run, or didn't.
+  enum Failure: LocalizedError, Equatable {
+    case video, notAnEdit, noOriginal, upscaled, transparentOriginal, sameSettings, unreadable, noSettings
+    case sizeMismatch(original: (Int, Int), image: (Int, Int))
+    case projectMissing(String), stepMissing(String), failed(String)
+
+    var errorDescription: String? {
+      switch self {
+      case .video: "Keep Unchanged Pixels works on images, not videos."
+      case .notAnEdit: "This image wasn't made by editing another, so there's nothing to compare it with."
+      case .noOriginal: "This image has no original in the project that it lines up with."
+      case .upscaled: "This image was upscaled as it was made, so it doesn't line up with its original."
+      case .transparentOriginal: "The original has transparent areas, so there's nothing to put back there."
+      case .sameSettings: "This image already has these settings."
+      case .unreadable: "The image or its original couldn't be read."
+      case .noSettings: "There are no settings to save the result with yet: wait for the model list to load."
+      case .sizeMismatch(let original, let image):
+        "The original is \(original.0)×\(original.1) and this image \(image.0)×\(image.1), so they don't line up."
+      case .projectMissing(let name): "The project “\(name)” the image was in is no longer there."
+      case .stepMissing(let name): "The image is no longer in the project “\(name)”."
+      case .failed(let message): message
+      }
+    }
+
+    static func == (lhs: Failure, rhs: Failure) -> Bool {
+      lhs.errorDescription == rhs.errorDescription
+    }
+  }
+}

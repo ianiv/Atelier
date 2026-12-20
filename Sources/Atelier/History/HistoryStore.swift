@@ -169,6 +169,9 @@ final class HistoryStore {
     var edit: Edit.Record?
     /// For a step made by Extract Depth Map: the depth model (`DepthMap.Record`).
     var depthMap: DepthMap.Record?
+    /// For a step made by Keep Unchanged Pixels after a generation: how, and against which
+    /// original (`Snapback.Record`).
+    var snapback: Snapback.Record?
     /// For a step an agent's job made: the job's id (`ProjectMapping.Profile.agentJobId`).
     var agentJobID: String? = nil
   }
@@ -752,6 +755,7 @@ final class HistoryStore {
         duration: finishedAt.timeIntervalSince(startedAt), timings: timings, moodboard: moodboard,
         inputTensorId: inputTensorId, after: parentTensorId, refined: refined, colorMatch: request.colorMatch?.record,
         edit: request.edit?.record, editBlobs: request.edit?.blobs ?? Edit.Blobs(), depthMap: request.depthMap?.record,
+        snapback: request.snapback?.record,
         agentJobID: request.agentJobID)
     }
     // An image from outside the project, saved now as a merge's input (the image itself),

@@ -152,6 +152,12 @@ struct QueueRow: View {
             .foregroundStyle(.secondary)
             .lineLimit(1)
         }
+        if let snapback = request.snapback, case .finished = job.status, let restored = snapback.record?.restored {
+          Text("\(Snapback.percent(restored)) put back")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
         if case .failed(let message) = job.status {
           Text(message)
             .font(.caption)
@@ -191,6 +197,12 @@ struct QueueRow: View {
           .foregroundStyle(.secondary)
           .help("Extract Depth Map")
           .accessibilityLabel("Extract Depth Map")
+      }
+      if request.snapback != nil {
+        Image(systemName: Snapback.symbol)
+          .foregroundStyle(.secondary)
+          .help("Keep Unchanged Pixels")
+          .accessibilityLabel("Keep Unchanged Pixels")
       }
       if request.canvas != nil {
         Image(systemName: "photo")
@@ -252,6 +264,14 @@ struct QueueRow: View {
         } else {
           Image(systemName: DepthMap.symbol).foregroundStyle(.secondary).accessibilityHidden(true)
         }
+      } else if let snapback = job.request?.snapback {
+        // As a colour match: its steps are in its own project.
+        let tensorId = if case .finished(let tensorId) = job.status { tensorId } else { snapback.sourceTensorId }
+        if inOpenProject, let item = create.history.item(tensorId: tensorId) {
+          Thumbnail(item: item)
+        } else {
+          Image(systemName: Snapback.symbol).foregroundStyle(.secondary).accessibilityHidden(true)
+        }
       } else if case .finished(let tensorId) = job.status, inOpenProject, let item = create.history.item(tensorId: tensorId) {
         Thumbnail(item: item)
       } else if job.status == .running, let image = create.runProgress(of: job)?.preview {
@@ -293,6 +313,7 @@ struct QueueRow: View {
     if request.colorMatch != nil { return "Match colors to original" }
     if let edit = request.edit { return edit.profileName.map { "Edit with “\($0)”" } ?? "Edit" }
     if request.depthMap != nil { return "Extract Depth Map" }
+    if request.snapback != nil { return "Keep unchanged pixels" }
     if let upscale = request.imageUpscale {
       if upscale.scale == ImageUpscale.maxScale { return "Upscale to the largest size" }
       return upscale.scale == 1 ? "Enhance" : "Upscale \(upscale.scale)×"
@@ -318,6 +339,12 @@ struct QueueRow: View {
     // A depth map runs the depth model, not the step's: no seed or steps either.
     if request.depthMap != nil {
       return [create.runLocationName(of: job), elsewhere, size, "Depth Anything v2", took].compactMap(\.self).joined(separator: " · ")
+    }
+    // Keep Unchanged Pixels runs no model either: its settings instead.
+    if let snapback = request.snapback {
+      let options = snapback.options
+      let settings = "threshold \(options.changeThreshold), smoothing \(options.blur) px, blend \(options.feather) px"
+      return [create.runLocationName(of: job), elsewhere, size, settings, took].compactMap(\.self).joined(separator: " · ")
     }
     return [
       create.runLocationName(of: job), elsewhere, modelName(request.model), size,

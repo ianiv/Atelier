@@ -32,6 +32,9 @@ nonisolated enum Snapback {
     var restored: Double
     var changed: Double
     var shift: SIMD3<Float>?
+    /// How much of the output each pixel took, 0 where the reference was put back exactly; only
+    /// when asked for (`keepsAlpha`), for a picture of what changed.
+    var alpha: [Float]?
   }
 
   /// `output` with its unchanged pixels taken from `reference`; both interleaved 8-bit RGB,
@@ -52,23 +55,43 @@ nonisolated enum Snapback {
     output: [UInt8], reference: [UInt8], width: Int, height: Int, changeThreshold: Float = changeThreshold,
     blur: Double = blur, feather: Double = feather, shadeMatch: Bool = true
   ) -> Outcome {
+    run(
+      output: output, reference: reference, width: width, height: height, changeThreshold: changeThreshold, blur: blur,
+      feather: feather, shadeMatch: shadeMatch, keepsAlpha: false
+    ) { _ in }
+  }
+
+  /// `run`, telling `phase` how far it is (0 to 1) between its stages, each of which takes a while
+  /// on a large image; `phase` can throw to stop it there. With `keepsAlpha` the outcome has the
+  /// blend's weights.
+  static func run(
+    output: [UInt8], reference: [UInt8], width: Int, height: Int, changeThreshold: Float, blur: Double, feather: Double,
+    shadeMatch: Bool, keepsAlpha: Bool, phase: (Double) throws -> Void
+  ) rethrows -> Outcome {
     let count = width * height
     guard width > 0, height > 0, output.count == count * 3, reference.count == count * 3 else {
       return Outcome(pixels: output, restored: 0, changed: 1, shift: nil)
     }
-    var difference = [Float](repeating: 0, count: count)
-    for i in 0..<count {
-      let r = abs(Float(output[i * 3]) - Float(reference[i * 3]))
-      let g = abs(Float(output[i * 3 + 1]) - Float(reference[i * 3 + 1]))
-      let b = abs(Float(output[i * 3 + 2]) - Float(reference[i * 3 + 2]))
-      difference[i] = (r + g + b) / 3
+    // In a scope of its own, so the difference planes are gone before the distances are made.
+    let core: [Bool]
+    do {
+      var difference = [Float](repeating: 0, count: count)
+      for i in 0..<count {
+        let r = abs(Float(output[i * 3]) - Float(reference[i * 3]))
+        let g = abs(Float(output[i * 3 + 1]) - Float(reference[i * 3 + 1]))
+        let b = abs(Float(output[i * 3 + 2]) - Float(reference[i * 3 + 2]))
+        difference[i] = (r + g + b) / 3
+      }
+      try phase(0.1)
+      if blur > 0 { difference = gaussianBlur(difference, width: width, height: height, sigma: blur) }
+      core = difference.map { $0 >= changeThreshold }
     }
-    if blur > 0 { difference = gaussianBlur(difference, width: width, height: height, sigma: blur) }
-    let core = difference.map { $0 >= changeThreshold }
+    try phase(0.3)
 
     var alpha: [Float]
     if feather > 0 {
       let distance = distanceToCore(core, width: width, height: height)
+      try phase(0.5)
       let feather = Float(feather)
       alpha = distance.map { d in
         let a = min(max(1 - d / feather, 0), 1)
@@ -77,6 +100,7 @@ nonisolated enum Snapback {
     } else {
       alpha = core.map { $0 ? 1 : 0 }
     }
+    try phase(0.6)
 
     // Shade matching moves the output in Lab by the difference of the mean colours over the ring.
     var shift: SIMD3<Float>?
@@ -97,6 +121,7 @@ nonisolated enum Snapback {
         shift = SIMD3(Float(difference.x), Float(difference.y), Float(difference.z))
       }
     }
+    try phase(0.75)
 
     var result = [UInt8](repeating: 0, count: count * 3)
     for i in 0..<count {
@@ -119,7 +144,10 @@ nonisolated enum Snapback {
     }
     let restored = alpha.reduce(0) { $0 + ($1 > 0 ? 0 : 1) }
     let changed = core.reduce(0) { $0 + ($1 ? 1 : 0) }
-    return Outcome(pixels: result, restored: Double(restored) / Double(count), changed: Double(changed) / Double(count), shift: shift)
+    try phase(1)
+    return Outcome(
+      pixels: result, restored: Double(restored) / Double(count), changed: Double(changed) / Double(count), shift: shift,
+      alpha: keepsAlpha ? alpha : nil)
   }
 
   // MARK: Gaussian blur

@@ -473,6 +473,7 @@ final nonisolated class Project: Sendable {
       colorMatch: profile?.colorMatch,
       edit: profile?.edit,
       depthMap: profile?.depthMap,
+      snapback: profile?.snapback,
       agentJobID: profile?.agentJobId
     )
   }
@@ -940,14 +941,14 @@ final nonisolated class Project: Sendable {
     moodboard: [MoodboardTensor] = [], inputTensorId: Int64? = nil,
     after parentTensorId: Int64? = nil, refined: RefinedStep? = nil,
     colorMatch: ColorMatch.Record? = nil, edit: Edit.Record? = nil, editBlobs: Edit.Blobs = Edit.Blobs(),
-    depthMap: DepthMap.Record? = nil, media: Media.Record? = nil, agentJobID: String? = nil
+    depthMap: DepthMap.Record? = nil, snapback: Snapback.Record? = nil, media: Media.Record? = nil, agentJobID: String? = nil
   ) async throws -> HistoryItem {
     try await append(
       frames: [tensor], clip: nil, model: model, prompt: prompt, negativePrompt: negativePrompt,
       seed: seed, settings: settings, createdAt: createdAt, duration: duration, timings: timings,
       reason: reason, generated: generated, moodboard: moodboard, inputTensorId: inputTensorId,
       after: parentTensorId, refined: refined, colorMatch: colorMatch, edit: edit.map { ($0, editBlobs) }, depthMap: depthMap,
-      media: media, agentJobID: agentJobID)
+      snapback: snapback, media: media, agentJobID: agentJobID)
   }
 
   /// This project's media folder (`Media`).
@@ -1404,7 +1405,8 @@ final nonisolated class Project: Sendable {
     duration: Double, timings: GenerationTimings?, reason: ProjectFormat.Reason, generated: Bool,
     moodboard: [MoodboardTensor], inputTensorId: Int64?,
     after parentTensorId: Int64?, refined: RefinedStep?, colorMatch: ColorMatch.Record?,
-    edit editToSave: (record: Edit.Record, blobs: Edit.Blobs)?, depthMap: DepthMap.Record?, media: Media.Record? = nil,
+    edit editToSave: (record: Edit.Record, blobs: Edit.Blobs)?, depthMap: DepthMap.Record?, snapback: Snapback.Record? = nil,
+    media: Media.Record? = nil,
     references: [RunReference] = [], agentJobID: String? = nil
   ) async throws -> HistoryItem {
     // Each frame's thumbnails, a few frames at a time across the cores (a clip's frames
@@ -1537,6 +1539,7 @@ final nonisolated class Project: Sendable {
             colorMatch: index == 0 ? colorMatch : nil,
             edit: index == 0 ? edit : nil,
             depthMap: index == 0 ? depthMap : nil,
+            snapback: index == 0 ? snapback : nil,
             layerCount: index == 0 ? layered.map { Int32($0.rows.count) } : nil,
             contentOffset: index == 0 ? layered.map { ($0.rows.last!.x, $0.rows.last!.y) } : nil,
             canvasScale: index == 0 ? layered.map { $0.rows.last!.scaleFactorBy120 } : nil,

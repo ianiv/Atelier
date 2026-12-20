@@ -52,6 +52,9 @@ nonisolated enum ProjectMapping {
     var edit: Edit.Record?
     /// A step made by Extract Depth Map (`DepthMap.Record`). Kept in `profile_data`.
     var depthMap: DepthMap.Record?
+    /// A step made by Keep Unchanged Pixels after a generation (`Snapback.Record`). Kept in
+    /// `profile_data`.
+    var snapback: Snapback.Record?
     /// A layered step (a merged refine): how many layers it has (`data_stored`) and the top
     /// layer's position and density, which Draw Things keeps as the node's content offset and
     /// `scale_factor_by_120` (`ImageHistoryManager` reads both back with the step's layers).
@@ -126,6 +129,10 @@ nonisolated enum ProjectMapping {
     var edit: Edit.Record?
     /// A step made by Extract Depth Map (`depth_map`): the depth model's name, nothing more.
     var depthMap: DepthMap.Record?
+    /// A step made by Keep Unchanged Pixels after a generation (`snapback`): its settings, its
+    /// original's tensor and what it did. Not Draw Things' `snapback_*` settings, which are the
+    /// node's configuration fields.
+    var snapback: Snapback.Record?
     var entryKey: Int64?
     var entryMask: CanvasMask?
     /// Marks a step `Project.appendEntry` wrote (`input_entry`), an Imported one too, which has no
@@ -211,7 +218,8 @@ nonisolated enum ProjectMapping {
     init(
       duration: Double, inputTensorId: Int64?, parentTensorId: Int64?, inputAudioId: Int64? = nil,
       timings: [Timing] = [], refine: RefineRecord? = nil, colorMatch: ColorMatch.Record? = nil,
-      edit: Edit.Record? = nil, depthMap: DepthMap.Record? = nil, entryKey: Int64? = nil, entryMask: CanvasMask? = nil,
+      edit: Edit.Record? = nil, depthMap: DepthMap.Record? = nil, snapback: Snapback.Record? = nil, entryKey: Int64? = nil,
+      entryMask: CanvasMask? = nil,
       inputEntry: Bool? = nil, sketch: Bool? = nil, scheduler: String? = nil, media: Media.Record? = nil,
       selfRefine: SelfRefineRecord? = nil, emptyPictureSteps: Int? = nil, useClipSound: Bool? = nil,
       keepUnchangedPixels: Bool? = nil, moodboardMedia: [MoodboardMediaRecord]? = nil, ref2vaReferences: [Ref2VAReferenceRecord]? = nil,
@@ -236,6 +244,7 @@ nonisolated enum ProjectMapping {
       self.colorMatch = colorMatch
       self.edit = edit
       self.depthMap = depthMap
+      self.snapback = snapback
       self.entryKey = entryKey
       self.entryMask = entryMask
       self.inputEntry = inputEntry
@@ -245,7 +254,7 @@ nonisolated enum ProjectMapping {
 
     private enum CodingKeys: String, CodingKey {
       case timings, duration, inputTensorId, parentTensorId, inputAudioId, refineRect, refineScale, refineOffset
-      case refineMask, colorMatch, edit, depthMap, entryKey, entryMask, inputEntry, sketch, scheduler, media
+      case refineMask, colorMatch, edit, depthMap, snapback, entryKey, entryMask, inputEntry, sketch, scheduler, media
       case selfRefine, emptyPictureSteps, useClipSound, keepUnchangedPixels, moodboardMedia, ref2vaReferences, size, autoencoder, agentJobId
     }
 
@@ -267,6 +276,7 @@ nonisolated enum ProjectMapping {
       colorMatch = lenient(ColorMatch.Record.self, .colorMatch)
       edit = lenient(Edit.Record.self, .edit)
       depthMap = lenient(DepthMap.Record.self, .depthMap)
+      snapback = lenient(Snapback.Record.self, .snapback)
       entryKey = lenient(Int64.self, .entryKey)
       entryMask = lenient(CanvasMask.self, .entryMask)
       inputEntry = lenient(Bool.self, .inputEntry)
@@ -575,7 +585,8 @@ nonisolated enum ProjectMapping {
         duration: step.generationTime, inputTensorId: step.inputTensorId,
         parentTensorId: step.parentTensorId ?? 0, inputAudioId: step.inputAudioId,
         timings: step.timings?.profileTimings ?? [], refine: step.refine,
-        colorMatch: step.colorMatch, edit: step.edit, depthMap: step.depthMap, entryKey: step.entryKey, entryMask: step.entryMask,
+        colorMatch: step.colorMatch, edit: step.edit, depthMap: step.depthMap, snapback: step.snapback,
+        entryKey: step.entryKey, entryMask: step.entryMask,
         inputEntry: step.isEntry ? true : nil, sketch: step.isEntry && step.isSketch ? true : nil,
         scheduler: d.string("scheduler").flatMap { $0 == defaultScheduler ? nil : $0 }, media: step.media,
         selfRefine: d.bool("selfRefine", false)
