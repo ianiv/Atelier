@@ -246,6 +246,31 @@ struct AgentToolsUpscaleTests {
     #expect(try refusal(#"{"method": "flashvsr", "scale": 2.25}"#) == "Only Kandinsky VSR scales by 2.25×; choose 2× or 4×.")
   }
 
+  /// Without a scale an image takes the sheet's 4×, or the first scale the upscaler takes there.
+  @Test func imageDefaultScaleIsOneTheUpscalerTakes() throws {
+    let takes = SystemSuperResolution.scaleFactors(width: 512, height: 512, input: .image)
+    guard let first = takes.first else { return }
+    #expect(
+      try Self.choice(#"{"method": "apple_super_resolution"}"#)
+        == .image(ImageUpscale(upscaler: .video(.system, nil), scale: takes.contains(4) ? 4 : first)))
+  }
+
+  /// With Run on a server, Apple's scales are the ones the picker shows: this device's.
+  @Test func serverAppleScalesAreThePickersOwn() throws {
+    var mac = RemoteUpscalers()
+    mac.superResolution = true
+    let server = Self.upscalers(server: ("Studio", mac))
+    let offered = ClipUpscale.offeredScales(width: 480, height: 272, method: .system, server: mac)
+    for scale in [2, 4] {
+      let json = #"{"method": "apple_super_resolution", "scale": \#(scale)}"#
+      if offered.contains(Double(scale)) {
+        #expect(try Self.choice(json, source: Self.clip, upscalers: server) == .clip(.init(method: .system, scale: Double(scale))))
+      } else {
+        #expect(try Self.refusal(json, source: Self.clip, upscalers: server)?.contains("video scales by") == true)
+      }
+    }
+  }
+
   // MARK: - The sheets' shared rules
 
   @Test func imageScaleSegments() {

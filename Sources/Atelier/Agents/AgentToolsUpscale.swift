@@ -190,7 +190,13 @@ nonisolated struct UpscaleArguments: Equatable {
     case .recavsr:
       throw AgentTools.ToolError("ReCaVSR upscales videos, not images; for an image choose esrgan, flashvsr, apple_super_resolution, kandinsky or seedvr2.")
     }
-    let factor = scale ?? Double(ImageUpscaleSheet.defaultScale)
+    var factor = scale ?? Double(ImageUpscaleSheet.defaultScale)
+    // Without a scale: the sheet's 4×, else the first scale the upscaler takes at this size.
+    if scale == nil {
+      let takes = ImageUpscale(upscaler: upscaler, scale: Int(factor)).scales(width: source.width, height: source.height)
+        .filter { $0 != ImageUpscale.maxScale }
+      if let first = takes.first, !takes.contains(Int(factor)) { factor = Double(first) }
+    }
     guard factor != ClipUpscale.twoAndAQuarter else {
       throw AgentTools.ToolError("2.25× is Kandinsky VSR's, for videos; an image scales by 2 or 4 (1 with kandinsky), or max.")
     }
@@ -236,11 +242,16 @@ nonisolated struct UpscaleArguments: Equatable {
       let offered = ClipUpscale.seedVR2Models(modelFiles: upscalers.modelFiles, server: server?.upscalers).map(\.file)
       choice = ClipChoice(method: .seedVR2, scale: factor, seedVR2Model: offered.isEmpty && model == nil ? "" : try file(among: offered, kind: "SeedVR2 model", on: server?.name))
     }
-    // The sheet starts at 2×, and moves to the method's first scale when that isn't one it offers
-    // (`UpscaleControls.offerScale`).
+    let offered = ClipUpscale.offeredScales(width: source.width, height: source.height, method: choice.method, server: server?.upscalers)
     if scale == nil {
-      let offered = ClipUpscale.offeredScales(width: source.width, height: source.height, method: choice.method, server: server?.upscalers)
+      // The sheet starts at 2×, and moves to the method's first scale when that isn't one it
+      // offers (`UpscaleControls.offerScale`).
       if let first = offered.first, !offered.contains(factor) { choice.scale = first }
+    } else if factor == 2 || factor == 4, !UpscaleControls.segments(offered: offered).contains(factor) {
+      // The Scale picker shows only the whole scales the method offers here (on a server, Apple's
+      // model's as this device has it).
+      let shown = offered.map(Self.label).joined(separator: ", ")
+      throw AgentTools.ToolError("\(method.title) on this \(source.width) × \(source.height) video scales by \(shown.isEmpty ? "none of 2, 4" : shown).")
     }
     if let problem = ClipUpscale.problem(
       width: source.width, height: source.height, scale: choice.scale, method: choice.method, variant: choice.variant,
@@ -271,7 +282,7 @@ extension AgentTools {
     "name": "upscale",
     "title": "Upscale",
     "description":
-      "Upscales an image or a video like Upscale… in Atelier (the canvas menu, or History's for a video) and saves the result as a new history step after its source; the same choices queue the same job the dialog would. The source is history_step (or history_step_id), or with neither the canvas: the video playing there, else its image (a sketch with its strokes; an image from outside the project, or a frame of a video, takes the Create screen's settings and goes after the current step). For images, `method`: esrgan (an ESRGAN model, `model`; sharpens without a diffusion model), flashvsr (FlashVSR+, `variant` turbo or base; up to 1920 × 1920), apple_super_resolution (Apple's model on the Neural Engine; the scales it takes depend on the size), kandinsky (Kandinsky ImageSR 2.0, `weights` full or 8bit, `creativity` 0–8 (default 4), scale 1, 2 or 4; 1 enhances at the same size) or seedvr2 (a SeedVR2 model, `model`; up to 4096 × 4096). For videos: flashvsr (`variant`), apple_super_resolution, recavsr (ReCaVSR, `weights`), kandinsky (Kandinsky 6.0 VSR 2.0, `weights`, scale 2, 2.25 or 4) or seedvr2 (`model`). `model` defaults to the first one there; a wrong one is refused listing those there. `scale`: 2 or 4 (default 4 for an image; 2 for a video, or the method's first scale when it hasn't 2× there), or \"max\", the largest the method makes at the source's shape, offered when it's larger than 4× would be (flashvsr and seedvr2 images; flashvsr, recavsr and seedvr2 videos). Whatever the dialog wouldn't allow is refused with its reason: a scale it doesn't offer for this size, an option that isn't the method's, an imported video (Export Video… upscales those, to a file), and an upscaler whose weights aren't there: this tool never downloads them or makes 8-bit copies, so ask the user to set it up in the Upscale… dialog. An image upscales on this Mac; a video runs where Run on says, by what that server has. Runs as a job in Atelier's Queue, after what's queued there: by default it waits and returns the new history_step and step_id, source_step and source_step_id, the method and options used, the result's width and height (and a video's frames) and job_id. With background: true it returns a job_id at once for get_job, list_jobs and cancel_job: use it for videos, which take seconds a frame with every method but apple_super_resolution.",
+      "Upscales an image or a video like Upscale… in Atelier (the canvas menu, or History's for a video) and saves the result as a new history step after its source; the same choices queue the same job the dialog would. The source is history_step (or history_step_id), or with neither the canvas: the video playing there, else its image (a sketch with its strokes; an image from outside the project, or a frame of a video, takes the Create screen's settings and goes after the current step). For images, `method`: esrgan (an ESRGAN model, `model`; sharpens without a diffusion model), flashvsr (FlashVSR+, `variant` turbo or base; up to 1920 × 1920), apple_super_resolution (Apple's model on the Neural Engine; the scales it takes depend on the size), kandinsky (Kandinsky ImageSR 2.0, `weights` full or 8bit, `creativity` 0–8 (default 4), scale 1, 2 or 4; 1 enhances at the same size) or seedvr2 (a SeedVR2 model, `model`; up to 4096 × 4096). For videos: flashvsr (`variant`), apple_super_resolution, recavsr (ReCaVSR, `weights`), kandinsky (Kandinsky 6.0 VSR 2.0, `weights`, scale 2, 2.25 or 4) or seedvr2 (`model`). `model` defaults to the first one there; a wrong one is refused listing those there. `scale`: 2 or 4 (default 4 for an image and 2 for a video, or the method's first scale there when it hasn't that one), or \"max\", the largest the method makes at the source's shape, offered when it's larger than 4× would be (flashvsr and seedvr2 images; flashvsr, recavsr and seedvr2 videos). Whatever the dialog wouldn't allow is refused with its reason: a scale it doesn't offer for this size, an option that isn't the method's, an imported video (Export Video… upscales those, to a file), and an upscaler whose weights aren't there: this tool never downloads them or makes 8-bit copies, so ask the user to set it up in the Upscale… dialog. An image upscales on this Mac; a video runs where Run on says, by what that server has. Runs as a job in Atelier's Queue, after what's queued there: by default it waits and returns the new history_step and step_id, source_step and source_step_id, the method and options used, the result's width and height (and a video's frames) and job_id. With background: true it returns a job_id at once for get_job, list_jobs and cancel_job: use it for videos, which take seconds a frame with every method but apple_super_resolution.",
     "inputSchema": [
       "type": "object",
       "required": ["method"],
@@ -284,7 +295,7 @@ extension AgentTools {
         ],
         "scale": [
           "type": ["number", "string"],
-          "description": "2 or 4 (default 4 for an image; 2 for a video, or the method's first scale when it hasn't 2× there); 1 for kandinsky on an image, 2.25 for kandinsky on a video; or \"max\" where the dialog offers it.",
+          "description": "2 or 4 (default 4 for an image and 2 for a video, or the method's first scale there when it hasn't that one); 1 for kandinsky on an image, 2.25 for kandinsky on a video; or \"max\" where the dialog offers it.",
         ],
         "model": ["type": "string", "description": "esrgan or seedvr2: the model file. Default: the first one there."],
         "variant": ["type": "string", "enum": ["turbo", "base"], "description": "flashvsr only: turbo (default) is fast; base searches wider for a little more detail."],
@@ -391,7 +402,7 @@ extension AgentTools {
       if project.name != self.create.history.project.name {
         result["note"] = "Saved into “\(project.name)”, the project the source is in; another project is open now."
       }
-      self.lastResult = "\(label) in \(project.name)"
+      self.noteResult("\(label) in \(project.name)")
       var answer = try Self.textResult(json: result)
       answer["structuredContent"] = result
       return answer

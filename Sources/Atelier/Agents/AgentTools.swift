@@ -102,7 +102,7 @@ final class AgentTools {
   let presets: PresetStore
   /// What an agent's run is doing, for the Agents settings tab.
   private(set) var activity: String?
-  var lastResult: String?
+  private(set) var lastResult: String?
   /// Jobs by id; finished ones are kept for an hour, at most `AgentTasks.finishedLimit` of them.
   @ObservationIgnored private var jobs: [String: Job] = [:]
 
@@ -752,6 +752,11 @@ final class AgentTools {
       ],
     ],
   ]
+
+  /// Records what an agent's run made, for the Agents settings tab.
+  func noteResult(_ text: String) {
+    lastResult = text
+  }
 
   // MARK: - Calls
 

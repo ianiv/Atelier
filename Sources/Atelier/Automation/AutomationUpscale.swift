@@ -1063,8 +1063,22 @@ extension Automation {
           if gone { break }
           try? await Task.sleep(for: .milliseconds(50))
         }
-        let status = (try? await call("get_job", ["job_id": id, "wait_seconds": 5])).map { "\($0)" } ?? "cancelled"
-        check(gone && status == "cancelled", "\(what): cancel_job takes it off the queue")
+        // A cancelled job's get_job ends in cancellation, and list_jobs says so.
+        var ended = "no answer"
+        do {
+          ended = "answered \(try await call("get_job", ["job_id": id, "wait_seconds": 5]))"
+        } catch is CancellationError {
+          ended = "cancelled"
+        } catch {
+          ended = "failed: \(error.localizedDescription)"
+        }
+        let listed = (try? await tools.call("list_jobs", arguments: [:]) { _ in })
+          .flatMap { ($0["content"] as? [[String: Any]])?.first?["text"] as? String }
+          .flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [[String: Any]] }?
+          .first { $0["job_id"] as? String == id }?["status"] as? String
+        check(
+          gone && ended == "cancelled" && listed == "cancelled",
+          "\(what): cancel_job takes it off the queue (get_job \(ended), list_jobs \(listed ?? "doesn't list it"))")
       }
       @MainActor func refused(_ arguments: [String: Any], _ hint: String, _ what: String) async {
         do {
@@ -1115,7 +1129,9 @@ extension Automation {
       let imageStep: [String: Any] = ["history_step_id": image.tensorId]
       func with(_ base: [String: Any], _ more: [String: Any]) -> [String: Any] { base.merging(more) { _, new in new } }
       let appleImage = SystemSuperResolution.scaleFactors(width: side, height: side, input: .image).first
-      let appleClip = SystemSuperResolution.scaleFactors(width: side, height: side).first.map(Double.init)
+      // A clip's default is the sheet's: 2×, else the first scale Apple's model takes.
+      let appleFactors = SystemSuperResolution.scaleFactors(width: side, height: side)
+      let appleClip = appleFactors.first.map { Double(appleFactors.contains(2) ? 2 : $0) }
       if let appleImage {
         await imageJob(
           with(imageStep, ["method": "apple_super_resolution", "scale": appleImage]), ImageUpscale(upscaler: .video(.system, nil), scale: appleImage),
@@ -1174,7 +1190,10 @@ extension Automation {
       }
       await refused(
         with(clipStep, ["method": "kandinsky", "scale": 2.25, "weights": "8bit"]),
-        (KandinskyVSRFiles.missing(.eightBit, in: empty)?.localizedDescription ?? "?") + UpscaleArguments.setUpHint, "Kandinsky VSR 8-bit without its files")
+        KandinskyVSRFiles.runsHere
+          ? (KandinskyVSRFiles.missing(.eightBit, in: empty)?.localizedDescription ?? "?") + UpscaleArguments.setUpHint
+          : KandinskyVSRFiles.Failure.notOnThisDevice.localizedDescription,
+        KandinskyVSRFiles.runsHere ? "Kandinsky VSR 8-bit without its files" : "Kandinsky VSR where it doesn't run")
       await refused(with(clipStep, ["method": "apple_super_resolution", "scale": 2.25]), "Only Kandinsky VSR scales by 2.25×", "2.25× for Apple's")
       await refused(with(clipStep, ["method": "esrgan"]), "not videos", "ESRGAN for a clip")
       await refused(with(clipStep, ["method": "kandinsky", "creativity": 3]), "`creativity`", "creativity for a clip")
@@ -1185,7 +1204,15 @@ extension Automation {
         try? await Task.sleep(for: .milliseconds(100))
       }
       if let canvas = model.canvasUpscaleSource, canvas.item?.tensorId == image.tensorId {
-        await imageJob(["method": "esrgan", "scale": 2], ImageUpscale(upscaler: .model(ImageUpscale.installed.first?.file ?? ""), scale: 2), source: image, picture: canvas.image, "the canvas image")
+        if let first = ImageUpscale.installed.first?.file {
+          await imageJob(["method": "esrgan", "scale": 2], ImageUpscale(upscaler: .model(first), scale: 2), source: image, picture: canvas.image, "the canvas image")
+        } else if let appleImage {
+          await imageJob(
+            ["method": "apple_super_resolution", "scale": appleImage], ImageUpscale(upscaler: .video(.system, nil), scale: appleImage),
+            source: image, picture: canvas.image, "the canvas image")
+        } else {
+          await refused(["method": "apple_super_resolution"], "Apple Super Resolution", "the canvas image with Apple's not offered")
+        }
       } else {
         check(false, "the canvas shows the image")
       }
@@ -1194,7 +1221,15 @@ extension Automation {
         try? await Task.sleep(for: .milliseconds(100))
       }
       if model.canvasClip?.tensorId == clip.tensorId {
-        await clipJob(["method": "seedvr2", "scale": "max"], .init(method: .seedVR2, scale: ClipUpscale.maxFactor, seedVR2Model: ImageUpscale.seedVR2Models(in: model.modelFiles).first?.file ?? ""), "the clip on the canvas")
+        if let seedVR2 = ImageUpscale.seedVR2Models(in: model.modelFiles).first?.file,
+           ClipUpscale.offeredScales(width: side, height: side, method: .seedVR2).contains(ClipUpscale.maxFactor)
+        {
+          await clipJob(["method": "seedvr2", "scale": "max"], .init(method: .seedVR2, scale: ClipUpscale.maxFactor, seedVR2Model: seedVR2), "the clip on the canvas")
+        } else if let appleClip {
+          await clipJob(["method": "apple_super_resolution"], .init(method: .system, scale: appleClip), "the clip on the canvas")
+        } else {
+          await refused(["method": "apple_super_resolution"], "Apple Super Resolution", "the clip on the canvas with Apple's not offered")
+        }
       } else {
         check(false, "the canvas plays the clip")
       }
