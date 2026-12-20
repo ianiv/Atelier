@@ -1,4 +1,5 @@
 @preconcurrency import _MediaGenerationKit
+import Accelerate
 import CoreGraphics
 import CryptoKit
 @preconcurrency import DataModels
@@ -3066,16 +3067,10 @@ nonisolated enum ImageTensor {
     let height = shape[1]
     let width = shape[2]
     let channels = shape[3]
-    // ARGB tensors (see `rgb`) have the color after the alpha channel.
-    let first = channels == 4 ? 1 : 0
     var rgba = [UInt8](repeating: 255, count: width * height * 4)
     tensor.withUnsafeBytes { raw in
-      let values = raw.bindMemory(to: FloatType.self)
-      for pixel in 0..<(width * height) {
-        for c in 0..<3 {
-          let v = (Float(values[pixel * channels + first + c]) + 1) * 127.5
-          rgba[pixel * 4 + c] = UInt8(clamping: Int(v.rounded()))
-        }
+      rgba.withUnsafeMutableBufferPointer { out in
+        writeRGB(raw.bindMemory(to: FloatType.self), channels: channels, pixels: width * height, into: out)
       }
     }
     guard let provider = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
@@ -3084,6 +3079,49 @@ nonisolated enum ImageTensor {
       bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+  }
+
+  /// Pixels per chunk of `writeRGB`: small enough that a chunk's floats stay in cache.
+  private static let chunkPixels = 16384
+
+  /// Writes the color of `pixels` pixels of `channels` values in [-1, 1] into the RGB bytes of
+  /// `rgba`, leaving its alpha bytes alone. Each value `v` becomes `(v + 1) · 127.5` in Float,
+  /// rounded half away from zero and clamped to 0…255: for every finite value the same byte as
+  /// `UInt8(clamping: Int(((v + 1) * 127.5).rounded()))`; +∞ gives 255, −∞ and NaN give 0.
+  /// Clamping comes first so the rounding only sees values ≥ 0, where adding 0.5 and truncating
+  /// rounds half away from zero (vDSP's rounding conversion leaves ties unspecified). ARGB tensors
+  /// (see `rgb`) have the color after the alpha channel.
+  static func writeRGB(_ values: UnsafeBufferPointer<FloatType>, channels: Int, pixels: Int, into rgba: UnsafeMutableBufferPointer<UInt8>) {
+    guard pixels > 0, let source = values.baseAddress, let destination = rgba.baseAddress else { return }
+    let first = channels == 4 ? 1 : 0
+    let chunks = (pixels + chunkPixels - 1) / chunkPixels
+    nonisolated(unsafe) let input = source
+    nonisolated(unsafe) let output = destination
+    DispatchQueue.concurrentPerform(iterations: chunks) { chunk in
+      let start = chunk * chunkPixels
+      let count = min(chunkPixels, pixels - start)
+      let length = count * channels
+      var floats = [Float](repeating: 0, count: length)
+      floats.withUnsafeMutableBufferPointer { scratch in
+        let f = scratch.baseAddress!
+        var from = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: input + start * channels), height: 1, width: vImagePixelCount(length), rowBytes: length * 2)
+        var to = vImage_Buffer(data: f, height: 1, width: vImagePixelCount(length), rowBytes: length * 4)
+        vImageConvert_Planar16FtoPlanarF(&from, &to, vImage_Flags(kvImageDoNotTile))
+        var one: Float = 1
+        var scale: Float = 127.5
+        var low: Float = 0
+        var high: Float = 255
+        var half: Float = 0.5
+        let n = vDSP_Length(length)
+        vDSP_vsadd(f, 1, &one, f, 1, n)
+        vDSP_vsmul(f, 1, &scale, f, 1, n)
+        vDSP_vclip(f, 1, &low, &high, f, 1, n)
+        vDSP_vsadd(f, 1, &half, f, 1, n)
+        for c in 0..<3 {
+          vDSP_vfixu8(f + first + c, vDSP_Stride(channels), output + start * 4 + c, 4, vDSP_Length(count))
+        }
+      }
+    }
   }
 
   static func tensor(from image: CGImage) -> Tensor<FloatType>? {
