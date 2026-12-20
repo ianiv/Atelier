@@ -246,7 +246,8 @@ final class AgentServer {
     one call, as a job that leaves the Create screen exactly as the user has it: use it when \
     they are working there, or for a batch. After an edit, match_colors takes out a color \
     shift; after one made with paint, pass original_history_step (the source) and \
-    unchanged_only true. To finish an image without a model (film grain, a grade, a LUT, \
+    unchanged_only true. keep_unchanged_pixels puts back what an edit left alone exactly from \
+    the image it was edited from. To finish an image without a model (film grain, a grade, a LUT, \
     matching a reference photo's colors and grain), use edit_image_look, with \
     list_grain_profiles and measure_reference; crop_image crops and heal_image removes spots and \
     blemishes, copying from a source point you pick beside each. extract_depth_map makes an \

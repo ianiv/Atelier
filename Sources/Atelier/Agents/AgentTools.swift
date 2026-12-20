@@ -43,6 +43,8 @@ final class AgentTools {
     let edit: Edit.Job?
     /// An extract_depth_map job's image, likewise.
     let depthMap: DepthMap.Job?
+    /// A keep_unchanged_pixels job's step, original and settings, likewise.
+    let snapback: Snapback.Job?
     let startedAt = Date()
     /// When its progress or outcome last changed: a task's `lastUpdatedAt`.
     var updatedAt = Date()
@@ -57,18 +59,23 @@ final class AgentTools {
     /// The waiting call's progress stream, while there is one.
     @ObservationIgnored var onProgress: ((Progress) -> Void)?
 
-    init(id: String, tool: String, label: String, colorMatch: ColorMatch.Job? = nil, edit: Edit.Job? = nil, depthMap: DepthMap.Job? = nil) {
+    init(
+      id: String, tool: String, label: String, colorMatch: ColorMatch.Job? = nil, edit: Edit.Job? = nil, depthMap: DepthMap.Job? = nil,
+      snapback: Snapback.Job? = nil
+    ) {
       self.id = id
       self.tool = tool
       self.label = label
       self.colorMatch = colorMatch
       self.edit = edit
       self.depthMap = depthMap
+      self.snapback = snapback
     }
 
     /// Whether answers name it by what it does (`label`) rather than a prompt.
     var isLabelled: Bool {
       tool == "match_colors" || tool == "edit_image_look" || tool == "crop_image" || tool == "heal_image" || tool == "extract_depth_map"
+        || tool == "keep_unchanged_pixels"
     }
 
     var status: String {
@@ -102,7 +109,7 @@ final class AgentTools {
   /// The tools that run as jobs: the ones get_job, list_jobs and cancel_job know, and the only
   /// ones that answer a client declaring the Tasks extension with a task.
   static let jobTools: Set<String> = [
-    "generate", "edit_image", "match_colors", "extract_depth_map", "edit_image_look", "crop_image", "heal_image",
+    "generate", "edit_image", "match_colors", "keep_unchanged_pixels", "extract_depth_map", "edit_image_look", "crop_image", "heal_image",
   ]
 
   /// The Edit screen's profile library when the app hands it over (`grainProfiles`).
@@ -512,6 +519,26 @@ final class AgentTools {
       ],
     ],
     [
+      "name": "keep_unchanged_pixels",
+      "title": "Keep unchanged pixels",
+      "description":
+        "Puts back, from the image an edit was made from, the pixels the edit left alone (Ideogram's snapback), so they don't come back slightly changed by the model, like Keep Unchanged Pixels in the canvas menu, and saves the result as a new history step after the edit. Pixels that differ from the original by less than threshold (average RGB difference out of 255, after a blur of `blur` pixels) are put back exactly; changed areas are kept and fade into what's put back over `feather` pixels; shade_match moves the changed part's colour to what's around it. Works on an image a model made by editing the canvas (an edit model, or Strength below 100%), and on a match_colors result (compared with its original, keeping the match). For a step this tool made it goes back to the edit it was made from and the same original; the same settings again are refused. The original is the step's input, or original_history_step. Refused for videos, steps with no input, steps made with an upscaler, and when the two images aren't the same size or the original has transparent areas. A mask on the canvas doesn't count. Runs as a job in Atelier's Queue on this device, after what's queued there: by default it waits and returns the new history_step and step_id, source_step and source_step_id (the image compared), the settings used, restored_fraction (put back exactly), changed_fraction, shade_shift {l, a, b} when shading moved, a summary and job_id. With background: true it returns a job_id at once for get_job, list_jobs and cancel_job. The same step, original and settings already waiting or running isn't queued twice: the call joins that job.",
+      "inputSchema": [
+        "type": "object",
+        "properties": [
+          "history_step": ["type": "integer", "description": "A history step from list_history or generate. Omit for the canvas image."],
+          "history_step_id": AgentStepName.idSchema("history_step"),
+          "original_history_step": ["type": "integer", "description": "The history step to compare with, instead of the image the step was made from. Must be the same size."],
+          "original_history_step_id": AgentStepName.idSchema("original_history_step"),
+          "threshold": ["type": "number", "minimum": 1, "maximum": 255, "description": "Pixels within this of the original (average RGB difference, out of 255) are put back. Default 15; higher puts back more."],
+          "blur": ["type": "number", "minimum": 0, "maximum": 64, "description": "Smoothing before comparing, in pixels, so grain and fine noise don't count as change. Default 8."],
+          "feather": ["type": "number", "minimum": 0, "maximum": 512, "description": "How far changed areas fade into what's put back, in pixels. Default 60; 0 is a hard edge."],
+          "shade_match": ["type": "boolean", "description": "Move the changed part's colour to what's around it. Default true."],
+          "background": ["type": "boolean", "description": "Return a job_id at once instead of waiting. Default false."],
+        ],
+      ],
+    ],
+    [
       "name": "extract_depth_map",
       "title": "Extract depth map",
       "description":
@@ -686,7 +713,8 @@ final class AgentTools {
       "name": "get_job",
       "title": "Get job",
       "description": """
-        Checks on a generate, edit_image, match_colors, extract_depth_map, edit_image_look, crop_image or heal_image job. \
+        Checks on a generate, edit_image, match_colors, keep_unchanged_pixels, extract_depth_map, edit_image_look, crop_image or \
+        heal_image job. \
         Until it ends it answers with its status (waiting: queued behind other runs; running, with step and total); once \
         done, with everything the job's tool returns (for generate and edit_image text, image and structured result); \
         a failed or cancelled job answers with its error. Waits up to wait_seconds for it to finish first, so calling it \
@@ -705,14 +733,14 @@ final class AgentTools {
     [
       "name": "list_jobs",
       "title": "List jobs",
-      "description": "Lists generate, edit_image, match_colors, extract_depth_map, edit_image_look, crop_image and heal_image jobs from the last hour, newest first: job_id, tool, status (waiting, running, done, failed or cancelled), progress, elapsed time and prompt (label for the tools other than generate and edit_image). A call that timed out, was cancelled or lost its connection keeps running and shows here.",
+      "description": "Lists generate, edit_image, match_colors, keep_unchanged_pixels, extract_depth_map, edit_image_look, crop_image and heal_image jobs from the last hour, newest first: job_id, tool, status (waiting, running, done, failed or cancelled), progress, elapsed time and prompt (label for the tools other than generate and edit_image). A call that timed out, was cancelled or lost its connection keeps running and shows here.",
       "inputSchema": ["type": "object", "properties": [String: Any]()],
       "annotations": ["readOnlyHint": true],
     ],
     [
       "name": "cancel_job",
       "title": "Cancel job",
-      "description": "Stops a generate, edit_image, match_colors, extract_depth_map, edit_image_look, crop_image or heal_image job, like Cancel in Atelier's Queue: a waiting job leaves the queue and a running one stops.",
+      "description": "Stops a generate, edit_image, match_colors, keep_unchanged_pixels, extract_depth_map, edit_image_look, crop_image or heal_image job, like Cancel in Atelier's Queue: a waiting job leaves the queue and a running one stops.",
       "inputSchema": [
         "type": "object",
         "required": ["job_id"],
@@ -760,6 +788,7 @@ final class AgentTools {
     case "import_video": return try await importVideo(arguments)
     case "get_image": return try await getImage(arguments)
     case "match_colors": return try await matchColors(arguments, progress: progress)
+    case "keep_unchanged_pixels": return try await keepUnchangedPixels(arguments, progress: progress)
     case "extract_depth_map": return try await extractDepthMap(arguments, progress: progress)
     case "edit_image_look": return try await editImageLook(arguments, progress: progress)
     case "crop_image": return try await cropImage(arguments, progress: progress)
@@ -1474,12 +1503,12 @@ final class AgentTools {
   /// means its arguments checked out.
   func startJob(
     tool: String, label: String, colorMatch: ColorMatch.Job? = nil, edit: Edit.Job? = nil, depthMap: DepthMap.Job? = nil,
-    background: Bool,
+    snapback: Snapback.Job? = nil, background: Bool,
     progress: @escaping (Progress) -> Void,
     work: @escaping (@escaping (Progress) -> Void) async throws -> [String: Any]
   ) async throws -> [String: Any] {
     pruneJobs()
-    let job = Job(id: AgentTasks.newJobID(), tool: tool, label: label, colorMatch: colorMatch, edit: edit, depthMap: depthMap)
+    let job = Job(id: AgentTasks.newJobID(), tool: tool, label: label, colorMatch: colorMatch, edit: edit, depthMap: depthMap, snapback: snapback)
     jobs[job.id] = job
     if !background, !ToolContext.current.createsTasks { job.onProgress = progress }
     var context = ToolContext.current
@@ -2975,6 +3004,108 @@ final class AgentTools {
         result["note"] = "Saved into “\(project)”, the project the step is in; another project is open now."
       }
       self.lastResult = "Matched colors of step \(matchedStep) in \(project)"
+      var answer = try Self.textResult(json: result)
+      answer["structuredContent"] = result
+      return answer
+    }
+  }
+
+  // MARK: - Keep Unchanged Pixels
+
+  /// keep_unchanged_pixels: queues Keep Unchanged Pixels as a job like match_colors's (waiting for
+  /// it, or with `background` answering with its id). The same step, original and settings
+  /// already waiting or running isn't queued again: the call joins that job.
+  private func keepUnchangedPixels(_ arguments: [String: Any], progress: @escaping (Progress) -> Void) async throws -> [String: Any] {
+    if let background = arguments["background"], !Self.isBoolean(background) { throw ToolError("`background` must be true or false.") }
+    let background = arguments["background"] as? Bool == true
+    let item: HistoryItem
+    if let found = try namedStep(arguments, "history_step") {
+      item = found
+    } else {
+      guard let onCanvas = create.imageItem else {
+        throw ToolError("The canvas doesn't show a saved image. Pass history_step (see list_history).")
+      }
+      item = onCanvas
+    }
+    let step = item.id.logicalTime
+    if let failure = Snapback.unavailable(Snapback.facts(of: item)) {
+      throw ToolError("History step \(step): \(failure.localizedDescription)")
+    }
+    guard let target = create.keepUnchangedTarget(for: item) else {
+      throw ToolError("History step \(step): \(Snapback.Failure.noOriginal.localizedDescription) Name one with original_history_step.")
+    }
+    // The original named by the caller, in place of the one the step was made from.
+    var original: (item: HistoryItem, tensorId: Int64)?
+    if let found = try namedStep(arguments, "original_history_step") {
+      guard !found.isVideo, let tensorId = found.imageTensorId else {
+        throw ToolError("History step \(found.id.logicalTime) has no image to compare with (a video, or an input entry with an empty canvas).")
+      }
+      guard tensorId != target.source.imageTensorId, tensorId != item.tensorId else {
+        throw ToolError("`original_history_step` is the image being compared; name the image it was edited from.")
+      }
+      original = (found, tensorId)
+    }
+    // Whole numbers in range; anything that isn't a finite number is refused, not clamped.
+    func whole(_ name: String, _ range: ClosedRange<Int>) throws -> Int? {
+      guard let given = arguments[name] else { return nil }
+      guard !Self.isBoolean(given), let value = (given as? NSNumber)?.doubleValue, value.isFinite,
+            value >= Double(range.lowerBound), value <= Double(range.upperBound)
+      else { throw ToolError("`\(name)` must be a number from \(range.lowerBound) to \(range.upperBound).") }
+      return Int(value.rounded())
+    }
+    var options = Snapback.Options()
+    if let value = try whole("threshold", Snapback.Options.thresholdRange) { options.changeThreshold = value }
+    if let value = try whole("blur", Snapback.Options.blurRange) { options.blur = value }
+    if let value = try whole("feather", Snapback.Options.featherRange) { options.feather = value }
+    if let given = arguments["shade_match"] {
+      guard Self.isBoolean(given), let value = given as? Bool else { throw ToolError("`shade_match` must be true or false.") }
+      options.shadeMatch = value
+    }
+    options = options.snapped
+    if let problem = create.keepUnchangedProblem(for: item, options: options, original: original?.tensorId) {
+      throw ToolError("History step \(step): \(problem.localizedDescription)")
+    }
+    guard let job = create.keepUnchangedJob(for: item, options: options, original: original?.tensorId) else {
+      throw ToolError("History step \(step): \(Snapback.Failure.noOriginal.localizedDescription)")
+    }
+    // Another call's job for the same step, original and settings: this call answers with it.
+    if let existing = jobs.values.first(where: { $0.finishedAt == nil && $0.snapback?.isSameJob(as: job) == true }) {
+      return try await answer(existing, background: background, progress: progress)
+    }
+    let source = target.source
+    let originalStep = original?.item.id.logicalTime
+    return try await startJob(
+      tool: "keep_unchanged_pixels", label: "Keep unchanged pixels of step \(step)", snapback: job, background: background,
+      progress: progress
+    ) { [weak self] update in
+      guard let self else { throw CancellationError() }
+      update(Progress(step: 0, total: nil, message: "Waiting for the current run to finish", isQueued: true))
+      // Named as it's called now: a rename while the job waited moved it.
+      let (saved, project) = try await self.create.keepUnchanged(forAgent: item, options: options, original: original?.tensorId) { step, message in
+        update(Progress(step: step, total: 1_000, message: message))
+      }
+      let record = saved.sidecar.snapback
+      let used = record?.options ?? options
+      func rounded(_ value: Double) -> Double { (value * 1000).rounded() / 1000 }
+      var result: [String: Any] = [
+        "project": project, "history_step": saved.id.logicalTime, "step_id": saved.tensorId,
+        "source_step": source.id.logicalTime, "source_step_id": source.tensorId,
+        "threshold": used.changeThreshold, "blur": used.blur, "feather": used.feather, "shade_match": used.shadeMatch,
+      ]
+      if let original, let originalStep {
+        result["original_history_step"] = originalStep
+        result["original_step_id"] = original.item.tensorId
+      }
+      if let restored = record?.restored { result["restored_fraction"] = rounded(restored) }
+      if let changed = record?.changed { result["changed_fraction"] = rounded(changed) }
+      if let shift = record?.shift, shift.count == 3 {
+        result["shade_shift"] = ["l": rounded(Double(shift[0])), "a": rounded(Double(shift[1])), "b": rounded(Double(shift[2]))]
+      }
+      if let record { result["summary"] = record.summary }
+      if project != self.create.history.project.name {
+        result["note"] = "Saved into “\(project)”, the project the step is in; another project is open now."
+      }
+      self.lastResult = "Kept unchanged pixels of step \(step) in \(project)"
       var answer = try Self.textResult(json: result)
       answer["structuredContent"] = result
       return answer
