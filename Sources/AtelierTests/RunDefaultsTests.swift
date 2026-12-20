@@ -87,4 +87,63 @@ struct RunDefaultsTests {
     }
     #expect(changes > 0)
   }
+
+  /// Every `AppStorage` in the app's sources names the store (`RunDefaults.store`), so a scripted
+  /// run never writes the saved settings through one: one without a `store:` writes them directly.
+  @Test nonisolated func everyAppStorageUsesTheRunStore() throws {
+    let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appending(path: "Atelier")
+    let files = try #require(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
+      .compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
+    #expect(files.count > 100)
+    var unscoped: [String] = []
+    var found = 0
+    for file in files {
+      let text = try String(contentsOf: file, encoding: .utf8)
+      for call in Self.appStorageCalls(in: text) {
+        found += 1
+        if !call.contains("store: RunDefaults.store") { unscoped.append("\(file.lastPathComponent): \(call)") }
+      }
+    }
+    #expect(found > 50)
+    #expect(unscoped.isEmpty, "AppStorage without store: RunDefaults.store:\n\(unscoped.joined(separator: "\n"))")
+  }
+
+  /// The argument lists of the `AppStorage(` calls and `@AppStorage(` attributes in `text`, from
+  /// the name to the matching parenthesis.
+  nonisolated static func appStorageCalls(in text: String) -> [String] {
+    var calls: [String] = []
+    var rest = text[...]
+    while let start = rest.range(of: "AppStorage(") {
+      var depth = 0
+      var end = start.upperBound
+      for index in rest[start.lowerBound...].indices {
+        let character = rest[index]
+        if character == "(" { depth += 1 }
+        if character == ")" {
+          depth -= 1
+          if depth == 0 {
+            end = rest.index(after: index)
+            break
+          }
+        }
+      }
+      calls.append(String(rest[start.lowerBound..<end]))
+      rest = rest[end...]
+    }
+    return calls
+  }
+
+  @Test nonisolated func findsAppStorageCalls() {
+    let text = """
+    @AppStorage("a") private var a = 1
+    @AppStorage("b", store: RunDefaults.store) private var b = Self.make()
+    _c = AppStorage(wrappedValue: Self.value(for: x), key(
+      "c"), store: RunDefaults.store)
+    """
+    #expect(
+      Self.appStorageCalls(in: text) == [
+        #"AppStorage("a")"#, #"AppStorage("b", store: RunDefaults.store)"#,
+        "AppStorage(wrappedValue: Self.value(for: x), key(\n  \"c\"), store: RunDefaults.store)",
+      ])
+  }
 }

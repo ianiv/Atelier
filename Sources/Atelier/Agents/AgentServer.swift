@@ -268,13 +268,13 @@ final class AgentServer {
     ]
   }
 
-  /// `defaults` and `secrets` are where the settings, token and certificate are kept: the user's,
-  /// or a scratch suite and memory for a scripted check's own server (`commandLine` false: no
+  /// `defaults` and `secrets` are where the settings, token and certificate are kept: the user's
+  /// (`RunDefaults.store`, which a scripted run never saves), or a scratch suite and memory for a scripted check's own server (`commandLine` false: no
   /// `--mcp` flags, and it starts whenever it's on), which can bring its own `certificate`.
   /// `skills` is the store the Skills screen shows; without one, a store of its own (in a
   /// scripted run, over a temporary folder).
   init(
-    create: CreateModel, presets: PresetStore, grainProfiles: GrainProfileStore? = nil, skills: SkillStore? = nil, defaults: UserDefaults = .standard,
+    create: CreateModel, presets: PresetStore, grainProfiles: GrainProfileStore? = nil, skills: SkillStore? = nil, defaults: UserDefaults = RunDefaults.store,
     secrets: (any RemoteSecretStore)? = nil, certificate: AgentTLSIdentity? = nil, commandLine: Bool = true
   ) {
     let skills = skills ?? SkillStore.makeForApp()

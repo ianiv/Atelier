@@ -44,4 +44,3 @@ None known.
 ## Tests and checks
 
 - **Check SD 2.x and SDXL after the MPS softmax change.** **Found during bug fixing.** No SD 2.x or SDXL model is on the dev Mac, so neither has been run since the change. Generate with each and compare against a run from before it.
-- **Scripted runs still write `@AppStorage` keys to the user's saved settings.** For example `inspectorShown` (`AtelierApp.swift`) and the Upscale sheet's method and scale. Move them to the run's volatile defaults (`RunDefaults`), as the canvas and Add To settings are.

@@ -10,13 +10,13 @@ nonisolated enum AppSettings {
   /// (MGK's own default).
   static var modelsDirectory: String {
     get {
-      if let saved = UserDefaults.standard.string(forKey: modelsDirectoryKey), !saved.isEmpty {
+      if let saved = RunDefaults.store.string(forKey: modelsDirectoryKey), !saved.isEmpty {
         return saved
       }
       return defaultModelsDirectory
     }
     set {
-      UserDefaults.standard.set(newValue, forKey: modelsDirectoryKey)
+      RunDefaults.set(newValue, forKey: modelsDirectoryKey)
     }
   }
 
@@ -34,8 +34,8 @@ nonisolated enum AppSettings {
   /// More folders models and LoRAs are read from, after `modelsDirectory`. Downloads and imports
   /// still go to `modelsDirectory`.
   static var additionalModelsDirectories: [String] {
-    get { UserDefaults.standard.stringArray(forKey: additionalModelsDirectoriesKey) ?? [] }
-    set { UserDefaults.standard.set(newValue, forKey: additionalModelsDirectoriesKey) }
+    get { RunDefaults.store.stringArray(forKey: additionalModelsDirectoriesKey) ?? [] }
+    set { RunDefaults.set(newValue, forKey: additionalModelsDirectoriesKey) }
   }
 
   /// The models folders that can be read now, in the order a file is looked up: the models
@@ -60,13 +60,13 @@ nonisolated enum AppSettings {
   /// Forgets the saved models directory, back to the default. The default isn't saved: on iPad
   /// it's inside the app's container, whose path can change when the app is updated.
   static func useDefaultModelsDirectory() {
-    UserDefaults.standard.removeObject(forKey: modelsDirectoryKey)
+    RunDefaults.store.removeObject(forKey: modelsDirectoryKey)
   }
 
   /// Whether exported, saved and dragged images carry their generation settings (on by default).
   static let embedsSettingsKey = "embedSettingsInImages"
   static var embedsSettings: Bool {
-    UserDefaults.standard.object(forKey: embedsSettingsKey) as? Bool ?? true
+    RunDefaults.store.object(forKey: embedsSettingsKey) as? Bool ?? true
   }
 
   /// Whether exported, copied, dragged and output-folder images keep the detail of a step's finer
@@ -74,21 +74,21 @@ nonisolated enum AppSettings {
   /// come at the image's own size, as the canvas and History show it.
   static let exportsFullDetailKey = "exportRefinedImagesAtFullDetail"
   static var exportsFullDetail: Bool {
-    UserDefaults.standard.object(forKey: exportsFullDetailKey) as? Bool ?? true
+    RunDefaults.store.object(forKey: exportsFullDetailKey) as? Bool ?? true
   }
 
   /// Whether each generated image is also written to the output folder (off by default, as in
   /// Draw Things). A project can override it (`ProjectOutput`).
   static let savesToOutputFolderKey = "saveToOutputFolder"
   static var savesToOutputFolder: Bool {
-    UserDefaults.standard.object(forKey: savesToOutputFolderKey) as? Bool ?? false
+    RunDefaults.store.object(forKey: savesToOutputFolderKey) as? Bool ?? false
   }
 
   /// Whether Atelier badges its icon and posts a notification when a generation finishes in the
   /// background (on by default).
   static let notifiesKey = "notifyWhenFinished"
   static var notifies: Bool {
-    UserDefaults.standard.object(forKey: notifiesKey) as? Bool ?? true
+    RunDefaults.store.object(forKey: notifiesKey) as? Bool ?? true
   }
 
   /// Whether the Mac is kept from sleeping on its own while a job runs (on by default). Only
@@ -96,7 +96,7 @@ nonisolated enum AppSettings {
   static let keepsAwakeKey = "keepMacAwakeWhileGenerating"
   static let keepsAwakeDefault = true
   static var keepsAwake: Bool {
-    UserDefaults.standard.object(forKey: keepsAwakeKey) as? Bool ?? keepsAwakeDefault
+    RunDefaults.store.object(forKey: keepsAwakeKey) as? Bool ?? keepsAwakeDefault
   }
 
   /// Whether the canvas plays a video run's step preview (off by default: it shows the first
@@ -107,7 +107,7 @@ nonisolated enum AppSettings {
   /// The default output folder; a project can name its own (`ProjectOutput`).
   static let outputFolderKey = "outputFolder"
   static var outputFolder: String {
-    if let saved = UserDefaults.standard.string(forKey: outputFolderKey), !saved.isEmpty {
+    if let saved = RunDefaults.store.string(forKey: outputFolderKey), !saved.isEmpty {
       return saved
     }
     return defaultOutputFolder
@@ -146,7 +146,7 @@ nonisolated enum PerformanceSetting: String, CaseIterable, Identifiable {
 
   var value: Int? {
     // A launch argument (`-performance.merge_lora 1`, for scripted runs) arrives as a string.
-    let object = UserDefaults.standard.object(forKey: defaultsKey)
+    let object = RunDefaults.store.object(forKey: defaultsKey)
     let saved = object as? Int ?? (object as? String).flatMap { Int($0) }
     return saved == Self.automatic ? nil : saved
   }
@@ -218,7 +218,7 @@ nonisolated enum PerformanceSetting: String, CaseIterable, Identifiable {
   /// `DeviceCapability.isTAESDPreferred`.
   static let highResolutionPreviewKey = "performance.highResolutionPreview"
   static var highResolutionPreview: Bool {
-    UserDefaults.standard.object(forKey: highResolutionPreviewKey) as? Bool
+    RunDefaults.store.object(forKey: highResolutionPreviewKey) as? Bool
       ?? DeviceCapability.isTAESDPreferred
   }
 }

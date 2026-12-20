@@ -29,9 +29,9 @@ nonisolated enum FolderBookmarks {
     #if os(iOS)
       let access = ScopedAccess(url)
       guard let data = try? access.url.bookmarkData() else { return }
-      var bookmarks = UserDefaults.standard.dictionary(forKey: key) as? [String: Data] ?? [:]
+      var bookmarks = RunDefaults.store.dictionary(forKey: key) as? [String: Data] ?? [:]
       bookmarks[url.path] = data
-      UserDefaults.standard.set(bookmarks, forKey: key)
+      RunDefaults.set(bookmarks, forKey: key)
     #endif
   }
 
@@ -45,9 +45,9 @@ nonisolated enum FolderBookmarks {
 
   /// Forgets a folder's bookmark once a setting stops using it.
   static func forget(_ path: String) {
-    var bookmarks = UserDefaults.standard.dictionary(forKey: key) as? [String: Data] ?? [:]
+    var bookmarks = RunDefaults.store.dictionary(forKey: key) as? [String: Data] ?? [:]
     bookmarks[path] = nil
-    UserDefaults.standard.set(bookmarks, forKey: key)
+    RunDefaults.set(bookmarks, forKey: key)
   }
 
   /// Whether the folder at `path` can be reached now (a picked folder on a drive that's been
@@ -64,7 +64,7 @@ nonisolated enum FolderBookmarks {
     let url = URL(fileURLWithPath: path, isDirectory: true)
     #if os(iOS)
       var stale = false
-      if let data = (UserDefaults.standard.dictionary(forKey: key) as? [String: Data])?[path],
+      if let data = (RunDefaults.store.dictionary(forKey: key) as? [String: Data])?[path],
         let resolved = try? URL(resolvingBookmarkData: data, bookmarkDataIsStale: &stale)
       {
         if stale { remember(resolved) }
