@@ -502,6 +502,7 @@ struct CanvasView: View {
     .sheet(item: Bindable(model).colorMatchSheetItem) { item in
       ColorMatchSheet(item: item, mask: model.colorMatchSheetMask)
     }
+    .sheet(item: Bindable(model).keepUnchangedSheetItem) { KeepUnchangedSheet(item: $0) }
     .sheet(item: Bindable(model).depthModelSheetItem) { item in
       DepthModelSheet(item: item, project: model.history.project.name)
     }
@@ -1094,6 +1095,8 @@ struct CanvasView: View {
       .disabled(!model.canOpenMatchColors)
     Button("Keep Unchanged Pixels") { model.keepCanvasUnchanged() }
       .disabled(!model.canKeepCanvasUnchanged)
+    Button("Keep Unchanged Pixels…") { model.openKeepUnchanged() }
+      .disabled(!model.canOpenKeepUnchanged)
     Button("Extract Depth Map") { model.extractCanvasDepthMap() }
       .disabled(!model.canExtractCanvasDepthMap)
     Button("Open in Edit") {

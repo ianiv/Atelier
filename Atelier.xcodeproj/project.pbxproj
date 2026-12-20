@@ -207,6 +207,7 @@
 		E838320792CDDEE1493BB1B9 /* CanvasMerge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B5CF3B40616D4C363F989DF /* CanvasMerge.swift */; };
 		C0104A7C11A0000000000001 /* ColorMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0104A7C11A0000000000002 /* ColorMatch.swift */; };
 		C0104A7C11A0000000000007 /* ColorMatchSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0104A7C11A0000000000008 /* ColorMatchSheet.swift */; };
+		AF7E5B000000000000000006 /* KeepUnchangedSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF7E5B000000000000000005 /* KeepUnchangedSheet.swift */; };
 		AF7E5B000000000000000002 /* KeepUnchangedPixels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF7E5B000000000000000001 /* KeepUnchangedPixels.swift */; };
 		693B6168E7ADD1442187E373 /* CanvasMask.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CC92B19664FFDC3183089CE /* CanvasMask.swift */; };
 		CD51EF1BACB5E5D84E0E11A6 /* PaintBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = D752F0E60F93A219BA545DA1 /* PaintBar.swift */; };
@@ -640,6 +641,7 @@
 		5B5CF3B40616D4C363F989DF /* CanvasMerge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasMerge.swift; sourceTree = "<group>"; };
 		C0104A7C11A0000000000002 /* ColorMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorMatch.swift; sourceTree = "<group>"; };
 		C0104A7C11A0000000000008 /* ColorMatchSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorMatchSheet.swift; sourceTree = "<group>"; };
+		AF7E5B000000000000000005 /* KeepUnchangedSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeepUnchangedSheet.swift; sourceTree = "<group>"; };
 		AF7E5B000000000000000001 /* KeepUnchangedPixels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeepUnchangedPixels.swift; sourceTree = "<group>"; };
 		3CC92B19664FFDC3183089CE /* CanvasMask.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasMask.swift; sourceTree = "<group>"; };
 		D752F0E60F93A219BA545DA1 /* PaintBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaintBar.swift; sourceTree = "<group>"; };
@@ -1087,6 +1089,7 @@
 				5B5CF3B40616D4C363F989DF /* CanvasMerge.swift */,
 				C0104A7C11A0000000000002 /* ColorMatch.swift */,
 				C0104A7C11A0000000000008 /* ColorMatchSheet.swift */,
+				AF7E5B000000000000000005 /* KeepUnchangedSheet.swift */,
 				AF7E5B000000000000000001 /* KeepUnchangedPixels.swift */,
 				3CC92B19664FFDC3183089CE /* CanvasMask.swift */,
 				D752F0E60F93A219BA545DA1 /* PaintBar.swift */,
@@ -2007,6 +2010,7 @@
 				E838320792CDDEE1493BB1B9 /* CanvasMerge.swift in Sources */,
 				C0104A7C11A0000000000001 /* ColorMatch.swift in Sources */,
 				C0104A7C11A0000000000007 /* ColorMatchSheet.swift in Sources */,
+				AF7E5B000000000000000006 /* KeepUnchangedSheet.swift in Sources */,
 				AF7E5B000000000000000002 /* KeepUnchangedPixels.swift in Sources */,
 				693B6168E7ADD1442187E373 /* CanvasMask.swift in Sources */,
 				CD51EF1BACB5E5D84E0E11A6 /* PaintBar.swift in Sources */,
