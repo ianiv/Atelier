@@ -22,7 +22,7 @@ Every image you generate is saved to the **current project**. Click **History** 
 
 Give an image 1 to 5 stars from the **Rating** row in the detail panel, the **Rating** submenu when you right-click it, or by pressing 1 to 5 in the grid or graph (0 clears it). Click the star an image already has to clear it. With several images selected, the submenu and keys rate them all at once. Rated images show their stars in the grid and the graph, and the image on the canvas in Create shows its rating above the generate buttons, where you can change it too.
 
-Ratings are saved in the project, so they stay with the image when you branch from it.
+Ratings are saved in the project, so they stay with the image when you branch from it. On the Mac, agents can rate images too, with `rate_image` (see [Atelier for agents](../MCP.md)).
 
 ## Reusing an image
 

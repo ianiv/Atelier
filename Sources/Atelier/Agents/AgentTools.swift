@@ -127,8 +127,9 @@ final class AgentTools {
   // MARK: - Definitions
 
   /// Every tool, as tools/list gives them: the ones here, then the canvas edit tools
-  /// (`AgentToolsCanvasEdit.swift`) and edit_image (`AgentToolsEditImage.swift`).
-  static let definitions: [[String: Any]] = baseDefinitions + canvasEditDefinitions + [editImageDefinition, cropImageDefinition, healImageDefinition]
+  /// (`AgentToolsCanvasEdit.swift`), edit_image, crop_image and heal_image
+  /// (`AgentToolsEditImage.swift`) and rate_image (`AgentToolsRating.swift`).
+  static let definitions: [[String: Any]] = baseDefinitions + canvasEditDefinitions + [editImageDefinition, cropImageDefinition, healImageDefinition, rateImageDefinition]
 
   private static let baseDefinitions: [[String: Any]] = [
     [
@@ -460,7 +461,7 @@ final class AgentTools {
       "name": "list_history",
       "title": "List history",
       "description":
-        "Lists the newest images and videos in the current Atelier project, newest first: history step and step_id, prompt (shortened), model, seed, size, star rating, whether it's a video, and has_mask (it remembers a mask: set_canvas_image brings it back, set_canvas_mask from_history_step applies it, get_canvas_mask history_step shows it). Includes what the user generated themselves, and input entries (kind \"input\", with a reason: imported, moodboard, cleared, mask or draw): the canvas and moodboard as they were before runs, which aren't runs themselves and have no settings of their own. A video says how long it is (frames, frames_per_second, has_audio); one brought in from outside (import_video) is imported: true, with its source_name, and has no model or settings. Use get_image to look at one. A step number can name several steps: a new branch takes the numbers its sibling branches have, and deleting a step renumbers the ones after it. step_id names one step for good: every tool taking a step number (history_step, from_history_step, …) takes it as the same name plus _id (history_step_id, …), and a number naming more than one step is refused with each one's step_id.",
+        "Lists the newest images and videos in the current Atelier project, newest first: history step and step_id, prompt (shortened), model, seed, size, star rating (rate_image sets it), whether it's a video, and has_mask (it remembers a mask: set_canvas_image brings it back, set_canvas_mask from_history_step applies it, get_canvas_mask history_step shows it). Includes what the user generated themselves, and input entries (kind \"input\", with a reason: imported, moodboard, cleared, mask or draw): the canvas and moodboard as they were before runs, which aren't runs themselves and have no settings of their own. A video says how long it is (frames, frames_per_second, has_audio); one brought in from outside (import_video) is imported: true, with its source_name, and has no model or settings. Use get_image to look at one. A step number can name several steps: a new branch takes the numbers its sibling branches have, and deleting a step renumbers the ones after it. step_id names one step for good: every tool taking a step number (history_step, from_history_step, …) takes it as the same name plus _id (history_step_id, …), and a number naming more than one step is refused with each one's step_id.",
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -785,6 +786,7 @@ final class AgentTools {
     case "grow_canvas_mask": return try await growCanvasMask(arguments)
     case "set_canvas_frame": return try await setCanvasFrame(arguments)
     case "list_history": return try Self.textResult(json: listHistory(arguments))
+    case "rate_image": return try rateImage(arguments)
     case "import_video": return try await importVideo(arguments)
     case "get_image": return try await getImage(arguments)
     case "match_colors": return try await matchColors(arguments, progress: progress)

@@ -232,8 +232,9 @@ final class AgentServer {
     To work on the same Create screen as the user, read it with get_create_screen, change its \
     prompt and settings with set_create_screen, and generate it with generate and \
     use_app_settings (no prompt). To see an image, including ones the user generated, use \
-    get_image (the canvas by default) and list_history. For videos and other long runs, call \
-    generate with background: true and check on the job_id with get_job, which waits up to \
+    get_image (the canvas by default) and list_history; rate_image gives them star ratings. \
+    For videos and other long runs, call generate with background: true and check on the \
+    job_id with get_job, which waits up to \
     wait_seconds per call (a client that declares the Tasks extension gets a task from every \
     job tool instead, and polls tasks/get). \
     To redo part of an image (a small face, a hand), work zoomed in: on the canvas, \

@@ -37,6 +37,8 @@ extension Automation {
   /// - steps named by step_id: two crops of one image are siblings with one step number, which
   ///   get_image and crop_image refuse, listing both step_ids; each step_id reaches its own step,
   ///   and still does after the image they were cropped from is deleted.
+  /// - `rate_image` refuses the siblings' shared number, rates both by step_id in one call (History
+  ///   and the project file), clears with 0, and refuses 2.5 and true.
   ///
   /// Heal, on a made-up flat noisy skin-like image with dark round spots (`healChecks`):
   ///
@@ -312,6 +314,37 @@ extension Automation {
     await agentStepChecks(model, call: call, step: step, check: check)
   }
 
+  /// rate_image on two sibling steps: their shared number is refused and nothing is rated; both by
+  /// step_id are rated in one call, in History and in the project file, answering each one's
+  /// rating and the one before; 0 clears a rating, and a rating that isn't a whole 0–5 is refused.
+  private static func agentRatingChecks(
+    _ model: CreateModel, call: (String, [String: Any]) async -> (result: [String: Any], error: String?), a: HistoryItem, b: HistoryItem,
+    check: (Bool, String) -> Void
+  ) async {
+    let history = model.history
+    let stored = { (item: HistoryItem) in history.project.ratings[item.tensorId] ?? 0 }
+    let ambiguous = await call("rate_image", ["history_step": Int(a.id.logicalTime), "rating": 3])
+    check(
+      ambiguous.error?.contains("step_id \(a.tensorId)") == true && history.rating(of: a) == 0 && history.rating(of: b) == 0,
+      "rate_image refuses a step number two steps share, and rates neither\(ambiguous.error == nil ? ": it was taken" : "")")
+
+    let both = await call("rate_image", ["steps": [["history_step_id": a.tensorId], ["history_step_id": b.tensorId]], "rating": 4])
+    let answered = (both.result["steps"] as? [[String: Any]]) ?? []
+    let ids = answered.compactMap { ($0["step_id"] as? NSNumber)?.int64Value }
+    check(
+      both.error == nil && ids == [a.tensorId, b.tensorId] && answered.allSatisfy { $0["rating"] as? Int == 4 && $0["previous_rating"] as? Int == 0 }
+        && history.rating(of: a) == 4 && history.rating(of: b) == 4 && stored(a) == 4 && stored(b) == 4,
+      "rate_image rates both steps by step_id in one call, in History and the project file\(both.error.map { ": \($0)" } ?? "")")
+
+    let cleared = await call("rate_image", ["history_step_id": a.tensorId, "rating": 0])
+    let fraction = await call("rate_image", ["history_step_id": b.tensorId, "rating": 2.5])
+    let flag = await call("rate_image", ["history_step_id": b.tensorId, "rating": true])
+    check(
+      cleared.error == nil && history.rating(of: a) == 0 && stored(a) == 0 && fraction.error != nil && flag.error != nil && history.rating(of: b) == 4,
+      "rate_image clears a rating with 0 and refuses 2.5 and true, leaving the rating as it was\(cleared.error.map { ": \($0)" } ?? "")")
+    history.setRating(0, for: [b])
+  }
+
   /// Steps named by step_id (`AgentStepLookup`): two crops of one image are sibling steps with one
   /// number, which the tools refuse, listing both with their step_ids; each step_id finds its own
   /// step, and still does after a delete of the image they were cropped from renumbers them.
@@ -384,6 +417,8 @@ extension Automation {
     check(
       both.error?.contains("not both") == true && unknown.error?.contains("No step with step_id 1 ") == true,
       "a number and a step_id together, or an unknown step_id, are refused")
+
+    await agentRatingChecks(model, call: call, a: a, b: b, check: check)
 
     do {
       try await history.delete([base])
