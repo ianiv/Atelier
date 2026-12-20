@@ -40,7 +40,7 @@ Planned work that isn't built yet. Items marked **User request** or **User-repor
 
 ## Known failures
 
-- **MiniMax H3 video isn't deterministic past frame 5.** FL2VA with TeaCache (512 × 512, 17 frames, 8 steps, seed 42): the first frame and the audio are byte-identical every run, but decoded frames 6 and on differ between runs by about 51 dB, on main 4f25010 as well. Suspect the VAE decode of the later latent frames, or the H.264 encode; compare the decoded tensors before encoding to tell which.
+None known.
 
 ## Tests and checks
 
