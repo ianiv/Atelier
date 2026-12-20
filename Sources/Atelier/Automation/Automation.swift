@@ -58,7 +58,8 @@ import SwiftUI
 /// and runs from them (AutomationPaint.swift). `--queue-check` runs the queue
 /// (AutomationQueue.swift), and `--project-pin-check` runs jobs into their own project while
 /// another is open, renamed or deleted (AutomationProjectPin.swift). `--color-match-check` matches an edit's colors to its original
-/// (AutomationColorMatch.swift). `--depth-check` extracts depth maps from the canvas menu and
+/// (AutomationColorMatch.swift). `--keep-unchanged-check` puts back what an edit left alone, from
+/// the canvas menu, the sheet and the agent tool (AutomationKeepUnchanged.swift). `--depth-check` extracts depth maps from the canvas menu and
 /// the agent tool (AutomationDepth.swift). `--vae-check` runs models with other VAE files made in a
 /// temporary models folder (AutomationVAE.swift). `--merge-lora-check` merges LoRAs into a model
 /// in a temporary models folder and compares their images (AutomationModelMerge.swift). `--input-entries-check` records and restores input entries, and
@@ -160,7 +161,7 @@ enum Automation {
       "--timeline-check", "--upscale-check", "--timeline-export-check", "--flashvsr-check", "--recavsr-check", "--kandinsky-image-check", "--kandinsky-video-check",
       "--model-folders-check", "--styles-check", "--use-settings-style-check", "--cleanup-check", "--engine-check", "--playback-check",
       "--remote-check", "--remote-net-check", "--remote-shots", "--remote-url-check", "--remote-tailnet-check",
-      "--catalog-retry-check", "--model-move-check", "--library-batch-check", "--add-folder-check", "--registry-check", "--hf-link-check", "--color-match-check", "--depth-check", "--vae-check", "--merge-lora-check", "--canvas-clip-check",
+      "--catalog-retry-check", "--model-move-check", "--library-batch-check", "--add-folder-check", "--registry-check", "--hf-link-check", "--color-match-check", "--keep-unchanged-check", "--depth-check", "--vae-check", "--merge-lora-check", "--canvas-clip-check",
       "--create-delete-check", "--reference-video-check", "--reference-video-run",
       "--history-loras-check",
       "--input-entries-check", "--entries-freeze-check", "--tab-switch-bench", "--delete-project-check", "--compact-check", "--project-pin-check",
@@ -416,6 +417,10 @@ enum Automation {
     }
     if args.contains("--color-match-check") {
       colorMatchCheck(model)
+      return
+    }
+    if args.contains("--keep-unchanged-check") {
+      keepUnchangedCheck(model, presets: presets)
       return
     }
     if args.contains("--edit-screen-check") {

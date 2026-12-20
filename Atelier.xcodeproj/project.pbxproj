@@ -294,6 +294,7 @@
 		469B64F8C59A46CF817DCC2E /* AutomationVAE.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62F98472588B482DABB9C14A /* AutomationVAE.swift */; };
 		89E47FACB21461F6AECE544F /* AutomationModelMerge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5500F7D187C71D7C21FDB807 /* AutomationModelMerge.swift */; };
 		C0104A7C11A0000000000003 /* AutomationColorMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0104A7C11A0000000000004 /* AutomationColorMatch.swift */; };
+		AF7E5B00000000000000000A /* AutomationKeepUnchanged.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF7E5B000000000000000009 /* AutomationKeepUnchanged.swift */; };
 		DE97DE970000000000000008 /* AutomationDepth.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE97DE970000000000000007 /* AutomationDepth.swift */; };
 		B63D012FD33DEDAA9EA00D0D /* AutomationCompaction.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FE1744542785D6205C42FC0 /* AutomationCompaction.swift */; };
 		E17E00000000000000000001 /* AutomationInputEntries.swift in Sources */ = {isa = PBXBuildFile; fileRef = E17E00000000000000000002 /* AutomationInputEntries.swift */; };
@@ -754,6 +755,7 @@
 		62F98472588B482DABB9C14A /* AutomationVAE.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationVAE.swift; sourceTree = "<group>"; };
 		5500F7D187C71D7C21FDB807 /* AutomationModelMerge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationModelMerge.swift; sourceTree = "<group>"; };
 		C0104A7C11A0000000000004 /* AutomationColorMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationColorMatch.swift; sourceTree = "<group>"; };
+		AF7E5B000000000000000009 /* AutomationKeepUnchanged.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationKeepUnchanged.swift; sourceTree = "<group>"; };
 		DE97DE970000000000000007 /* AutomationDepth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationDepth.swift; sourceTree = "<group>"; };
 		5FE1744542785D6205C42FC0 /* AutomationCompaction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationCompaction.swift; sourceTree = "<group>"; };
 		E17E00000000000000000002 /* AutomationInputEntries.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationInputEntries.swift; sourceTree = "<group>"; };
@@ -1062,6 +1064,7 @@
 				BCD0E3B144D0F2E36A4FDB7F /* AutomationKandinskyImage.swift */,
 				0044325591EB432EE4C60561 /* AutomationKandinskyVideo.swift */,
 				C0104A7C11A0000000000004 /* AutomationColorMatch.swift */,
+				AF7E5B000000000000000009 /* AutomationKeepUnchanged.swift */,
 				DE97DE970000000000000007 /* AutomationDepth.swift */,
 				5FE1744542785D6205C42FC0 /* AutomationCompaction.swift */,
 				E17E00000000000000000002 /* AutomationInputEntries.swift */,
@@ -1887,6 +1890,7 @@
 				BED99A5C051AA9AF61CD72F2 /* AutomationKandinskyImage.swift in Sources */,
 				4C266C02CD87E2256D8DA12E /* AutomationKandinskyVideo.swift in Sources */,
 				C0104A7C11A0000000000003 /* AutomationColorMatch.swift in Sources */,
+				AF7E5B00000000000000000A /* AutomationKeepUnchanged.swift in Sources */,
 				DE97DE970000000000000008 /* AutomationDepth.swift in Sources */,
 				B63D012FD33DEDAA9EA00D0D /* AutomationCompaction.swift in Sources */,
 				E17E00000000000000000001 /* AutomationInputEntries.swift in Sources */,

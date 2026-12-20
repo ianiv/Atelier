@@ -12,8 +12,6 @@ Planned work that isn't built yet. Items marked **User request** or **User-repor
 
 ## Canvas
 
-- **Keep Unchanged Pixels after a generation.** **User request.** Keep Unchanged Pixels (`Snapback.keepingUnchangedPixels`) only runs as part of an edit, decided by the toggle before Generate. Let it also be applied afterwards to an edited image that was made without it, as Match Colors to Original is: a canvas context-menu item (and a sheet with the change threshold, blur, feather and shade match, which today are fixed at snapback.py's 15 / 8 / 60 / on), comparing the edited image with the image it was edited from (the same "original" rule Match Colors uses), saved as a new History step after it, run as a job in the Queue on this device, with an agent tool beside `match_colors`. Decide whether a step that already had it applied offers it again with other settings (from its own source, not its result), and how it combines with Match Colors on the same step (snapback first, since shade match already moves the kept part).
-
 - **Select by description.** Type what you want selected ("the red car", "her hair") and Segment Anything selects it. The Select tool had a placeholder **Select:** text field for this, removed in 6423498 because the feature was never finished.
 
 ## Edit screen
