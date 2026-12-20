@@ -29,7 +29,7 @@ nonisolated extension Snapback {
     var blur: Int
     /// How far a changed area fades into what's put back, in pixels.
     var feather: Int
-    /// Whether the changed part is moved in Lab to the colour of what's around it.
+    /// Whether the changed part is moved in Lab to the color of what's around it.
     var shadeMatch: Bool
 
     static let thresholdRange = 1...255
@@ -177,8 +177,8 @@ nonisolated extension Snapback {
   struct StepFacts: Sendable {
     var tensorId: Int64
     var isVideo = false
-    /// An input entry (Imported, Moodboard and the like), a depth map, or a step saved from the Edit
-    /// screen: none of them is an edit a model made.
+    /// An input entry (Imported, Moodboard and the like): not an edit a model made, as a depth map
+    /// and a step saved from the Edit screen aren't either.
     var isEntry = false
     var isDepthMap = false
     var isEditScreen = false
@@ -282,19 +282,26 @@ nonisolated extension Snapback {
   @concurrent static func keepingUnchanged(
     _ edited: CGImage, original: CGImage, options: Options, progress: @escaping @Sendable (Double) -> Void = { _ in }
   ) async throws -> (image: CGImage, outcome: Outcome) {
-    let (made, reference) = try pixels(edited: edited, original: original)
-    try Task.checkCancellation()
-    progress(0.1)
     let options = options.snapped
-    let outcome = try run(
-      output: made, reference: reference, width: edited.width, height: edited.height,
-      changeThreshold: Float(options.changeThreshold), blur: Double(options.blur), feather: Double(options.feather),
-      shadeMatch: options.shadeMatch, keepsAlpha: false
-    ) { fraction in
+    var outcome: Outcome
+    // Both inputs go before the image is made, so at most the result and its copy are held then.
+    do {
+      let (made, reference) = try pixels(edited: edited, original: original)
       try Task.checkCancellation()
-      progress(0.1 + 0.85 * fraction)
+      progress(0.1)
+      outcome = try run(
+        output: made, reference: reference, width: edited.width, height: edited.height,
+        changeThreshold: Float(options.changeThreshold), blur: Double(options.blur), feather: Double(options.feather),
+        shadeMatch: options.shadeMatch, keepsAlpha: false
+      ) { fraction in
+        try Task.checkCancellation()
+        progress(0.1 + 0.85 * fraction)
+      }
     }
-    guard let image = cgImage(rgb: outcome.pixels, width: edited.width, height: edited.height) else { throw Failure.unreadable }
+    let image = cgImage(rgb: outcome.pixels, width: edited.width, height: edited.height)
+    // The image holds its own copy; the outcome is wanted for its figures.
+    outcome.pixels = []
+    guard let image else { throw Failure.unreadable }
     return (image, outcome)
   }
 
@@ -394,13 +401,14 @@ nonisolated extension Snapback {
 
   /// Why Keep Unchanged Pixels can't run, or didn't.
   enum Failure: LocalizedError, Equatable {
-    case video, notAnEdit, noOriginal, upscaled, transparentOriginal, sameSettings, unreadable, noSettings
+    case video, noImage, notAnEdit, noOriginal, upscaled, transparentOriginal, sameSettings, unreadable, noSettings
     case sizeMismatch(original: (Int, Int), image: (Int, Int))
     case projectMissing(String), stepMissing(String), failed(String)
 
     var errorDescription: String? {
       switch self {
       case .video: "Keep Unchanged Pixels works on images, not videos."
+      case .noImage: "This step has no image of its own to compare."
       case .notAnEdit: "This image wasn't made by editing another, so there's nothing to compare it with."
       case .noOriginal: "This image has no original in the project that it lines up with."
       case .upscaled: "This image was upscaled as it was made, so it doesn't line up with its original."

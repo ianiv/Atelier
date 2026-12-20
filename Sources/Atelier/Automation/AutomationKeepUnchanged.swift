@@ -84,7 +84,7 @@ extension Automation {
       // The original, a gradient; the edit, the original nudged by up to 6 with a block pasted in.
       let width = 768, height = 512
       let block = (x: 320..<448, y: 192..<320)
-      let blockColor: [UInt8] = [230, 40, 200]
+      let blockColor: [UInt8] = [40, 190, 90]
       var originalPixels = [UInt8](), editPixels = [UInt8]()
       for y in 0..<height {
         for x in 0..<width {
@@ -259,7 +259,8 @@ extension Automation {
       check(away > 0 && exact == away, "every pixel away from the block is the original's exactly (\(exact) of \(away))")
       let center = ((block.y.lowerBound + 64) * width + block.x.lowerBound + 64) * 3
       let kept = Array(madePixels[center..<center + 3])
-      check(zip(kept, blockColor).allSatisfy { abs(Int($0) - Int($1)) <= 8 }, "the block is kept (\(kept))")
+      // Match shading moves it a little toward the gradient around it.
+      check(zip(kept, blockColor).allSatisfy { abs(Int($0) - Int($1)) <= 16 }, "the block is kept (\(kept))")
       check(await shown(result) && model.image?.width == width, "the canvas shows the result")
       check(
         RunDefaults.store.integer(forKey: KeepUnchangedSheet.thresholdKey) == 40 && KeepUnchangedSheet.remembered == rememberedOptions,

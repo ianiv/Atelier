@@ -193,7 +193,7 @@ struct KeepUnchangedPixelsAfterTests {
     #expect((try? Snapback.pixels(edited: big, original: image(width: 8, height: 6)))?.edited.count == 8 * 6 * 3)
   }
 
-  /// A plain image, filled with one colour.
+  /// A plain image, filled with one color.
   func image(width: Int, height: Int, alpha: CGFloat = 1) -> CGImage {
     let context = CGContext(
       data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,

@@ -3986,10 +3986,10 @@ final class CreateModel {
 
   /// The image an edit was made from: a Keep Unchanged Pixels or Match Colors result's own
   /// original, else the step's input (the canvas it was edited from), else its first moodboard
-  /// image with weight. The parent isn't
-  /// used: a step that took no canvas wasn't made from it. Also says which tensor it is (nil for a
-  /// moodboard image), which the result records, and the moodboard image to carry along. Read from
-  /// `project`, the step's own, which by default is the current one.
+  /// image with weight. The parent isn't used: a step that took no canvas wasn't made from it. Also
+  /// says which tensor it is (nil for a moodboard image), which the result records, and the
+  /// moodboard image to carry along. Read from `project`, the step's own, which by default is the
+  /// current one.
   func originalImage(for item: HistoryItem, in project: Project? = nil) async -> (
     image: CGImage, tensorId: Int64?, moodboard: GenerationEngine.Reference?
   )? {

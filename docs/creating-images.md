@@ -270,7 +270,7 @@ To do it to an image that's already made, Control-click the edited image on the 
 - **Threshold** (1–64, default 15): pixels whose difference from the original (the average of red, green and blue, out of 255) is below it are put back. Toward **Original** more is put back; toward **Edit** more of the edit stays.
 - **Smoothing** (0–32 px, default 8): the differences are blurred this far before they're compared, so grain and fine noise don't count as change.
 - **Blend** (0–200 px, default 60): how far a changed area fades into what's put back. 0 is a hard edge.
-- **Match shading around changes** (on by default): moves the changed part's colour to what's around it, so it doesn't sit lighter or darker than what's put back.
+- **Match shading around changes** (on by default): moves the changed part's color to what's around it, so it doesn't sit lighter or darker than what's put back.
 
 The preview compares both images at no more than 1280 pixels across, with Smoothing and Blend scaled down as far, so it's close to the full-size result but not exact; the line under the settings says how much it puts back. The sheet starts from the settings you last applied there; the menu item always uses the defaults. **Apply** queues it; it's unavailable, with the reason under the settings, while the same is already waiting or running. The two images must be the same size, or the sheet says so ("The original is 1024×1024 and this image 2048×2048, so they don't line up."), and the original can't have transparent areas.
 

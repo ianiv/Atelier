@@ -20,6 +20,11 @@ struct KeepUnchangedSheet: View {
   @State private var blur: Double
   @State private var feather: Double
   @State private var shadeMatch: Bool
+  /// The sliders' ranges: the sheet's, reaching as far as the step's own settings when it was made
+  /// with larger ones (by an agent), so they start where those are.
+  private let thresholdRange: ClosedRange<Int>
+  private let blurRange: ClosedRange<Int>
+  private let featherRange: ClosedRange<Int>
   @State private var preview: Result<Snapback.Preview, Snapback.Failure>?
   @State private var rendered: Snapback.Preview.Rendered?
   /// The height the controls take when all of them show, which is as tall as their scroll view
@@ -39,7 +44,10 @@ struct KeepUnchangedSheet: View {
 
   init(item: HistoryItem) {
     self.item = item
-    let start = item.sidecar.snapback?.options ?? Self.remembered
+    let start = (item.sidecar.snapback?.options ?? Self.remembered).snapped
+    thresholdRange = Self.range(Snapback.Options.sheetThreshold, reaching: start.changeThreshold)
+    blurRange = Self.range(Snapback.Options.sheetBlur, reaching: start.blur)
+    featherRange = Self.range(Snapback.Options.sheetFeather, reaching: start.feather)
     _threshold = State(initialValue: Double(start.changeThreshold))
     _blur = State(initialValue: Double(start.blur))
     _feather = State(initialValue: Double(start.feather))
@@ -58,6 +66,11 @@ struct KeepUnchangedSheet: View {
       blur: number(blurKey, Snapback.Options.sheetBlur, defaults.blur),
       feather: number(featherKey, Snapback.Options.sheetFeather, defaults.feather),
       shadeMatch: store.object(forKey: shadeMatchKey) as? Bool ?? defaults.shadeMatch)
+  }
+
+  /// `range`, made longer to take `value` when that's past its end.
+  static func range(_ range: ClosedRange<Int>, reaching value: Int) -> ClosedRange<Int> {
+    range.lowerBound...max(range.upperBound, value)
   }
 
   /// Keeps `options` for the next time the sheet opens on an image without settings of its own.
@@ -122,18 +135,18 @@ struct KeepUnchangedSheet: View {
         VStack(alignment: .leading, spacing: 12) {
           Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 2) {
             slider(
-              "Threshold", $threshold, range: Snapback.Options.sheetThreshold, value: "\(options.changeThreshold)",
+              "Threshold", $threshold, range: thresholdRange, value: "\(options.changeThreshold)",
               ends: true, hint: "Pixels within this of the original (out of 255) are put back.")
             slider(
-              "Smoothing", $blur, range: Snapback.Options.sheetBlur, value: "\(options.blur) px", ends: false,
+              "Smoothing", $blur, range: blurRange, value: "\(options.blur) px", ends: false,
               hint: "Evens out grain and fine noise before comparing.")
             slider(
-              "Blend", $feather, range: Snapback.Options.sheetFeather, value: "\(options.feather) px", ends: false,
+              "Blend", $feather, range: featherRange, value: "\(options.feather) px", ends: false,
               hint: "How far changed areas fade into what's put back.")
           }
           VStack(alignment: .leading, spacing: 4) {
             Toggle("Match shading around changes", isOn: $shadeMatch)
-            Text("Moves the changed part's colour to what's around it.")
+            Text("Moves the changed part's color to what's around it.")
               .font(.caption).foregroundStyle(.secondary)
           }
           Toggle("Show Changed Areas", isOn: $showsChanges)
@@ -162,8 +175,7 @@ struct KeepUnchangedSheet: View {
         Button("Cancel", role: .cancel) { dismiss() }
           .keyboardShortcut(.cancelAction)
         Button("Apply") {
-          Self.remember(options)
-          create.keepUnchanged(item, options: options)
+          if create.keepUnchanged(item, options: options) { Self.remember(options) }
           dismiss()
         }
         .keyboardShortcut(.defaultAction)

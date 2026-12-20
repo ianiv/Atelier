@@ -265,7 +265,7 @@ struct QueueRow: View {
           Image(systemName: DepthMap.symbol).foregroundStyle(.secondary).accessibilityHidden(true)
         }
       } else if let snapback = job.request?.snapback {
-        // As a colour match: its steps are in its own project.
+        // As a color match: its steps are in its own project.
         let tensorId = if case .finished(let tensorId) = job.status { tensorId } else { snapback.sourceTensorId }
         if inOpenProject, let item = create.history.item(tensorId: tensorId) {
           Thumbnail(item: item)

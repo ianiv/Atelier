@@ -1,5 +1,7 @@
 import CoreGraphics
+@preconcurrency import Diffusion
 import Foundation
+@preconcurrency import NNC
 
 extension CreateModel {
   /// What Keep Unchanged Pixels on `item`, a step of the open project, compares
@@ -70,13 +72,23 @@ extension CreateModel {
     keepUnchanged(item, options: Snapback.Options())
   }
 
-  /// Keep Unchanged Pixels… on `item` with the sheet's settings.
-  func keepUnchanged(_ item: HistoryItem, options: Snapback.Options) {
+  /// Keep Unchanged Pixels… on `item` with the sheet's settings; false when it couldn't be queued,
+  /// which `errorMessage` then says.
+  @discardableResult
+  func keepUnchanged(_ item: HistoryItem, options: Snapback.Options) -> Bool {
     do {
       try queueKeepUnchanged(item, options: options)
+      return true
     } catch {
       errorMessage = error.localizedDescription
+      return false
     }
+  }
+
+  /// The result as the project stores it, made away from the main actor: at 48 MP it takes long
+  /// enough to stall the screen.
+  @concurrent private static func imageTensor(from image: CGImage) async -> Tensor<FloatType>? {
+    ImageTensor.tensor(from: image)
   }
 
   /// The waiting or running Keep Unchanged Pixels job for `item` with `options`, if any.
@@ -208,7 +220,8 @@ extension CreateModel {
           }
           item = found
         }
-        guard !item.isVideo, let imageTensorId = item.imageTensorId else { throw Snapback.Failure.video }
+        guard !item.isVideo else { throw Snapback.Failure.video }
+        guard let imageTensorId = item.imageTensorId else { throw Snapback.Failure.noImage }
         guard let edited = await project.read({ $0.image(tensorId: imageTensorId) }),
               let original = await project.read({ $0.image(tensorId: snapback.originalTensorId) })
         else { throw Snapback.Failure.unreadable }
@@ -218,7 +231,7 @@ extension CreateModel {
           Task { @MainActor in self.setRunStep(Int(fraction * 950), job) }
         }
         let (kept, outcome) = try await Snapback.keepingUnchanged(edited, original: original, options: snapback.options, progress: report)
-        guard let tensor = ImageTensor.tensor(from: kept) else { throw Snapback.Failure.unreadable }
+        guard let tensor = await Self.imageTensor(from: kept) else { throw Snapback.Failure.unreadable }
         try Task.checkCancellation()
         setRunMessage("Saving…", job)
         setRunStep(950, job)

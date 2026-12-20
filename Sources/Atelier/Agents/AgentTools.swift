@@ -522,7 +522,7 @@ final class AgentTools {
       "name": "keep_unchanged_pixels",
       "title": "Keep unchanged pixels",
       "description":
-        "Puts back, from the image an edit was made from, the pixels the edit left alone (Ideogram's snapback), so they don't come back slightly changed by the model, like Keep Unchanged Pixels in the canvas menu, and saves the result as a new history step after the edit. Pixels that differ from the original by less than threshold (average RGB difference out of 255, after a blur of `blur` pixels) are put back exactly; changed areas are kept and fade into what's put back over `feather` pixels; shade_match moves the changed part's colour to what's around it. Works on an image a model made by editing the canvas (an edit model, or Strength below 100%), and on a match_colors result (compared with its original, keeping the match). For a step this tool made it goes back to the edit it was made from and the same original; the same settings again are refused. The original is the step's input, or original_history_step. Refused for videos, steps with no input, steps made with an upscaler, and when the two images aren't the same size or the original has transparent areas. A mask on the canvas doesn't count. Runs as a job in Atelier's Queue on this device, after what's queued there: by default it waits and returns the new history_step and step_id, source_step and source_step_id (the image compared), the settings used, restored_fraction (put back exactly), changed_fraction, shade_shift {l, a, b} when shading moved, a summary and job_id. With background: true it returns a job_id at once for get_job, list_jobs and cancel_job. The same step, original and settings already waiting or running isn't queued twice: the call joins that job.",
+        "Puts back, from the image an edit was made from, the pixels the edit left alone (Ideogram's snapback), so they don't come back slightly changed by the model, like Keep Unchanged Pixels in the canvas menu, and saves the result as a new history step after the edit. Pixels that differ from the original by less than threshold (average RGB difference out of 255, after a blur of `blur` pixels) are put back exactly; changed areas are kept and fade into what's put back over `feather` pixels; shade_match moves the changed part's color to what's around it. Works on an image a model made by editing the canvas (an edit model, or Strength below 100%), and on a match_colors result (compared with its original, keeping the match). For a step this tool made it goes back to the edit it was made from and the same original; the same settings again are refused. The original is the step's input, or original_history_step. Refused for videos, steps with no input, steps made with an upscaler, and when the two images aren't the same size or the original has transparent areas. A mask on the canvas doesn't count. Runs as a job in Atelier's Queue on this device, after what's queued there: by default it waits and returns the new history_step and step_id, source_step and source_step_id (the image compared), the settings used, restored_fraction (put back exactly), changed_fraction, shade_shift {l, a, b} when shading moved, a summary and job_id. With background: true it returns a job_id at once for get_job, list_jobs and cancel_job. The same step, original and settings already waiting or running isn't queued twice: the call joins that job.",
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -533,7 +533,7 @@ final class AgentTools {
           "threshold": ["type": "number", "minimum": 1, "maximum": 255, "description": "Pixels within this of the original (average RGB difference, out of 255) are put back. Default 15; higher puts back more."],
           "blur": ["type": "number", "minimum": 0, "maximum": 64, "description": "Smoothing before comparing, in pixels, so grain and fine noise don't count as change. Default 8."],
           "feather": ["type": "number", "minimum": 0, "maximum": 512, "description": "How far changed areas fade into what's put back, in pixels. Default 60; 0 is a hard edge."],
-          "shade_match": ["type": "boolean", "description": "Move the changed part's colour to what's around it. Default true."],
+          "shade_match": ["type": "boolean", "description": "Move the changed part's color to what's around it. Default true."],
           "background": ["type": "boolean", "description": "Return a job_id at once instead of waiting. Default false."],
         ],
       ],
@@ -3032,7 +3032,7 @@ final class AgentTools {
       throw ToolError("History step \(step): \(failure.localizedDescription)")
     }
     guard let target = create.keepUnchangedTarget(for: item) else {
-      throw ToolError("History step \(step): \(Snapback.Failure.noOriginal.localizedDescription) Name one with original_history_step.")
+      throw ToolError("History step \(step): \(Snapback.Failure.noOriginal.localizedDescription)")
     }
     // The original named by the caller, in place of the one the step was made from.
     var original: (item: HistoryItem, tensorId: Int64)?
