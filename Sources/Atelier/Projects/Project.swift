@@ -3092,6 +3092,7 @@ nonisolated enum ImageTensor {
   /// rounds half away from zero (vDSP's rounding conversion leaves ties unspecified). ARGB tensors
   /// (see `rgb`) have the color after the alpha channel.
   static func writeRGB(_ values: UnsafeBufferPointer<FloatType>, channels: Int, pixels: Int, into rgba: UnsafeMutableBufferPointer<UInt8>) {
+    precondition(MemoryLayout<FloatType>.size == 2, "ImageTensor.writeRGB reads tensors as 16-bit floats")
     guard pixels > 0, let source = values.baseAddress, let destination = rgba.baseAddress else { return }
     let first = channels == 4 ? 1 : 0
     let chunks = (pixels + chunkPixels - 1) / chunkPixels
@@ -3104,9 +3105,14 @@ nonisolated enum ImageTensor {
       var floats = [Float](repeating: 0, count: length)
       floats.withUnsafeMutableBufferPointer { scratch in
         let f = scratch.baseAddress!
-        var from = vImage_Buffer(data: UnsafeMutableRawPointer(mutating: input + start * channels), height: 1, width: vImagePixelCount(length), rowBytes: length * 2)
-        var to = vImage_Buffer(data: f, height: 1, width: vImagePixelCount(length), rowBytes: length * 4)
-        vImageConvert_Planar16FtoPlanarF(&from, &to, vImage_Flags(kvImageDoNotTile))
+        let chunkValues = input + start * channels
+        var from = vImage_Buffer(
+          data: UnsafeMutableRawPointer(mutating: chunkValues), height: 1, width: vImagePixelCount(length), rowBytes: length * MemoryLayout<FloatType>.size)
+        var to = vImage_Buffer(data: f, height: 1, width: vImagePixelCount(length), rowBytes: length * MemoryLayout<Float>.size)
+        // Widening a half to a float is exact, so converting here gives the same floats.
+        if vImageConvert_Planar16FtoPlanarF(&from, &to, vImage_Flags(kvImageDoNotTile)) != kvImageNoError {
+          for index in 0..<length { f[index] = Float(chunkValues[index]) }
+        }
         var one: Float = 1
         var scale: Float = 127.5
         var low: Float = 0
