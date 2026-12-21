@@ -14,6 +14,8 @@ Planned work that isn't built yet. Items marked **User request** or **User-repor
 
 - **Select by description.** Type what you want selected ("the red car", "her hair") and Segment Anything selects it. The Select tool had a placeholder **Select:** text field for this, removed in 6423498 because the feature was never finished.
 
+- **Keep Unchanged Pixels sheet on a laptop display.** **User request.** On a MacBook the Edit and Result pictures are too small to tell apart: they don't use the sheet's full height. The sheet (`KeepUnchangedSheet`) shares Match Colors…'s sizes (`ColorMatchSheet.defaultSize`/`minSize`) and keeps the controls under the pictures, so on a short screen the controls take much of the height. Give the pictures more room there (for example controls beside the pictures when the sheet is wide and short, a default size from the screen's height, or a way to zoom the comparison), and check Match Colors…, which has the same layout.
+
 ## Edit screen
 
 - **Frequency separation.** Split the image on the Edit screen into a low-frequency band (blurred copy: colour, tone, soft shading) and a high-frequency band (original minus the blur: texture, pores, fine detail), which add back up exactly. Edit one band without touching the other: smooth blotchy colour on the low band without smudging texture, heal marks on the high band without shifting the colour under them. The Heal tool (and any other Edit screen brush) gets a band choice (Texture / Color / Both) plus a blur radius for the split. Uses no model; recorded in the edit's look (`Edit.Record`) like the rest. Builds on Tool UI and Blemish removal.
@@ -23,7 +25,7 @@ Planned work that isn't built yet. Items marked **User request** or **User-repor
 
 ## Projects
 
-- **Configurable projects folder.** Projects always live in `~/Pictures/Atelier/Projects/`. Let Settings choose the folder, like the models folder. Decide what happens to the projects already there (move them, or leave them and just switch), and handle a folder that goes missing (an unmounted external drive). The current project, session state and queued jobs, which name projects, must follow the change. On iPad the folder needs a security-scoped bookmark.
+- **Configurable projects folder.** Projects always live in `~/Pictures/Atelier/Projects/`. Let Settings choose the folder, like the models folder, including one on another volume (an external drive) so project storage can move off the internal disk. Decide what happens to the projects already there (move them, which across volumes is a copy then delete with progress and enough free space checked first, or leave them and just switch), and handle a folder that goes missing (an unmounted external drive). The current project, session state and queued jobs, which name projects, must follow the change. On iPad the folder needs a security-scoped bookmark.
 
 ## Agents (MCP)
 
