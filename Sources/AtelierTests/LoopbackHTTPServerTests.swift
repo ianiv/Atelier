@@ -292,7 +292,60 @@ struct LoopbackHTTPServerTests {
     #expect(closed, "a kept-alive connection doesn't outlive its server")
   }
 
+  /// A body past `Responder.chunkSize` (a memory-mapped video) goes out in pieces, all of it in
+  /// order, and the connection stays for the next request; a HEAD of it has its length and no body.
+  @Test func largeBodiesKeepTheConnectionOpen() async throws {
+    let size = LoopbackHTTPServer.Responder.chunkSize * 3 + 12345
+    let file = FileManager.default.temporaryDirectory.appending(path: "LoopbackHTTPServerTests-\(UUID().uuidString)")
+    try Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 7 &+ $0 >> 11) }).write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let body = try Data(contentsOf: file, options: .mappedIfSafe)
+    let (server, port) = try await Self.start { request, responder in
+      if request.path == "/big" {
+        responder.send(status: 200, contentType: "video/mp4", body: body, omitBody: request.method == "HEAD")
+      } else {
+        Self.echo(request, responder)
+      }
+    }
+    defer { server.stop() }
+    let replies = await Self.onThread {
+      let fd = Self.connect(port: port)
+      defer { Darwin.close(fd) }
+      Self.send(fd, "GET /big HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      let big = Self.readLargeResponse(fd, bodyLength: size)
+      Self.send(fd, "HEAD /big HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      let head = Self.readResponse(fd, bodyless: true)
+      Self.send(fd, "GET /next HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      let next = Self.readResponse(fd)
+      Self.send(fd, "GET /big HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+      let last = Self.readLargeResponse(fd, bodyLength: size)
+      return (big, head, next, last, Self.isClosed(fd))
+    }
+    #expect(replies.0.head.contains("Content-Length: \(size)") && replies.0.head.contains("Connection: keep-alive"))
+    #expect(replies.0.body == body, "every byte, in order")
+    #expect(replies.1?.contains("Content-Length: \(size)") == true && replies.1?.hasSuffix("\r\n\r\n") == true, "a HEAD has the length but no body")
+    #expect(replies.2?.hasSuffix("/next") == true, "the connection is kept after a large answer")
+    #expect(replies.3.head.contains("Connection: close") && replies.3.body == body)
+    #expect(replies.4, "closed after a large answer that asked to")
+  }
+
+  /// One response's head, read a byte at a time, then its `bodyLength`-byte body in bulk.
+  private static func readLargeResponse(_ fd: Int32, bodyLength: Int) -> (head: String, body: Data) {
+    var head = Data()
+    var byte: UInt8 = 0
+    while head.firstRange(of: Data("\r\n\r\n".utf8)) == nil, Darwin.read(fd, &byte, 1) == 1 { head.append(byte) }
+    var body = Data()
+    var buffer = [UInt8](repeating: 0, count: 1 << 16)
+    while body.count < bodyLength {
+      let count = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, min($0.count, bodyLength - body.count)) }
+      guard count > 0 else { break }
+      body.append(contentsOf: buffer[0..<count])
+    }
+    return (String(decoding: head, as: UTF8.self), body)
+  }
+
   @Test func reasonPhrases() {
+    #expect(LoopbackHTTPServer.Responder.reason(for: 202) == "Accepted")
     #expect(LoopbackHTTPServer.Responder.reason(for: 304) == "Not Modified")
     #expect(LoopbackHTTPServer.Responder.reason(for: 429) == "Too Many Requests")
     #expect(LoopbackHTTPServer.Responder.reason(for: 500) == "Internal Server Error")

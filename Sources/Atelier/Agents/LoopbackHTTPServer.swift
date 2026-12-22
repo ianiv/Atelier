@@ -440,6 +440,11 @@ final nonisolated class LoopbackHTTPServer: Sendable {
       handler?()
     }
 
+    /// Bodies past this go out a piece at a time, each once the one before has been taken, so a
+    /// large one (a memory-mapped video) is never copied whole, and its pages are read on the
+    /// connection's queue rather than the caller's (the main actor's, for the gallery).
+    static let chunkSize = 1 << 20
+
     /// The whole response. `omitBody` answers a HEAD: the headers `body` would have, without it.
     func send(status: Int, contentType: String? = nil, headers: [String: String] = [:], body: Data, omitBody: Bool = false) {
       var all = headers
@@ -447,7 +452,36 @@ final nonisolated class LoopbackHTTPServer: Sendable {
       // A 304 has no body, whatever its length would be.
       if status != 304 { all["Content-Length"] = String(body.count) }
       let keepAlive = state.withLock { $0.next != nil }
-      write(Self.head(status: status, headers: all, keepAlive: keepAlive ? idleTimeout : nil) + (omitBody || status == 304 ? Data() : body), final: true)
+      let head = Self.head(status: status, headers: all, keepAlive: keepAlive ? idleTimeout : nil)
+      let payload = omitBody || status == 304 ? Data() : body
+      guard payload.count > Self.chunkSize else { return write(head + payload, final: true) }
+      let (proceed, next) = state.withLock { state -> (Bool, (@Sendable () -> Void)?) in
+        guard !state.isClosed else { return (false, nil) }
+        state.isClosed = true
+        return (true, state.next)
+      }
+      guard proceed else { return }
+      connection.send(content: head, completion: .contentProcessed { [self] error in
+        if error != nil { return connection.cancel() }
+        sendBody(payload, from: 0, then: next)
+      })
+    }
+
+    /// `body` from `offset` on, a chunk at a time; then the connection's next request (`next`), or
+    /// its end.
+    private func sendBody(_ body: Data, from offset: Int, then next: (@Sendable () -> Void)?) {
+      let end = min(offset + Self.chunkSize, body.count)
+      let chunk = body[(body.startIndex + offset)..<(body.startIndex + end)]
+      let isLast = end == body.count
+      if isLast, next == nil {
+        return connection.send(
+          content: chunk, contentContext: .finalMessage, isComplete: true,
+          completion: .contentProcessed { [connection] _ in connection.cancel() })
+      }
+      connection.send(content: chunk, completion: .contentProcessed { [self] error in
+        if error != nil { return connection.cancel() }
+        if isLast { next?() } else { sendBody(body, from: end, then: next) }
+      })
     }
 
     /// An event stream has no length, so its end is the connection's.
