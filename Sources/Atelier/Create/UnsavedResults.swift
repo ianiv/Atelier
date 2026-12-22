@@ -22,7 +22,7 @@ nonisolated struct UnsavedResults {
     case land(places: Bool)
     /// The picture has no step and never will: what was beneath it comes back.
     case takeOff
-    /// The canvas shows something else, or isn't this run's to change.
+    /// The canvas shows something else, and the run isn't followed there.
     case leave
   }
 
@@ -47,12 +47,15 @@ nonisolated struct UnsavedResults {
     job(showing: image).flatMap { results[$0] }
   }
 
-  /// What the canvas does once `job`'s save ended. `follows`: its result goes on the canvas (the
-  /// foreground run, followed, of the open project). `preview`: what the canvas shows as a preview,
-  /// nil when it shows an image of its own.
-  func ending(of job: UUID, saved: Bool, follows: Bool, preview: CGImage?) -> Ending {
+  /// What the canvas does once `job`'s save ended. A picture the canvas shows gets its step there
+  /// whichever run has the foreground by then: left as a preview, it would never have one.
+  /// `offCanvas`: the result is no step of the open project's, or never shows
+  /// (`CreateModel.isOffCanvas`). `follows`: the canvas follows the run, which has the foreground.
+  /// `preview`: what the canvas shows as a preview, nil when it shows an image of its own.
+  func ending(of job: UUID, saved: Bool, offCanvas: Bool, follows: Bool, preview: CGImage?) -> Ending {
     let shows = results[job].map { $0.image === preview } ?? false
-    if saved { return follows ? .land(places: !shows) : .leave }
-    return shows ? .takeOff : .leave
+    guard saved, !offCanvas else { return shows ? .takeOff : .leave }
+    if shows { return .land(places: false) }
+    return follows ? .land(places: true) : .leave
   }
 }

@@ -269,7 +269,7 @@ enum Automation {
       return
     }
     if args.contains("--show-first-check") {
-      showFirstCheck(model)
+      showFirstCheck(model, presets: presets)
       return
     }
     if args.contains("--timeline-check") {

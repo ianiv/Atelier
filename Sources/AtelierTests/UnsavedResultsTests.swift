@@ -19,36 +19,58 @@ struct UnsavedResultsTests {
     let image = smallImage()
     let results = results(image)
     #expect(results.job(showing: image) == job)
-    #expect(results.ending(of: job, saved: true, follows: true, preview: image) == .land(places: false), "a zoom made since stays")
+    #expect(
+      results.ending(of: job, saved: true, offCanvas: false, follows: true, preview: image) == .land(places: false),
+      "a zoom made since stays")
+  }
+
+  /// A server's run saves while one here has the foreground: the canvas still shows its picture,
+  /// which would never get its step otherwise.
+  @Test func aShownResultLandsWhicheverRunHasTheForeground() {
+    let image = smallImage()
+    #expect(results(image).ending(of: job, saved: true, offCanvas: false, follows: false, preview: image) == .land(places: false))
   }
 
   /// The run's project was switched away from and back, or the picture couldn't be made: the
   /// result goes on the canvas as it lands.
   @Test func aResultNotShownIsPlacedAsItLands() {
     let results = results(smallImage())
-    #expect(results.ending(of: job, saved: true, follows: true, preview: nil) == .land(places: true))
-    #expect(results.ending(of: job, saved: true, follows: true, preview: smallImage()) == .land(places: true), "an earlier preview")
-    #expect(UnsavedResults().ending(of: job, saved: true, follows: true, preview: nil) == .land(places: true))
+    #expect(results.ending(of: job, saved: true, offCanvas: false, follows: true, preview: nil) == .land(places: true))
+    #expect(
+      results.ending(of: job, saved: true, offCanvas: false, follows: true, preview: smallImage()) == .land(places: true),
+      "an earlier preview")
+    #expect(UnsavedResults().ending(of: job, saved: true, offCanvas: false, follows: true, preview: nil) == .land(places: true))
   }
 
-  /// Something else was put on the canvas, another run took the foreground, or the job is another
-  /// project's: its save changes nothing there.
-  @Test func aRunNotFollowedLeavesTheCanvas() {
+  /// Something else was put on the canvas, or another run's preview covers it.
+  @Test func aRunNeitherShownNorFollowedLeavesTheCanvas() {
+    let results = results(smallImage())
+    for preview in [nil, smallImage()] {
+      #expect(results.ending(of: job, saved: true, offCanvas: false, follows: false, preview: preview) == .leave)
+      #expect(results.ending(of: job, saved: false, offCanvas: false, follows: false, preview: preview) == .leave)
+    }
+  }
+
+  /// Saved into a project that isn't open, or its project is being deleted: no step of the open
+  /// one's, followed or not.
+  @Test func aResultOfAnotherProjectNeverLands() {
     let image = smallImage()
     let results = results(image)
-    #expect(results.ending(of: job, saved: true, follows: false, preview: nil) == .leave)
-    #expect(results.ending(of: job, saved: true, follows: false, preview: image) == .leave)
-    #expect(results.ending(of: job, saved: false, follows: false, preview: nil) == .leave)
+    #expect(results.ending(of: job, saved: true, offCanvas: true, follows: true, preview: nil) == .leave)
+    #expect(results.ending(of: job, saved: true, offCanvas: true, follows: true, preview: image) == .takeOff)
+    #expect(results.ending(of: job, saved: false, offCanvas: true, follows: true, preview: image) == .takeOff)
   }
 
   /// Followed or not: a picture that was never saved doesn't stay.
   @Test func aFailedSaveTakesItsPictureOff() {
     let image = smallImage()
     let results = results(image)
-    #expect(results.ending(of: job, saved: false, follows: true, preview: image) == .takeOff)
-    #expect(results.ending(of: job, saved: false, follows: false, preview: image) == .takeOff)
-    #expect(results.ending(of: job, saved: false, follows: true, preview: smallImage()) == .leave, "only its own picture")
-    #expect(UnsavedResults().ending(of: job, saved: false, follows: true, preview: image) == .leave, "a run stopped before its result")
+    #expect(results.ending(of: job, saved: false, offCanvas: false, follows: true, preview: image) == .takeOff)
+    #expect(results.ending(of: job, saved: false, offCanvas: false, follows: false, preview: image) == .takeOff)
+    #expect(results.ending(of: job, saved: false, offCanvas: false, follows: true, preview: smallImage()) == .leave, "only its own picture")
+    #expect(
+      UnsavedResults().ending(of: job, saved: false, offCanvas: false, follows: true, preview: image) == .leave,
+      "a run stopped before its result")
   }
 
   /// A run here and one on a server can save at once.
@@ -57,7 +79,9 @@ struct UnsavedResultsTests {
     var results = results(first)
     results.add(UnsavedResults.Result(image: second), job: other)
     #expect(results.job(showing: second) == other && results.job(showing: smallImage()) == nil && results.job(showing: nil) == nil)
-    #expect(results.ending(of: other, saved: false, follows: true, preview: first) == .leave)
+    #expect(results.ending(of: other, saved: false, offCanvas: false, follows: true, preview: first) == .leave)
+    #expect(results.ending(of: job, saved: true, offCanvas: false, follows: false, preview: first) == .land(places: false))
+    #expect(results.ending(of: other, saved: true, offCanvas: false, follows: false, preview: first) == .leave)
     results.remove(job: other)
     #expect(!results.contains(job: other) && results.contains(job: job) && results.result(showing: second) == nil)
   }

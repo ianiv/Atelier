@@ -1682,7 +1682,7 @@ struct PromptComposer: View {
         ComposerColumn(spacing: 8) {
           // The rating of the image on the canvas, as in History.
           let item = model.imageItem
-          if item != nil || model.canvasShowsUnsavedResult {
+          if model.canvasShowsRating {
             StarRating(stars: item.map(model.history.rating(of:)) ?? 0) { stars in
               if let item { model.history.setRating(stars, for: [item]) }
             }

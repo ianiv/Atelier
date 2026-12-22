@@ -5,27 +5,36 @@ extension Automation {
   /// Checks that an image run's finished picture is on the canvas while its step is still being
   /// saved (`CreateModel.showUnsaved`), as PASS/FAIL lines. The runs are image upscales with Apple
   /// Super Resolution, which need no model files; saves are held (`oneSaveAtATime`) to look at the
-  /// moment between.
+  /// moment between. A server's runs are stood in for by upscales queued for a server that isn't
+  /// there: those run here whatever their target, and take the foreground as a server's do.
   ///
   /// 1. Held: the picture shows at full size, nothing is saved, and what needs its step is off.
   ///    Released: the same picture has its step, and a zoom made meanwhile stays.
   /// 2. The canvas is given another image while the save waits: it keeps it, and the step is saved.
-  /// 3. Another project would open while the save waits: the canvas shows what was beneath (nothing,
-  ///    when it was empty), then the result, its project being the open one still.
-  /// 4. Generate in Edit mode waits for the save, then takes the result as its input (a SKIP line
-  ///    when the model selected doesn't edit).
+  /// 3. Another project opens while the save waits: the canvas shows what was beneath (nothing, when
+  ///    it was empty), and the step goes into its own project; back there before it's saved, the
+  ///    result lands.
+  /// 4. In Edit mode, Generate waits for the save, then takes the result as its input; so does an
+  ///    agent's `generate` with use_canvas, and Generate when another server's picture covers the
+  ///    result as it lands (a SKIP line when the model selected doesn't edit).
   /// 5. Stop while the save waits still saves it.
-  /// 6. Not held: how long after decoding the picture shows, and how long after it the step lands.
-  /// 7. With `--model`, the same for a 2-step generation at 512×512; no late preview replaces its
+  /// 6. A server's run saves while a run here has the foreground: its picture stays until it
+  ///    has its step, and its rating never goes.
+  /// 7. The project is renamed while a server's run saves: the result lands under the new name. It's
+  ///    deleted, after a paired device's run took the foreground and ended: the canvas shows what
+  ///    was beneath, and nothing is saved.
+  /// 8. Not held: how long after decoding the picture shows, and how long after it the step lands.
+  /// 9. With `--model`, the same for a 2-step generation at 512×512; no late preview replaces its
   ///    picture.
-  /// 8. The save fails (the project is closed under it): the error shows and the picture is gone.
+  /// 10. The save fails (the project is closed under it): the error shows and the picture is gone.
   ///
   ///   Atelier --show-first-check --project NAME [--model M] [--side N] [--snapshot-dir DIR] [--quit]
   ///
   /// `--side` is the source image's (default 256; with Apple Super Resolution's largest factor, 4,
-  /// 1024 makes 16 MP). `--snapshot-dir` gets the window in (1), saving and saved. It
-  /// adds steps to the project, which must be a scratch one.
-  static func showFirstCheck(_ model: CreateModel) {
+  /// 1024 makes 16 MP). `--snapshot-dir` gets the window in (1), saving and saved. It adds steps to
+  /// the project, which must be a scratch one, and makes `<name>-b` (renamed `<name>-b2`) and
+  /// `<name>-c` beside it, which must be new and which it deletes, their files from the Trash too.
+  static func showFirstCheck(_ model: CreateModel, presets: PresetStore) {
     let args = CommandLine.arguments
     func value(_ name: String) -> String? {
       guard let index = args.firstIndex(of: name), index + 1 < args.count else { return nil }
@@ -63,6 +72,11 @@ extension Automation {
         check(false, "“\(name)” is open (got “\(history.project.name)”)")
         return finish()
       }
+      let other = name + "-b", renamed = name + "-b2", last = name + "-c"
+      guard !HistoryStore.scanProjectNames().contains(where: { [other, renamed, last].contains($0) }) else {
+        check(false, "“\(name)”'s siblings must be new")
+        return finish()
+      }
       let side = value("--side").flatMap(Int.init) ?? 256
       guard let source = gradient(width: side, height: side, seed: 1),
             let factor = SystemSuperResolution.scaleFactors(width: side, height: side, input: .image).max()
@@ -72,10 +86,20 @@ extension Automation {
       }
       let upscale = ImageUpscale(upscaler: .video(.system, nil), scale: factor)
 
-      /// Queues an upscale with its save held, and waits for its picture. Nil when it never shows.
-      @MainActor func heldPicture() async -> (hold: SaveHold, picture: CGImage)? {
+      /// Queues an upscale as a server's run, of a server of its own.
+      @MainActor func upscaleOnServer() async {
+        guard let request = model.imageUpscaleRequest(image: source, item: nil, as: upscale) else { return }
+        await model.queueForCheck(request, target: .remote(serverID: UUID()))
+      }
+      /// Queues an upscale, `onServer` or here, with its save held, and waits for its picture. Nil
+      /// when it never shows.
+      @MainActor func heldPicture(onServer: Bool = false) async -> (hold: SaveHold, picture: CGImage)? {
         let hold = SaveHold(model)
-        model.upscale(image: source, item: nil, as: upscale)
+        if onServer {
+          await upscaleOnServer()
+        } else {
+          model.upscale(image: source, item: nil, as: upscale)
+        }
         guard await wait(until: { model.canvasShowsUnsavedResult || queue.isEmpty }), model.canvasShowsUnsavedResult,
               let picture = model.image
         else {
@@ -95,6 +119,17 @@ extension Automation {
       @MainActor func place() async {
         model.setCanvasImage(source)
         _ = await wait(until: { model.canvasShowsImage && model.canvasImageStep != nil }, seconds: 20)
+      }
+
+      @MainActor func finishedTensor(_ id: UUID?) -> Int64? {
+        guard let job = queue.recent.first(where: { $0.id == id }), case .finished(let tensorId) = job.status else { return nil }
+        return tensorId
+      }
+      /// Removes a project file this check made from where its delete put it in the Trash. Only that
+      /// file: where its -wal, -shm or media folder went, if it had any, isn't known.
+      func emptyTrashed(_ trashed: URL?) {
+        guard let trashed else { return }
+        try? FileManager.default.removeItem(at: trashed)
       }
 
       @MainActor func snapshot(_ name: String) async {
@@ -140,52 +175,121 @@ extension Automation {
         check(history.items.count { !$0.isEntry } == count + 1, "and the result is in History")
       }
 
-      // 3. What a project switch does to the canvas, with this project still the open one after.
+      // 3. Another project opens meanwhile.
+      await history.open(last)
+      await place()
+      let lastSteps = history.items.count
+      await history.open(other)
+      await place()
+      let otherSteps = history.items.count
+      await history.open(name)
       await place()
       if let (hold, picture) = await heldPicture() {
-        await history.willSwitchProject?()
-        check(model.image === source && model.canvasShowsImage, "leaving the project puts back what was beneath")
+        let id = queue.running?.id, count = history.items.count
+        await history.open(other)
+        check(model.image === source && !model.canvasShowsUnsavedResult, "opening another project puts back what was beneath")
         await release(hold)
-        check(model.image?.width == picture.width && model.imageItem?.id == model.lastSavedStep, "back in it, the result lands")
+        check(model.image === source && history.items.count == otherSteps, "and the save changes neither it nor its canvas")
+        await history.open(name)
+        check(
+          finishedTensor(id).map { history.item(tensorId: $0) != nil } == true && history.items.count == count + 1 && model.image !== picture,
+          "the step is in the project it was queued in")
+      }
+      await place()
+      if let (hold, picture) = await heldPicture() {
+        await history.open(other)
+        await history.open(name)
+        await release(hold)
+        check(
+          model.image?.width == picture.width && model.imageItem != nil && model.imageItem?.id == model.lastSavedStep,
+          "back in it before it's saved, the result lands")
       }
       model.clearCanvas()
-      if let (hold, _) = await heldPicture() {
-        await history.willSwitchProject?()
-        check(model.image == nil && !model.canvasShowsImage, "with nothing beneath, the canvas is empty")
+      if let (hold, picture) = await heldPicture() {
+        await history.open(other)
+        check(model.image !== picture && !model.canvasShowsUnsavedResult, "with nothing beneath, the picture goes too")
         await release(hold)
+        await history.open(name)
       }
 
-      // 4. Generate in Edit mode.
-      await place()
-      if let (hold, _) = await heldPicture() {
-        model.canvasMode = .edit
-        // The result's own size, so it goes in as it is, by its step; and below Strength 100%, for
-        // models that only edit there.
-        if var settings = model.settings {
-          settings.width = side * factor
-          settings.height = side * factor
-          settings.strength = min(settings.strength, 0.6)
-          model.settings = settings
+      // 4. Edit mode, whose runs take the canvas.
+      let modeBefore = model.canvasMode
+      model.canvasMode = .edit
+      // The result's own size, so it goes in as it is, by its step; and below Strength 100%, for
+      // models that only edit there.
+      if var settings = model.settings {
+        settings.width = side * factor
+        settings.height = side * factor
+        settings.strength = min(settings.strength, 0.6)
+        model.settings = settings
+      }
+      if model.effectiveCanvasMode == .edit, model.canGenerate {
+        /// Checks that the job waiting takes what `run` saved, and removes it.
+        @MainActor func checkInput(is run: UUID?, _ message: String) {
+          let request = queue.waiting.last?.request
+          check(
+            request?.canvasTensorId != nil && request?.canvasTensorId == finishedTensor(run),
+            "\(message) (\(request == nil ? model.statusNote ?? "nothing queued" : "canvas \(request?.canvasTensorId.map(String.init) ?? "not a step")"))")
+          for job in queue.waiting { model.cancel(job.id) }
+          model.setQueuePaused(false)
         }
-        if model.effectiveCanvasMode == .edit, model.canPressGenerate {
+        await place()
+        if let (hold, _) = await heldPicture() {
+          let run = queue.running?.id
           model.setQueuePaused(true)
           model.generate()
           check(model.waitsForSave && !model.canPressGenerate && queue.waiting.isEmpty, "Generate in Edit waits for the save, and is off meanwhile")
           await hold.release()
           _ = await wait(until: { !queue.waiting.isEmpty || !model.isBusy }, seconds: 30)
-          let request = queue.waiting.last?.request
-          check(
-            request?.canvasTensorId != nil && request?.canvasTensorId == model.imageItem?.tensorId,
-            "then it takes the result as its input (\(request == nil ? model.statusNote ?? "nothing queued" : "canvas \(request?.canvasTensorId.map(String.init) ?? "not a step")"))")
-          for job in queue.waiting { model.cancel(job.id) }
-          model.setQueuePaused(false)
-        } else {
-          print("SKIP Generate in Edit: the selected model doesn't edit at its settings")
-          await release(hold)
+          checkInput(is: run, "then it takes the result as its input")
+          _ = await wait(until: { queue.isEmpty && !model.isBusy })
         }
+
+        await place()
+        if let (hold, _) = await heldPicture() {
+          let run = queue.running?.id
+          model.setQueuePaused(true)
+          var ended: String?
+          let tools = AgentTools(create: model, presets: presets)
+          let call = Task { @MainActor in
+            do {
+              _ = try await tools.call("generate", arguments: ["use_canvas": true, "use_app_settings": true]) { _ in }
+              ended = "it ran"
+            } catch {
+              ended = error.localizedDescription
+            }
+          }
+          try? await Task.sleep(for: .milliseconds(500))
+          check(queue.waiting.isEmpty && ended == nil, "an agent's use_canvas waits for the save (\(ended ?? "waiting"))")
+          await hold.release()
+          _ = await wait(until: { !queue.waiting.isEmpty || ended != nil }, seconds: 30)
+          checkInput(is: run, "then it takes the result as its input\(ended.map { ": \($0)" } ?? "")")
+          await call.value
+          _ = await wait(until: { queue.isEmpty && !model.isBusy })
+        }
+
+        // The other server's picture covers the result as soon as it lands.
+        await place()
+        if let (hold, picture) = await heldPicture(onServer: true) {
+          let run = queue.runningRemote.first?.id
+          await upscaleOnServer()
+          model.setQueuePaused(true)
+          // Its picture is made while the first one's save is held; its own save waits behind that.
+          try? await Task.sleep(for: .seconds(2))
+          check(model.image === picture, "another server's run doesn't cover the picture being saved")
+          model.generate()
+          await hold.release()
+          _ = await wait(until: { !queue.waiting.isEmpty || (queue.isEmpty && !model.isBusy) }, seconds: 30)
+          checkInput(is: run, "with two servers' runs, Generate takes the picture it was pressed on")
+          _ = await wait(until: { queue.isEmpty && !model.isBusy })
+        }
+      } else {
+        print("SKIP Generate in Edit: the selected model doesn't edit at its settings")
       }
+      model.canvasMode = modeBefore
 
       // 5. Stop.
+      await place()
       if let (hold, picture) = await heldPicture() {
         let count = history.items.count
         model.cancel()
@@ -193,7 +297,94 @@ extension Automation {
         check(history.items.count == count + 1 && model.image === picture && model.imageItem != nil, "Stop meanwhile still saves it")
       }
 
-      // 6 and 7. How long each takes, not held.
+      // 6. A run here takes the foreground from a server's that's saving.
+      await place()
+      if let (hold, picture) = await heldPicture(onServer: true) {
+        model.upscale(image: source, item: nil, as: upscale)
+        check(model.phase != .running("Saving…"), "a run here takes the foreground")
+        // Its own picture is made meanwhile; its save waits behind this one.
+        _ = await wait(until: { model.phase == .running("Saving…") })
+        check(model.image === picture, "but doesn't cover the picture being saved")
+        var rated = true, landed = false
+        let released = Task { await hold.release() }
+        while !queue.isEmpty || model.isBusy {
+          rated = rated && model.canvasShowsRating
+          if model.image === picture, let item = model.imageItem { landed = landed || item.id == model.lastSavedStep }
+          await Task.yield()
+        }
+        await released.value
+        check(landed, "saved, the picture has its step, though its run hasn't the foreground")
+        check(model.image !== picture && model.imageItem != nil && model.imageItem?.id == model.lastSavedStep, "then the run here lands its own")
+        check(rated && model.canvasShowsRating, "and the rating is there throughout")
+      }
+
+      // 7. The project is renamed, then deleted, while a server's run saves.
+      await history.open(other)
+      await place()
+      if let (hold, picture) = await heldPicture(onServer: true) {
+        let run = queue.runningRemote.first?.id
+        let rename = Task { @MainActor in try await history.renameCurrent(to: renamed) }
+        _ = await wait(until: { model.image !== picture }, seconds: 10)
+        await release(hold)
+        do {
+          _ = try await rename.value
+        } catch {
+          check(false, "the project is renamed: \(error.localizedDescription)")
+        }
+        check(
+          history.project.name == renamed && model.image === picture && model.imageItem != nil && model.imageItem?.tensorId == finishedTensor(run),
+          "renamed meanwhile, the project has the step and the canvas its picture")
+        check(!HistoryStore.scanProjectNames().contains(other), "and nothing came back under the old name")
+      }
+      if history.project.name == renamed, history.projectToOpen(afterDeleting: renamed) == last {
+        await place()
+        if let (hold, picture) = await heldPicture(onServer: true),
+           let request = model.imageUpscaleRequest(image: source, item: nil, as: upscale)
+        {
+          let run = queue.runningRemote.first?.id
+          var answered = false
+          _ = model.runForDevice(request, device: "Check Device", progress: { _ in }, completion: { _ in answered = true })
+          check(model.phase != .running("Saving…"), "a paired device's run takes the foreground")
+          _ = await wait(until: { answered && queue.running == nil })
+          check(model.image === picture && model.canvasShowsUnsavedResult && model.phase == .running("Saving…"), "and gives it back, the picture still there")
+          let delete = Task { @MainActor in try await model.deleteProject(renamed) }
+          try? await Task.sleep(for: .milliseconds(100))
+          await hold.release()
+          _ = await wait(until: { queue.isEmpty })
+          check(model.image === source && !model.canvasShowsUnsavedResult, "deleted meanwhile, the canvas shows what was beneath")
+          check(finishedTensor(run) == nil, "and nothing was saved")
+          do {
+            try await emptyTrashed(delete.value)
+          } catch {
+            check(false, "“\(renamed)” is deleted: \(error.localizedDescription)")
+          }
+          _ = await wait(until: { !model.isBusy && history.isLoaded })
+          check(
+            history.project.name == last && history.items.count == lastSteps && !HistoryStore.scanProjectNames().contains(renamed),
+            "not in the project opened in its place, nor under the deleted one's name")
+        }
+      } else {
+        check(false, "deleting “\(renamed)” would open “\(last)” (got “\(history.projectToOpen(afterDeleting: renamed))”)")
+      }
+      await history.open(name)
+      for project in [other, renamed, last] where HistoryStore.scanProjectNames().contains(project) {
+        do {
+          try await emptyTrashed(model.deleteProject(project))
+        } catch {
+          check(false, "“\(project)” is deleted: \(error.localizedDescription)")
+        }
+      }
+      // One let go just before its delete closes in the background, and can put its -wal and -shm
+      // back beside where the file was.
+      try? await Task.sleep(for: .seconds(1))
+      for project in [other, renamed, last] {
+        ProjectFiles.sweepSidecars(of: HistoryStore.url(for: project)) { file in
+          try FileManager.default.removeItem(at: file)
+          return nil
+        }
+      }
+
+      // 8 and 9. How long each takes, not held.
       @MainActor func timeRun(_ label: String, start: () -> Void) async {
         let count = history.items.count
         var decoded: Date?, shown: Date?, landed: Date?, picture: CGImage?, replaced = false
@@ -243,7 +434,7 @@ extension Automation {
         await timeRun("generation") { model.generate() }
       }
 
-      // 8. A save that fails, last: the project takes none after this.
+      // 10. A save that fails, last: the project takes none after this.
       await place()
       if let (hold, _) = await heldPicture() {
         let count = history.items.count
