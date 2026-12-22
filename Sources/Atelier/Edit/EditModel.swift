@@ -43,9 +43,30 @@ final class EditModel {
     /// The image, while it's at hand (not for one brought back from a saved record), for
     /// Match Reference.
     var image: CGImage?
-    /// The loaded profile's (`GrainProfile.Look.Reference`): part of the look, so it stays when
-    /// another step opens, and goes when another profile is chosen.
-    var isProfile = false
+    var origin = Origin.picked
+
+    enum Origin {
+      /// Picked by hand, for the picture on the screen.
+      case picked
+      /// The chosen profile's (`GrainProfile.Look.Reference`).
+      case profile
+      /// Brought back with an edited step's look.
+      case edit
+    }
+
+    /// The name of a step's own input, as `Match.Target.original` or picked as the reference.
+    static let stepsInput = GrainProfile.Look.Reference.stepsInput
+
+    /// What's left of it when a step with no look of its own opens. One that came with the look on
+    /// the screen, a profile's or an edited step's, stays as its LUT does; one picked by hand was for
+    /// the last picture, and another step's input is never this one's. `tensorId` names a step of
+    /// the project it was in.
+    func kept(inSameProject: Bool) -> Reference? {
+      guard origin != .picked, name != Self.stepsInput else { return nil }
+      var kept = self
+      if !inSameProject { kept.tensorId = nil }
+      return kept
+    }
   }
 
   /// The Create screen's model: History, the queue, the moodboard and the canvas.
@@ -467,7 +488,13 @@ final class EditModel {
   /// rendered, so Real Noise and the LUT are off and disabled with this note.
   private(set) var missingDataNote: String?
   /// Measuring a reference (Choose…, Match Reference).
-  private(set) var isMeasuring = false
+  var isMeasuring: Bool { measurements > 0 }
+  private var measurements = 0
+  /// Counts the changes that replace what a measurement is for: another reference, a profile, an
+  /// edited step's look, Reset, Undo. One that ends after a change is dropped.
+  @ObservationIgnored private var measuringGeneration = 0
+  /// Called when a reference has been measured and isn't used yet: where a test changes the look.
+  @ObservationIgnored var referenceMeasured: (() -> Void)?
   /// Exporting a PNG or LUT.
   private(set) var isExporting = false
   /// Add to History is saving the entry.
@@ -655,14 +682,28 @@ final class EditModel {
     }
     // A newer open (another step, a file, the session's restore) came in while this one read.
     guard opens.isCurrent(generation) else { return }
+    let isSameProject = if case .step(let last, _) = source { last == project.name } else { false }
     setSource(.step(project: project.name, tensorId: sourceItem.tensorId), item: sourceItem, image: picture)
-    if restored != nil || reference?.isProfile != true { reference = nil }
+    if restored == nil { carryReference(inSameProject: isSameProject) } else { reference = nil }
+    hasNoInput = false
     matchReport = nil
     if let restored { restore(restored.record, data: restored.data) }
     rebuildContext()
     EditSession(project: project.name, tensorId: sourceItem.tensorId).save()
     saveRetouchSession()
     await measureOriginal(of: sourceItem, in: project, generation: generation)
+  }
+
+  /// The reference as it goes with the look to a step with none of its own (`Reference.kept`). In
+  /// place of one that doesn't, the loaded profile's match comes back, as choosing the profile on
+  /// that step would give it: its amounts are still on the screen, and would be saved into the
+  /// profile as nothing with no reference to match to.
+  private func carryReference(inSameProject: Bool) {
+    guard let last = reference else { return }
+    reference = last.kept(inSameProject: inSameProject)
+    guard reference == nil, let look = profile?.look else { return }
+    if options.match.target == .reference { options.match.target = look.options.match.target }
+    reference = look.reference.map { Reference(name: $0.name, lab: $0.lab, histogram: $0.histogram, origin: .profile) }
   }
 
   /// The step an edited step's record says it came from, which Edit opens in its place; nil
@@ -710,8 +751,12 @@ final class EditModel {
     missingDataNote = nil
     setSource(.file(name: name), item: nil, image: image)
     original = nil
+    // With a profile loaded, the last step's input isn't matched to on another picture.
+    if reference?.name == Reference.stepsInput, profile?.look != nil { carryReference(inSameProject: false) }
     reference = reference.map { var kept = $0; kept.tensorId = nil; return kept }
     rebuildContext()
+    hasNoInput = true
+    showProfileNote(opening: true)
     EditSession.clear()
     saveRetouchSession()
   }
@@ -867,6 +912,7 @@ final class EditModel {
   /// A saved step's look and data back on the screen. A setting whose data is gone from the
   /// project is turned off, and only that one (`Edit.Record.options(without:)`).
   private func restore(_ record: Edit.Record, data: Edit.LoadedData) {
+    measuringGeneration += 1
     let lost = record.lost(data.missing)
     let look = record.options(without: lost)
     let context = record.context(with: data.blobs)
@@ -879,7 +925,7 @@ final class EditModel {
     if look.match.target == .reference, context.referenceLab != nil || context.referenceHistogram != nil {
       reference = Reference(
         name: record.referenceName ?? "Saved reference", tensorId: record.referenceTensorId, lab: context.referenceLab,
-        histogram: context.referenceHistogram)
+        histogram: context.referenceHistogram, origin: .edit)
     }
     lut = context.lut
     fileLUT = builtInLUTName == nil ? lut : nil
@@ -898,12 +944,19 @@ final class EditModel {
   private func measureOriginal(of item: HistoryItem, in project: Project, generation: Int) async {
     original = nil
     rebuildContext()
-    guard let create, let input = await create.originalImage(for: item, in: project) else { return }
+    guard let create else { return }
+    guard let input = await create.originalImage(for: item, in: project) else {
+      guard opens.isCurrent(generation), self.item?.tensorId == item.tensorId else { return }
+      hasNoInput = true
+      // What opening the step had to say comes first.
+      if note == nil { showProfileNote(opening: true) }
+      return
+    }
     let found = (image: input.image, tensorId: input.tensorId)
-    guard let measured = try? await EditPipeline.measureReference(found.image, name: "Step's Input", profile: false),
+    guard let measured = try? await EditPipeline.measureReference(found.image, name: Reference.stepsInput, profile: false),
           opens.isCurrent(generation), self.item?.tensorId == item.tensorId
     else { return }
-    original = Reference(name: "Step's Input", tensorId: found.tensorId, lab: measured.lab, histogram: measured.histogram, image: found.image)
+    original = Reference(name: Reference.stepsInput, tensorId: found.tensorId, lab: measured.lab, histogram: measured.histogram, image: found.image)
     rebuildContext()
   }
 
@@ -921,6 +974,7 @@ final class EditModel {
   /// set by hand. The step brings back the look as it was, so changes made since go with it.
   func applyProfile(_ profile: GrainProfile?, undoManager: UndoManager? = nil) {
     let old = lookState
+    measuringGeneration += 1
     self.profile = profile
     if let profile { options = profile.applied(to: options, context: context).options }
     if let look = profile?.look {
@@ -929,16 +983,41 @@ final class EditModel {
       if let carried = look.reference {
         // The very reference chosen keeps its image, which Match Reference measures.
         if reference?.lab != carried.lab || reference?.histogram != carried.histogram {
-          reference = Reference(name: carried.name, lab: carried.lab, histogram: carried.histogram, isProfile: true)
+          reference = Reference(name: carried.name, lab: carried.lab, histogram: carried.histogram)
         }
-      } else if reference?.isProfile == true {
+        reference?.origin = .profile
+      } else if reference?.origin != .picked {
         reference = nil
       }
     }
     missingDataNote = nil
     matchReport = nil
     rebuildContext()
+    showProfileNote()
     registerUndo(to: old, undoManager: undoManager)
+  }
+
+  /// The picture on the screen is known to have been made from no image, so there's no input to
+  /// match to. False while that's still being found out.
+  @ObservationIgnored private var hasNoInput = false
+  /// What `showProfileNote` last said.
+  @ObservationIgnored private var profileNote: String?
+
+  /// Says in the bottom bar what of the loaded profile doesn't show on this picture: settings from a
+  /// newer version, and a match to an input there isn't. The match's amounts stay as they are, for a
+  /// picture that has one. Takes back what it said before once that isn't so. `opening` a picture
+  /// leaves out the newer version, which was said when the profile was chosen.
+  private func showProfileNote(opening: Bool = false) {
+    let matchesInput = options.match.target == .original && (options.match.matchesLab || !options.histogram.isIdentity)
+    let notes = [opening ? nil : profile?.newerNote, hasNoInput && matchesInput && profile?.look != nil ? GrainProfile.noInputNote("this image") : nil]
+      .compactMap(\.self)
+    if !notes.isEmpty {
+      note = notes.joined(separator: " ")
+      profileNote = note
+    } else {
+      if note != nil, note == profileNote { note = nil }
+      profileNote = nil
+    }
   }
 
   /// What choosing a profile changes, for its undo step.
@@ -959,6 +1038,7 @@ final class EditModel {
         missingDataNote: missingDataNote)
     }
     set {
+      measuringGeneration += 1
       options = newValue.options
       profile = newValue.profile
       lut = newValue.lut
@@ -967,6 +1047,7 @@ final class EditModel {
       matchReport = newValue.matchReport
       missingDataNote = newValue.missingDataNote
       rebuildContext()
+      showProfileNote()
     }
   }
 
@@ -998,13 +1079,15 @@ final class EditModel {
   }
 
   /// Adds the current look to the library as `name`, the name asked for in Add to Library,
-  /// replacing the library's profile of that name, and makes it the loaded profile.
+  /// replacing the library's profile of that name, and makes it the loaded profile, whose reference
+  /// the one it matches to then is.
   @discardableResult
   func addProfileToLibrary(named name: String) throws -> GrainProfile {
     var added = profileToSave
     added.name = name
     try profiles.save(added)
     profile = added
+    if added.look?.reference != nil { reference?.origin = .profile }
     return added
   }
 
@@ -1032,9 +1115,14 @@ final class EditModel {
   /// Sets the reference the matches move toward (`Match.Target.reference`), measured off the
   /// main actor. `tensorId` names it when it's a step of the source's project.
   func setReference(image: CGImage, name: String, tensorId: Int64? = nil) async {
-    isMeasuring = true
-    defer { isMeasuring = false }
-    guard let measured = try? await EditPipeline.measureReference(image, name: name, profile: false) else {
+    measuringGeneration += 1
+    let generation = measuringGeneration
+    measurements += 1
+    defer { measurements -= 1 }
+    let measured = try? await EditPipeline.measureReference(image, name: name, profile: false)
+    referenceMeasured?()
+    guard generation == measuringGeneration else { return }
+    guard let measured else {
       note = "The reference couldn't be read."
       return
     }
@@ -1046,6 +1134,7 @@ final class EditModel {
 
   /// Clears the reference.
   func clearReference() {
+    measuringGeneration += 1
     reference = nil
     matchReport = nil
     rebuildContext()
@@ -1059,10 +1148,15 @@ final class EditModel {
   /// with its curve, RGB statistics and real noise in the context. Says how close the grain came.
   func matchReference() async {
     guard let reference, let picture = reference.image else { return }
-    isMeasuring = true
-    defer { isMeasuring = false }
+    measuringGeneration += 1
+    let generation = measuringGeneration
+    measurements += 1
+    defer { measurements -= 1 }
     let name = reference.name
-    guard let measured = try? await EditPipeline.measureReference(picture, name: name, source: name), let made = measured.profile else {
+    let measured = try? await EditPipeline.measureReference(picture, name: name, source: name)
+    referenceMeasured?()
+    guard generation == measuringGeneration else { return }
+    guard let measured, let made = measured.profile else {
       note = "The reference has no flat, mid-bright area to measure its grain on."
       return
     }
@@ -1120,6 +1214,7 @@ final class EditModel {
   /// Reset: grain.py's default look, with no profile, reference or LUT, and the look and every
   /// stage on (`grainDefaults` has none off). The seed is kept.
   func reset() {
+    measuringGeneration += 1
     var look = EditOptions.grainDefaults
     look.grain.seed = options.grain.seed
     options = look
@@ -1130,6 +1225,7 @@ final class EditModel {
     matchReport = nil
     missingDataNote = nil
     rebuildContext()
+    showProfileNote()
   }
 
   /// A new grain seed (New Grain).

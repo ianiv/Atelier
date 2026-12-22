@@ -207,6 +207,18 @@ private struct EditLookSection: View {
           ForEach(edit.profiles.profiles, id: \.name) { profile in
             Button(profile.name) { edit.applyProfile(profile, undoManager: undoManager) }
           }
+          if !edit.profiles.unreadable.isEmpty {
+            // Unavailable, each with the reason under its name.
+            Section("Can't Be Read") {
+              ForEach(edit.profiles.unreadable, id: \.file) { file in
+                Button {} label: {
+                  Text(file.file)
+                  Text(file.reason)
+                }
+                .disabled(true)
+              }
+            }
+          }
           Divider()
           // Act on the loaded profile when it's the library's; disabled otherwise.
           Button(edit.profileIsInLibrary ? "Rename “\(edit.profile?.name ?? "")”…" : "Rename…") { renaming = true }
@@ -292,7 +304,7 @@ private struct EditLookSection: View {
     if edit.isMeasuring { return "Measuring the reference…" }
     if let report = edit.matchReport { return report }
     guard let reference = edit.reference else { return "No reference chosen." }
-    if reference.isProfile { return "“\(reference.name)”, as the profile measured it." }
+    if reference.image == nil, reference.origin == .profile { return "“\(reference.name)”, as the profile measured it." }
     return reference.image == nil
       ? "Matched to “\(reference.name)” when it was saved."
       : "“\(reference.name)”. Match Reference takes on its grain."
@@ -304,7 +316,7 @@ private struct EditLookSection: View {
       Button("From Photos…") { chooseReferencePhoto() }
       Button("Step's Input") {
         if let original = edit.original, let image = original.image {
-          Task { await edit.setReference(image: image, name: "Step's Input", tensorId: original.tensorId) }
+          Task { await edit.setReference(image: image, name: EditModel.Reference.stepsInput, tensorId: original.tensorId) }
         }
       }
       .disabled(edit.originalImage == nil)
