@@ -584,7 +584,7 @@ final class AgentTools {
           "match_reference": ["type": "boolean", "description": "Measure the reference's grain and use the profile it makes, as grain.py --match does (a second or two). Default false. measure_reference shows the fit without editing."],
           "lut_path": ["type": "string", "description": "A .cube 3D LUT to apply (options.lut.strength sets how strongly)."],
           "lut": ["type": "string", "description": "One of Atelier's built-in LUTs, instead of lut_path: \(BuiltInLUTs.names.joined(separator: ", ")). options.lut.strength sets how strongly."],
-          "save_profile": ["type": "string", "description": "Also save the whole look in the user's profile library under this name: every setting, the LUT's table, the measurements (never the photo) of a reference it matches to, the grain data and the stages turned off. Not the seed, crop, Heal strokes or look_off. It's in the Edit screen's Profile menu at once, and `profile` takes the name. Saved before the job runs, so it's kept even if the render fails. A name already in the library is refused unless replace_profile is true."],
+          "save_profile": ["type": "string", "description": "Also save the whole look in the user's profile library under this name: every setting, the LUT's table, the measurements (never the photo) of a reference it matches to, the grain data and the stages turned off. Not the seed, crop, Heal strokes or look_off. It's in the Edit screen's Profile menu at once, and `profile` takes the name. Saved before the job runs, so it's kept even if the render fails. A name already in the library is refused unless replace_profile is true, or it's this very look."],
           "replace_profile": ["type": "boolean", "description": "Let save_profile (or save_profile_to, for a file in the library's folder) replace the profile of that name. Default false. Only when the user asked for that."],
           "save_profile_to": ["type": "string", "description": "Instead of save_profile: write the same profile as a .grain.json file (grain.py's format, with the rest of the look in a key grain.py ignores) to this path, or into this folder under the profile's name. A file already there is replaced, except in the library's folder."],
           "background": ["type": "boolean", "description": "Return a job_id at once instead of waiting. Default false."],
@@ -594,7 +594,7 @@ final class AgentTools {
     [
       "name": "list_grain_profiles",
       "title": "List grain profiles",
-      "description": "Lists the profiles in Atelier's library (the Edit screen's Profile menu, Application Support/Atelier/Grain Profiles): name, the reference it was measured from, its grain.py settings with a one-line summary, its reference width, brightness curve, and whether it has reference RGB statistics (for options.match.colour) and real-noise patches (for options.grain.real). whole_look says whether it holds a whole look: then look has every setting by the names edit_image_look's `options` takes, lut its LUT (name, size, strength, built_in) and reference the photo it matches to. One without changes only the settings. unreadable lists files that couldn't be read, and why. Pass a name to edit_image_look's `profile`; its `save_profile` adds one.",
+      "description": "Lists the profiles in Atelier's library (the Edit screen's Profile menu, Application Support/Atelier/Grain Profiles): name, the reference it was measured from, its grain.py settings with a one-line summary, its reference width, brightness curve, and whether it has reference RGB statistics (for options.match.colour) and real-noise patches (for options.grain.real). whole_look says whether it holds a whole look: then look has every setting by the names edit_image_look's `options` takes, lut its LUT (name, size, strength, built_in) and reference the photo it matches to. One without changes only the settings. newer_version marks one saved by a later Atelier, whose unknown settings are left out. unreadable lists files that couldn't be read, and why. Pass a name to edit_image_look's `profile`; its `save_profile` adds one.",
       "inputSchema": ["type": "object", "properties": [String: Any]()],
       "annotations": ["readOnlyHint": true],
     ],
@@ -3301,8 +3301,8 @@ final class AgentTools {
     "lens": ["motion": .number(EditOptions.nonNegative), "angle": .number(EditOptions.unbounded), "blur": .number(EditOptions.nonNegative)],
     "vignette": ["amount": .number(-1...1), "size": .number(0...1), "softness": .number(0...1)],
     "grain": [
-      "lum": .number(EditOptions.nonNegative), "size": .number(EditOptions.Grain.smallestSize...Double.infinity),
-      "chroma": .number(EditOptions.nonNegative), "csize": .number(EditOptions.Grain.smallestSize...Double.infinity),
+      "lum": .number(EditOptions.nonNegative), "size": .number(EditOptions.Grain.smallestSize...EditOptions.largest),
+      "chroma": .number(EditOptions.nonNegative), "csize": .number(EditOptions.Grain.smallestSize...EditOptions.largest),
       "real": .number(EditOptions.nonNegative), "seed": .integer,
     ],
   ]
@@ -3460,6 +3460,7 @@ final class AgentTools {
       "whole_look": profile.look != nil,
     ]
     if let look = profile.look {
+      if look.isNewer { summary["newer_version"] = true }
       if var sections = lookJSON(look.options) as? [String: Any] {
         var grain = sections["grain"] as? [String: Any]
         grain?["seed"] = nil
@@ -3580,7 +3581,7 @@ final class AgentTools {
     let background = arguments["background"] as? Bool == true
     if let given = arguments["match_reference"], !Self.isBoolean(given) { throw ToolError("`match_reference` must be true or false.") }
     let matchesReference = arguments["match_reference"] as? Bool == true
-    let saving = try Self.profileDestination(arguments, library: grainProfiles)
+    let saving = try Self.profileDestination(arguments)
     let given = try historyItem(arguments)
     guard !given.isVideo, given.hasImage else {
       throw ToolError("History step \(given.id.logicalTime) is \(given.isVideo ? "a video" : "an input entry with an empty canvas"); \(tool) takes images.")
@@ -3634,6 +3635,7 @@ final class AgentTools {
       (options, context) = profile.applied(to: options, context: context)
       profileName = profile.name
       profileSource = profile.source
+      if let note = profile.newerNote { notes.append(note) }
       if let look = profile.look {
         referenceName = look.reference?.name
         referenceTensorId = nil
@@ -3711,7 +3713,7 @@ final class AgentTools {
           options.histogram.amount = 0
           active = options.rendered
           needsTarget = false
-          notes.append("The profile matches to the step's input, and step \(source.id.logicalTime) wasn't made from an image, so that match is off.")
+          notes.append(GrainProfile.noInputNote("step \(source.id.logicalTime)"))
         } else {
           throw ToolError("Step \(source.id.logicalTime) has no input image to match to (it wasn't made from an image). Set options.match.target to reference and pass a reference.")
         }
@@ -3830,12 +3832,14 @@ final class AgentTools {
     return try Self.adding(saved, to: started)
   }
 
-  /// Whether `edit_image_look`'s `options` ask for a match to the target themselves: they name the
-  /// target, or how far to match to it.
+  /// Whether `edit_image_look`'s `options` ask for a match to the target themselves: an amount
+  /// above 0. Naming the target, or turning a match off, asks for none.
   nonisolated static func asksToMatch(_ options: Any?) -> Bool {
     let sections = options as? [String: Any]
-    let match = sections?["match"] as? [String: Any] ?? [:]
-    return sections?["histogram"] != nil || ["target", "tint", "saturation", "brightness", "contrast"].contains { match[$0] != nil }
+    func amount(_ section: String, _ key: String) -> Double {
+      ((sections?[section] as? [String: Any])?[key] as? NSNumber)?.doubleValue ?? 0
+    }
+    return amount("histogram", "amount") > 0 || ["tint", "saturation", "brightness", "contrast"].contains { amount("match", $0) > 0 }
   }
 
   /// Where a call's look is also saved as a profile.
@@ -3847,30 +3851,24 @@ final class AgentTools {
     case folder(URL)
   }
 
-  /// `save_profile` or `save_profile_to`, checked before the call does any work: a name that's
-  /// taken, or a file already in the library, needs `replace_profile`.
-  static func profileDestination(_ arguments: [String: Any], library: GrainProfileStore) throws -> ProfileDestination? {
+  /// `save_profile` or `save_profile_to`, checked before the call does any work. Whether it may
+  /// replace what's there is `saveProfile`'s, which has the profile to compare with it.
+  static func profileDestination(_ arguments: [String: Any]) throws -> ProfileDestination? {
     if let given = arguments["replace_profile"], !isBoolean(given) { throw ToolError("`replace_profile` must be true or false.") }
-    let replaces = arguments["replace_profile"] as? Bool == true
     if arguments["save_profile"] != nil, arguments["save_profile_to"] != nil {
       throw ToolError("Pass `save_profile` (a name in the library) or `save_profile_to` (a file), not both.")
     }
-    if let given = arguments["save_profile"] {
-      let name = try profileName(given)
-      library.reload()
-      try checkUnused(name, in: library, replaces: replaces)
-      return .library(name: name)
-    }
+    if let given = arguments["save_profile"] { return .library(name: try profileName(given)) }
     if let path = arguments["save_profile_to"] {
       guard let path = path as? String, !path.isEmpty else { throw ToolError("`save_profile_to` is a file or folder path.") }
-      let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+      // The one path everything after this goes by, so what's checked is what's written: "a/../b"
+      // is "b" whether or not there's an "a", and a link is the file it leads to.
+      let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardized.resolvingSymlinksInPath()
       var isDirectory: ObjCBool = false
       if path.hasSuffix("/") || (FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue) {
         return .folder(url)
       }
-      let file = url.lastPathComponent.contains(".") ? url : url.appendingPathExtension(GrainProfile.fileExtension)
-      try checkUnused(file, in: library, replaces: replaces)
-      return .file(file)
+      return .file(url.lastPathComponent.contains(".") ? url : url.appendingPathExtension(GrainProfile.fileExtension))
     }
     return nil
   }
@@ -3887,56 +3885,71 @@ final class AgentTools {
     return name
   }
 
-  private static func checkUnused(_ name: String, in library: GrainProfileStore, replaces: Bool) throws {
-    guard !replaces, library.profile(named: name) != nil else { return }
-    throw ToolError("There's already a profile named “\(name)” in the library. Pass replace_profile: true to replace it, or choose another name.")
-  }
-
-  /// A file outside the library is written over, as any `save_to` is.
-  private static func checkUnused(_ file: URL, in library: GrainProfileStore, replaces: Bool) throws {
-    guard !replaces, isIn(library, file), FileManager.default.fileExists(atPath: file.path) else { return }
-    throw ToolError("There's already a \(file.lastPathComponent) in the profile library. Pass replace_profile: true to replace it, or choose another name.")
-  }
-
-  private static func isIn(_ library: GrainProfileStore, _ file: URL) -> Bool {
-    file.deletingLastPathComponent().resolvingSymlinksInPath().path == library.directory.resolvingSymlinksInPath().path
-  }
-
   /// Writes the profile `make` gives (for a name, or nil for its own) to `destination`: the answer's
   /// `saved_profile_name` for one in the library, and its path. One written into the library's
   /// folder is listed at once, so the Edit screen's menu has it.
+  ///
+  /// In the library, a profile that has the name, or a file already there, is replaced only with
+  /// `replaces`. The very profile that's there already is an answer, not an error, so a call sent
+  /// again gives what it gave before. A file outside the library is written over, as any `save_to`
+  /// is.
   static func saveProfile(
     to destination: ProfileDestination, library: GrainProfileStore, replaces: Bool, make: (String?) -> GrainProfile
   ) throws -> [String: Any] {
     var url = library.directory
     do {
+      let profile: GrainProfile
       switch destination {
       case .library(let name):
-        // Taken meanwhile, by the screen or another call.
-        try checkUnused(name, in: library, replaces: replaces)
-        url = try library.save(make(name))
-        return ["saved_profile_name": name, "saved_profile": url.path]
+        profile = make(name)
+        library.reload()
+        url = library.url(for: name)
       case .file(let file):
+        profile = make(GrainProfile.baseName(of: file))
         url = file
       case .folder(let folder):
-        let name = make(nil).name
-        url = folder.appending(path: LayoutStore.fileName(name) + "." + GrainProfile.fileExtension)
+        profile = make(nil)
+        url = folder.appending(path: LayoutStore.fileName(profile.name) + "." + GrainProfile.fileExtension)
       }
-      try checkUnused(url, in: library, replaces: replaces)
-      let profile = if case .folder = destination { make(nil) } else { make(GrainProfile.baseName(of: url)) }
+      let inLibrary = library.holds(url)
+      if inLibrary {
+        if case .library = destination {} else { library.reload() }
+        if let listed = library.name(at: url), let stored = library.profile(named: listed), isSame(stored, profile) {
+          return ["saved_profile_name": listed, "saved_profile": url.path]
+        }
+        let taken = library.profile(named: profile.name) != nil
+        if taken, !replaces {
+          throw ToolError("There's already a profile named “\(profile.name)” in the library. Pass replace_profile: true to replace it, or choose another name.")
+        }
+        if taken, library.name(at: url) != profile.name {
+          throw ToolError("The library's “\(profile.name)” is in \(library.url(for: profile.name).lastPathComponent), so writing \(url.lastPathComponent) would make a second one. Use save_profile to replace it, or choose another file name.")
+        }
+        if !replaces, FileManager.default.fileExists(atPath: url.path) {
+          throw ToolError("There's already a \(url.lastPathComponent) in the profile library. Pass replace_profile: true to replace it, or choose another name.")
+        }
+      }
+      if case .library(let name) = destination {
+        url = try library.save(profile)
+        return ["saved_profile_name": name, "saved_profile": url.path]
+      }
       try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
       try profile.write(to: url)
+      if inLibrary { library.reload() }
     } catch let error as ToolError {
       throw error
     } catch {
       throw ToolError("Couldn't save the profile to \(ToolContext.current.isRemote ? "the library" : url.path): \(error.localizedDescription)")
     }
     var saved: [String: Any] = ["saved_profile": url.path]
-    if isIn(library, url) {
-      library.reload()
-      if let name = library.name(at: url) { saved["saved_profile_name"] = name }
-    }
+    if library.holds(url), let name = library.name(at: url) { saved["saved_profile_name"] = name }
     return saved
+  }
+
+  /// Whether two profiles are the same but for the day they were made.
+  private static func isSame(_ stored: GrainProfile, _ profile: GrainProfile) -> Bool {
+    var stored = stored
+    stored.created = profile.created
+    return stored == profile
   }
 
   /// `answer`, a tool's JSON result, with `fields` in it too. A task's answer, which has no
