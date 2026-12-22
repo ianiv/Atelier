@@ -408,6 +408,7 @@
 		ED17ED170000000000000029 /* EditPipelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED170000000000000028 /* EditPipelineTests.swift */; };
 		ED17ED170000000000005103 /* EditRenderLoopTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED170000000000005102 /* EditRenderLoopTests.swift */; };
 		ED17ED17000000000000002B /* GrainTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED17000000000000002A /* GrainTests.swift */; };
+		ED17ED1700000000000000F4 /* GrainProfileLookTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED1700000000000000F3 /* GrainProfileLookTests.swift */; };
 		ED17ED17000000000000A105 /* HealTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED17000000000000A104 /* HealTests.swift */; };
 		ED17ED17000000000000A107 /* HealStrokesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED17000000000000A106 /* HealStrokesTests.swift */; };
 		ED17ED17000000000000002D /* LUTTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED17000000000000002C /* LUTTests.swift */; };
@@ -878,6 +879,7 @@
 		ED17ED170000000000000028 /* EditPipelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditPipelineTests.swift; sourceTree = "<group>"; };
 		ED17ED170000000000005102 /* EditRenderLoopTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditRenderLoopTests.swift; sourceTree = "<group>"; };
 		ED17ED17000000000000002A /* GrainTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrainTests.swift; sourceTree = "<group>"; };
+		ED17ED1700000000000000F3 /* GrainProfileLookTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrainProfileLookTests.swift; sourceTree = "<group>"; };
 		ED17ED17000000000000A104 /* HealTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealTests.swift; sourceTree = "<group>"; };
 		ED17ED17000000000000A106 /* HealStrokesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealStrokesTests.swift; sourceTree = "<group>"; };
 		ED17ED17000000000000002C /* LUTTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LUTTests.swift; sourceTree = "<group>"; };
@@ -1393,6 +1395,7 @@
 				ED17ED170000000000000028 /* EditPipelineTests.swift */,
 				ED17ED170000000000005102 /* EditRenderLoopTests.swift */,
 				ED17ED17000000000000002A /* GrainTests.swift */,
+				ED17ED1700000000000000F3 /* GrainProfileLookTests.swift */,
 				ED17ED17000000000000A104 /* HealTests.swift */,
 				ED17ED17000000000000A106 /* HealStrokesTests.swift */,
 				ED17ED17000000000000002C /* LUTTests.swift */,
@@ -2131,6 +2134,7 @@
 				ED17ED170000000000000029 /* EditPipelineTests.swift in Sources */,
 				ED17ED170000000000005103 /* EditRenderLoopTests.swift in Sources */,
 				ED17ED17000000000000002B /* GrainTests.swift in Sources */,
+				ED17ED1700000000000000F4 /* GrainProfileLookTests.swift in Sources */,
 				ED17ED17000000000000A105 /* HealTests.swift in Sources */,
 				ED17ED17000000000000A107 /* HealStrokesTests.swift in Sources */,
 				ED17ED17000000000000002D /* LUTTests.swift in Sources */,

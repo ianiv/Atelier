@@ -250,7 +250,9 @@ final class AgentServer {
     unchanged_only true. keep_unchanged_pixels puts back what an edit left alone exactly from \
     the image it was edited from. To finish an image without a model (film grain, a grade, a LUT, \
     matching a reference photo's colors and grain), use edit_image_look, with \
-    list_grain_profiles and measure_reference; crop_image crops and heal_image removes spots and \
+    list_grain_profiles and measure_reference. A profile is a whole look, LUT included, that the \
+    user's Edit screen and edit_image_look share: save_profile keeps one by name, and profile \
+    puts it on another image. crop_image crops and heal_image removes spots and \
     blemishes, copying from a source point you pick beside each. extract_depth_map makes an \
     image's depth map (near white) as a new step, for a depth control's input. upscale \
     upscales an image or a video as Upscale… does (ESRGAN, FlashVSR+, Apple Super Resolution, \

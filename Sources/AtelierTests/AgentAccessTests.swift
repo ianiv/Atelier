@@ -102,6 +102,10 @@ struct AgentAccessTests {
       #expect(AgentPathGuard.refusal(for: [key: "/tmp/x"], isRemote: false) == nil, "\(key) from this Mac")
     }
     #expect(AgentPathGuard.refusal(for: ["prompt": "a cat"], isRemote: true) == nil)
+    // A name in the profile library is no path, and the answer's path is left out.
+    #expect(AgentPathGuard.refusal(for: ["save_profile": "Night", "replace_profile": true], isRemote: true) == nil)
+    let answer = AgentPathGuard.strippingPaths(["structuredContent": ["saved_profile_name": "Night", "saved_profile": "/tmp/Night.grain.json"]])
+    #expect((answer["structuredContent"] as? [String: Any])?.keys.sorted() == ["saved_profile_name"])
     #expect(AgentPathGuard.allowsImageSource("data:image/png;base64,AAAA", isRemote: true))
     #expect(!AgentPathGuard.allowsImageSource("/Users/me/a.png", isRemote: true))
     #expect(AgentPathGuard.allowsImageSource("/Users/me/a.png", isRemote: false))

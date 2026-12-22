@@ -560,7 +560,7 @@ final class AgentTools {
       "name": "edit_image_look",
       "title": "Edit image look",
       "description":
-        "Gives an image a look on Atelier's Edit screen and saves it as a new history step after its source, like the screen's Save to History: film grain (grain.py's random grain and a profile's real noise), color matching to a reference or the step's original (Reinhard Lab and histogram), a grade (exposure, brightness, highlights, shadows, temperature, tint, contrast, saturation, vibrance), a 3D LUT, halation, lens blur and motion smear, and a vignette. Needs no model. Non-destructive: for a step this tool or the Edit screen made, it goes back to that step's source and starts from the look the step records; for any other step it starts from no change. Over that base go, in order: the profile (`profile` from list_grain_profiles, or `profile_path`), or with `match_reference` the profile Match Reference fits to the reference (grain.py --match: grain, size, colour noise, colour size, colour 0.6, its brightness curve, RGB statistics and real noise); the LUT (`lut`, a built-in, or `lut_path`, at strength 1); the reference (`reference_path` or `reference_history_step`, which sets options.match.target to reference); then `options`, where every key left out stays as the layers below set it. The seed is 7 unless the base or options say otherwise. Runs as a job in Atelier's Queue on this device, after what's queued there: by default it waits and returns the new history_step and step_id, source_step and source_step_id, the options used, the profile/reference/LUT names, match_report (with match_reference) and job_id. With background: true it returns a job_id at once for get_job, list_jobs and cancel_job. The same edit already waiting or running isn't queued twice: the call joins that job. The saved size snaps to multiples of 64. A step's crop and Heal strokes (crop_image, heal_image, the Edit screen) are kept: the answer gives crop and heal_spots. Leaves the Edit screen as the user has it. Not for videos.",
+        "Gives an image a look on Atelier's Edit screen and saves it as a new history step after its source, like the screen's Save to History: film grain (grain.py's random grain and a profile's real noise), color matching to a reference or the step's original (Reinhard Lab and histogram), a grade (exposure, brightness, highlights, shadows, temperature, tint, contrast, saturation, vibrance), a 3D LUT, halation, lens blur and motion smear, and a vignette. Needs no model. Non-destructive: for a step this tool or the Edit screen made, it goes back to that step's source and starts from the look the step records; for any other step it starts from no change. Over that base go, in order: the profile (`profile` from list_grain_profiles, or `profile_path`; one with a whole look replaces the base's look altogether, its LUT and turned-off stages included, and turns the look on; one without changes only grain.py's settings and the grain data), or with `match_reference` the profile Match Reference fits to the reference (grain.py --match: grain, size, colour noise, colour size, colour 0.6, its brightness curve, RGB statistics and real noise); the LUT (`lut`, a built-in, or `lut_path`, at strength 1); the reference (`reference_path` or `reference_history_step`, which sets options.match.target to reference); then `options`, where every key left out stays as the layers below set it: what the call passes wins over the profile. `save_profile` keeps the look in the user's profile library, under a name the Edit screen's Profile menu and later calls use. The seed is 7 unless the base or options say otherwise. Runs as a job in Atelier's Queue on this device, after what's queued there: by default it waits and returns the new history_step and step_id, source_step and source_step_id, the options used, the profile/reference/LUT names, match_report (with match_reference), saved_profile_name (with save_profile) and job_id. With background: true it returns a job_id at once for get_job, list_jobs and cancel_job. The same edit already waiting or running isn't queued twice: the call joins that job. The saved size snaps to multiples of 64. A step's crop and Heal strokes (crop_image, heal_image, the Edit screen) are kept: the answer gives crop and heal_spots. Leaves the Edit screen as the user has it. Not for videos.",
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -576,15 +576,17 @@ final class AgentTools {
               "look_off": ["type": "boolean"],
             ],
           ],
-          "profile": ["type": "string", "description": "A grain profile from list_grain_profiles: its settings and grain data. Not with match_reference."],
-          "profile_path": ["type": "string", "description": "A .grain.json profile file anywhere (grain.py's or Grain Studio's), instead of profile."],
+          "profile": ["type": "string", "description": "A profile from list_grain_profiles. A whole look (whole_look there) replaces the look: every setting, the LUT, the reference it matches to, the grain data and the stages turned off; only the seed, crop and Heal strokes are kept. An older or grain.py profile changes only its settings and grain data. `lut`, a reference and `options` in the same call win over it. Not with match_reference."],
+          "profile_path": ["type": "string", "description": "A .grain.json profile file anywhere (Atelier's, grain.py's or Grain Studio's), instead of profile."],
           "reference_path": ["type": "string", "description": "An image file to match to (options.match, options.histogram) and, with match_reference, to fit grain to."],
           "reference_history_step": ["type": "integer", "description": "A history step of the current project to use as the reference, instead of reference_path."],
           "reference_history_step_id": AgentStepName.idSchema("reference_history_step"),
           "match_reference": ["type": "boolean", "description": "Measure the reference's grain and use the profile it makes, as grain.py --match does (a second or two). Default false. measure_reference shows the fit without editing."],
           "lut_path": ["type": "string", "description": "A .cube 3D LUT to apply (options.lut.strength sets how strongly)."],
           "lut": ["type": "string", "description": "One of Atelier's built-in LUTs, instead of lut_path: \(BuiltInLUTs.names.joined(separator: ", ")). options.lut.strength sets how strongly."],
-          "save_profile_to": ["type": "string", "description": "Also write the look as a .grain.json profile (grain.py's format) to this file, or into this folder under the profile's name."],
+          "save_profile": ["type": "string", "description": "Also save the whole look in the user's profile library under this name: every setting, the LUT's table, the measurements (never the photo) of a reference it matches to, the grain data and the stages turned off. Not the seed, crop, Heal strokes or look_off. It's in the Edit screen's Profile menu at once, and `profile` takes the name. Saved before the job runs, so it's kept even if the render fails. A name already in the library is refused unless replace_profile is true."],
+          "replace_profile": ["type": "boolean", "description": "Let save_profile (or save_profile_to, for a file in the library's folder) replace the profile of that name. Default false. Only when the user asked for that."],
+          "save_profile_to": ["type": "string", "description": "Instead of save_profile: write the same profile as a .grain.json file (grain.py's format, with the rest of the look in a key grain.py ignores) to this path, or into this folder under the profile's name. A file already there is replaced, except in the library's folder."],
           "background": ["type": "boolean", "description": "Return a job_id at once instead of waiting. Default false."],
         ],
       ],
@@ -592,7 +594,7 @@ final class AgentTools {
     [
       "name": "list_grain_profiles",
       "title": "List grain profiles",
-      "description": "Lists the grain profiles in Atelier's library (the Edit screen's profile menu, Application Support/Atelier/Grain Profiles): name, the reference it was measured from, its grain.py settings with a one-line summary, its reference width, brightness curve, and whether it has reference RGB statistics (for options.match.colour) and real-noise patches (for options.grain.real). Pass a name to edit_image_look's `profile`.",
+      "description": "Lists the profiles in Atelier's library (the Edit screen's Profile menu, Application Support/Atelier/Grain Profiles): name, the reference it was measured from, its grain.py settings with a one-line summary, its reference width, brightness curve, and whether it has reference RGB statistics (for options.match.colour) and real-noise patches (for options.grain.real). whole_look says whether it holds a whole look: then look has every setting by the names edit_image_look's `options` takes, lut its LUT (name, size, strength, built_in) and reference the photo it matches to. One without changes only the settings. unreadable lists files that couldn't be read, and why. Pass a name to edit_image_look's `profile`; its `save_profile` adds one.",
       "inputSchema": ["type": "object", "properties": [String: Any]()],
       "annotations": ["readOnlyHint": true],
     ],
@@ -3256,7 +3258,9 @@ final class AgentTools {
       grainProfiles.reload()
       guard let found = grainProfiles.profile(named: name) else {
         let names = grainProfiles.profiles.map(\.name)
-        throw ToolError("No grain profile “\(name)” in the library. \(names.isEmpty ? "The library is empty." : "It has: \(names.joined(separator: ", ")).")")
+        throw ToolError("No grain profile “\(name)” in the library. \(names.isEmpty ? "The library is empty." : "It has: \(names.joined(separator: ", ")).")"
+          + (grainProfiles.unreadable.isEmpty
+            ? "" : " Files that couldn't be read: \(grainProfiles.unreadable.map { "\($0.file) (\($0.reason))" }.joined(separator: ", "))."))
       }
       return found
     }
@@ -3437,7 +3441,9 @@ final class AgentTools {
     ]
   }
 
-  /// A profile for list_grain_profiles: its name, where it came from, and its settings.
+  /// A profile for list_grain_profiles: its name, where it came from, and its settings; with a
+  /// whole look, the look by the names `options` takes, and its LUT and reference by name, never
+  /// their data.
   static func profileSummary(_ profile: GrainProfile) -> [String: Any] {
     let s = profile.settings
     var summary: [String: Any] = [
@@ -3449,17 +3455,57 @@ final class AgentTools {
       "has_ref_stats": profile.refStats != nil, "real_noise_patches": profile.real?.count ?? 0,
       "summary": "grain \(s.lum) at size \(s.size)x, colour noise \(s.chroma) at \(s.csize)x, blur \(s.blur)"
         + (s.motion > 1 ? ", smear \(s.motion) px at \(s.angle)°" : "") + (s.colour > 0 ? ", colour \(s.colour)" : "")
-        + (s.real > 0 ? ", real noise \(s.real)" : "") + (s.expo != 0 ? ", exposure \(s.expo)" : "") + (s.tint != 0 ? ", tint \(s.tint)" : ""),
+        + (s.real > 0 ? ", real noise \(s.real)" : "") + (s.expo != 0 ? ", exposure \(s.expo)" : "") + (s.tint != 0 ? ", tint \(s.tint)" : "")
+        + lookSummary(profile.look),
+      "whole_look": profile.look != nil,
     ]
+    if let look = profile.look {
+      if var sections = lookJSON(look.options) as? [String: Any] {
+        var grain = sections["grain"] as? [String: Any]
+        grain?["seed"] = nil
+        sections["grain"] = grain
+        sections["lut"] = ["strength": look.options.lut.strength]
+        summary["look"] = sections
+      }
+      if let lut = look.lut {
+        summary["lut"] = [
+          "name": lut.name, "size": lut.size, "strength": look.options.lut.strength, "built_in": BuiltInLUTs.name(of: lut) != nil,
+        ] as [String: Any]
+      }
+      if let reference = look.reference { summary["reference"] = reference.name }
+    }
     if let source = profile.source { summary["source"] = source }
     if let created = profile.created { summary["created"] = created }
     if let curve = profile.curve { summary["curve"] = finite(curve) }
     return summary
   }
 
+  /// The rest of a whole look in a few words, for `profileSummary`'s line: what it has beyond
+  /// grain.py's settings, and the sections turned off.
+  private static func lookSummary(_ look: GrainProfile.Look?) -> String {
+    guard let look else { return "" }
+    let options = look.options
+    var grade = options.grade
+    grade.exposure = 0
+    grade.tint = 0
+    var parts: [String] = []
+    if options.match.matchesLab || !options.histogram.isIdentity {
+      parts.append("matched to \(look.reference.map { "“\($0.name)”" } ?? "the step's input")")
+    }
+    if !grade.isIdentity { parts.append("a grade") }
+    if let lut = look.lut { parts.append("LUT \(lut.name) at \(options.lut.strength)") }
+    if !options.halation.isIdentity { parts.append("halation \(options.halation.amount)") }
+    if !options.vignette.isIdentity { parts.append("vignette \(options.vignette.amount)") }
+    if !options.off.isEmpty { parts.append("off: \(options.off.sorted().map(\.rawValue).joined(separator: " "))") }
+    return parts.map { ", " + $0 }.joined()
+  }
+
   private func listGrainProfiles() -> [String: Any] {
     grainProfiles.reload()
     var listing: [String: Any] = ["profiles": grainProfiles.profiles.map(Self.profileSummary)]
+    if !grainProfiles.unreadable.isEmpty {
+      listing["unreadable"] = grainProfiles.unreadable.map { ["file": $0.file, "reason": $0.reason] }
+    }
     // Another device can't open the folder.
     if !ToolContext.current.isRemote { listing["folder"] = grainProfiles.directory.path }
     return listing
@@ -3518,7 +3564,9 @@ final class AgentTools {
   /// screen it's non-destructive: an edited step goes back to its source, starting from the look
   /// it records. The look's layers go on in the order the screen's controls would put them:
   /// that base (or no change), the profile (or Match Reference's), the LUT, the reference, then
-  /// `options`. The Edit screen itself is left as it is.
+  /// `options`, so what a call passes wins over its profile. A profile holding a whole look
+  /// replaces the base's rather than going over it (`GrainProfile.applied(to:context:)`, as on the
+  /// screen). The Edit screen itself is left as it is.
   ///
   /// The base keeps the step's crop and Heal strokes (its record's), so a new look never silently
   /// drops them. `crop_image` comes through here with `crop`, `heal_image` with `heal`: the change
@@ -3532,6 +3580,7 @@ final class AgentTools {
     let background = arguments["background"] as? Bool == true
     if let given = arguments["match_reference"], !Self.isBoolean(given) { throw ToolError("`match_reference` must be true or false.") }
     let matchesReference = arguments["match_reference"] as? Bool == true
+    let saving = try Self.profileDestination(arguments, library: grainProfiles)
     let given = try historyItem(arguments)
     guard !given.isVideo, given.hasImage else {
       throw ToolError("History step \(given.id.logicalTime) is \(given.isVideo ? "a video" : "an input entry with an empty canvas"); \(tool) takes images.")
@@ -3546,6 +3595,8 @@ final class AgentTools {
     var options = EditOptions.identity
     var context = EditPipeline.Context.empty
     var profileName: String?
+    /// The reference photo the profile was measured from, which one saved from it keeps.
+    var profileSource: String?
     var referenceName: String?
     var referenceTensorId: Int64?
     /// What the context's Lab statistics and histograms were measured from.
@@ -3577,10 +3628,18 @@ final class AgentTools {
     if matchesReference, arguments["profile"] != nil || arguments["profile_path"] != nil {
       throw ToolError("Pass `profile`/`profile_path` or `match_reference`, not both: Match Reference makes the profile.")
     }
+    /// The profile matches to the step's input, which the call itself didn't ask for.
+    var profileMatchesInput = false
     if let profile = try grainProfile(name: arguments["profile"], path: arguments["profile_path"]) {
-      options = profile.settings.applied(to: options)
-      context = context.using(profile)
+      (options, context) = profile.applied(to: options, context: context)
       profileName = profile.name
+      profileSource = profile.source
+      if let look = profile.look {
+        referenceName = look.reference?.name
+        referenceTensorId = nil
+        if options.match.target == .reference { measuredTarget = look.reference == nil ? nil : .reference }
+        profileMatchesInput = options.match.target == .original && !Self.asksToMatch(arguments["options"])
+      }
     }
     if arguments["lut"] != nil, arguments["lut_path"] != nil {
       throw ToolError("Pass `lut` (a built-in) or `lut_path` (a .cube file), not both.")
@@ -3620,32 +3679,41 @@ final class AgentTools {
         guard let made = measured.profile, let match = measured.match, let stats = made.refStats else {
           throw ToolError("“\(reference.name)” has no flat, mid-bright area to measure its grain on, so match_reference can't fit grain to it.")
         }
-        options = made.settings.applied(to: options)
-        context = context.using(made)
+        (options, context) = made.applied(to: options, context: context)
         profileName = made.name
+        profileSource = made.source
         report = Self.matchReportJSON(match, stats: stats, width: reference.image.width, height: reference.image.height)
       }
     } else if matchesReference {
       throw ToolError("`match_reference` measures a reference: pass `reference_path` or `reference_history_step`.")
     }
     options = try Self.lookOptions(arguments["options"], over: options).snapped
+    // What a profile keeps: the look as asked for, a match this step has no input for included.
+    let look = options
 
     // The match target's measurements: the original's, measured now, or none. What a stage
     // that's off needs isn't asked for: it doesn't render, and the screen measures the
     // original again when the step opens.
-    let active = options.rendered
-    let needsTarget = active.match.matchesLab || !active.histogram.isIdentity
+    var active = options.rendered
+    var needsTarget = active.match.matchesLab || !active.histogram.isIdentity
     if options.match.target != measuredTarget {
       context.referenceLab = nil
       context.referenceHistogram = nil
       if options.match.target == .original, needsTarget {
         // The step's input only, as the screen's "Step's Input": a step made from no image has none.
-        guard let found = await create.originalImage(for: source, in: project)?.image else {
+        if let found = await create.originalImage(for: source, in: project)?.image {
+          if let measured = try await EditPipeline.measureReference(found, name: "Step's Input", profile: false) {
+            context.referenceLab = measured.lab
+            context.referenceHistogram = measured.histogram
+          }
+        } else if profileMatchesInput {
+          options.match = EditOptions.Match(target: .original, colour: options.match.colour)
+          options.histogram.amount = 0
+          active = options.rendered
+          needsTarget = false
+          notes.append("The profile matches to the step's input, and step \(source.id.logicalTime) wasn't made from an image, so that match is off.")
+        } else {
           throw ToolError("Step \(source.id.logicalTime) has no input image to match to (it wasn't made from an image). Set options.match.target to reference and pass a reference.")
-        }
-        if let measured = try await EditPipeline.measureReference(found, name: "Step's Input", profile: false) {
-          context.referenceLab = measured.lab
-          context.referenceHistogram = measured.histogram
         }
       }
     }
@@ -3664,31 +3732,6 @@ final class AgentTools {
     }
     if active.lut.name != nil, context.lut == nil {
       throw ToolError("The look names a LUT whose table isn't loaded; pass `lut` or `lut_path`.")
-    }
-
-    var savedProfile: String?
-    if let path = arguments["save_profile_to"] {
-      guard let path = path as? String, !path.isEmpty else { throw ToolError("`save_profile_to` is a file or folder path.") }
-      var url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-      var isDirectory: ObjCBool = false
-      let isFolder = path.hasSuffix("/") || (FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue)
-      let name = isFolder ? (profileName ?? "Profile") : GrainProfile.baseName(of: url)
-      if isFolder { url = url.appending(path: LayoutStore.fileName(name) + "." + GrainProfile.fileExtension) } else if !url.lastPathComponent.contains(".") {
-        url = url.appendingPathExtension(GrainProfile.fileExtension)
-      }
-      // The look as a profile, as Save Profile… writes it: the grain data with these settings, no seed.
-      var profile = GrainProfile(
-        name: name, refWidth: context.refWidth, settings: GrainProfile.Settings(options), curve: context.curve, refStats: context.refStats,
-        real: context.realNoise)
-      profile.settings.seed = nil
-      profile.created = GrainProfile.day(Date())
-      do {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try profile.write(to: url)
-      } catch {
-        throw ToolError("Couldn't save the profile to \(url.path): \(error.localizedDescription)")
-      }
-      savedProfile = url.path
     }
 
     // The crop, in the source's pixels: the base's, or crop_image's change to it, kept inside the
@@ -3715,29 +3758,38 @@ final class AgentTools {
       }
     }
 
+    // Written before the job runs, so the look is kept even if the render fails.
+    let saved = try saving.map { destination in
+      try Self.saveProfile(to: destination, library: grainProfiles, replaces: arguments["replace_profile"] as? Bool == true) { name in
+        GrainProfile.saving(
+          name: name ?? profileName ?? "Profile", source: profileSource, created: GrainProfile.day(Date()), options: look,
+          context: context, referenceName: referenceName)
+      }
+    } ?? [:]
+
     let edit = Edit.Job(
       project: project.name, sourceTensorId: source.tensorId, options: options, profileName: profileName,
       referenceTensorId: referenceTensorId, referenceName: referenceName, context: context, retouch: Edit.Retouch(crop: crop, heal: heal))
     // Another call's job for the same edit: this call answers with it.
     if let existing = jobs.values.first(where: { $0.finishedAt == nil && $0.edit?.isSameEdit(as: edit) == true }) {
-      return try await answer(existing, background: background, progress: progress)
+      return try Self.adding(saved, to: try await answer(existing, background: background, progress: progress))
     }
     let sourceStep = source.id.logicalTime
     let editedStep = given.id.logicalTime
     let label = healChange != nil ? (heal.isEmpty ? "Clear heal of step \(sourceStep)" : "Heal step \(sourceStep)")
       : cropChange == nil ? "Edit look of step \(sourceStep)" : (crop == nil ? "Uncrop step \(sourceStep)" : "Crop step \(sourceStep)")
-    return try await startJob(tool: tool, label: label, edit: edit, background: background, progress: progress) { [weak self] update in
+    let started = try await startJob(tool: tool, label: label, edit: edit, background: background, progress: progress) { [weak self] update in
       guard let self else { throw CancellationError() }
       update(Progress(step: 0, total: nil, message: "Waiting for the current run to finish", isQueued: true))
       // Named as it's called now: a rename while the job waited moved it.
-      let (saved, savedIn, drawing) = try await self.create.edit(forAgent: edit, item: source) { step, message in
-        update(Progress(step: step, total: 1_000, message: message))
+      let (step, savedIn, drawing) = try await self.create.edit(forAgent: edit, item: source) { done, message in
+        update(Progress(step: done, total: 1_000, message: message))
       }
       // A sketch's edit is saved after its drawing (`CreateModel.sketchDrawing`): that's the source.
       var result: [String: Any] = [
-        "project": savedIn, "history_step": saved.id.logicalTime, "step_id": saved.tensorId,
+        "project": savedIn, "history_step": step.id.logicalTime, "step_id": step.tensorId,
         "source_step": drawing?.id.logicalTime ?? sourceStep, "source_step_id": (drawing ?? source).tensorId,
-        "options": Self.lookJSON(saved.sidecar.edit?.options ?? options), "width": saved.sidecar.width, "height": saved.sidecar.height,
+        "options": Self.lookJSON(step.sidecar.edit?.options ?? options), "width": step.sidecar.width, "height": step.sidecar.height,
       ]
       if given.tensorId != source.tensorId {
         result["edited_step"] = editedStep
@@ -3750,9 +3802,9 @@ final class AgentTools {
         result["sketch_step_id"] = source.tensorId
       }
       // The crop in the source's pixels, or null for none: coordinates are always the source's.
-      result["crop"] = (saved.sidecar.edit?.crop ?? crop).map { Self.cropJSON($0) as Any } ?? NSNull()
+      result["crop"] = (step.sidecar.edit?.crop ?? crop).map { Self.cropJSON($0) as Any } ?? NSNull()
       // The strokes the step has, in the source's pixels (each its own offset).
-      result["heal_spots"] = saved.sidecar.edit?.heal?.count ?? heal.strokes.count
+      result["heal_spots"] = step.sidecar.edit?.heal?.count ?? heal.strokes.count
       if healChange != nil {
         result["spots"] = heal.strokes.count
         result["offsets"] = healOffsets
@@ -3761,7 +3813,7 @@ final class AgentTools {
       if let referenceName { result["reference"] = referenceName }
       if let lut = options.lut.name { result["lut"] = lut }
       if let report { result["match_report"] = report }
-      if let savedProfile { result["saved_profile"] = savedProfile }
+      result.merge(saved) { $1 }
       var allNotes = notes
       if savedIn != self.create.history.project.name {
         allNotes.append("Saved into “\(savedIn)”, the project the step is in; another project is open now.")
@@ -3774,6 +3826,135 @@ final class AgentTools {
       answer["structuredContent"] = Self.tidy(result)
       return answer
     }
+    // A background call's first answer says it too.
+    return try Self.adding(saved, to: started)
+  }
+
+  /// Whether `edit_image_look`'s `options` ask for a match to the target themselves: they name the
+  /// target, or how far to match to it.
+  nonisolated static func asksToMatch(_ options: Any?) -> Bool {
+    let sections = options as? [String: Any]
+    let match = sections?["match"] as? [String: Any] ?? [:]
+    return sections?["histogram"] != nil || ["target", "tint", "saturation", "brightness", "contrast"].contains { match[$0] != nil }
+  }
+
+  /// Where a call's look is also saved as a profile.
+  enum ProfileDestination {
+    /// `save_profile`: the library, under this name.
+    case library(name: String)
+    /// `save_profile_to`: a file, or a folder the file goes in under the profile's name.
+    case file(URL)
+    case folder(URL)
+  }
+
+  /// `save_profile` or `save_profile_to`, checked before the call does any work: a name that's
+  /// taken, or a file already in the library, needs `replace_profile`.
+  static func profileDestination(_ arguments: [String: Any], library: GrainProfileStore) throws -> ProfileDestination? {
+    if let given = arguments["replace_profile"], !isBoolean(given) { throw ToolError("`replace_profile` must be true or false.") }
+    let replaces = arguments["replace_profile"] as? Bool == true
+    if arguments["save_profile"] != nil, arguments["save_profile_to"] != nil {
+      throw ToolError("Pass `save_profile` (a name in the library) or `save_profile_to` (a file), not both.")
+    }
+    if let given = arguments["save_profile"] {
+      let name = try profileName(given)
+      library.reload()
+      try checkUnused(name, in: library, replaces: replaces)
+      return .library(name: name)
+    }
+    if let path = arguments["save_profile_to"] {
+      guard let path = path as? String, !path.isEmpty else { throw ToolError("`save_profile_to` is a file or folder path.") }
+      let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+      var isDirectory: ObjCBool = false
+      if path.hasSuffix("/") || (FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory) && isDirectory.boolValue) {
+        return .folder(url)
+      }
+      let file = url.lastPathComponent.contains(".") ? url : url.appendingPathExtension(GrainProfile.fileExtension)
+      try checkUnused(file, in: library, replaces: replaces)
+      return .file(file)
+    }
+    return nil
+  }
+
+  /// A library name an agent gave, trimmed. Not one whose file would be hidden, which the library
+  /// skips, or longer than a file name can be.
+  nonisolated static func profileName(_ given: Any) throws -> String {
+    guard let name = (given as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
+      throw ToolError("`save_profile` is a name for the profile.")
+    }
+    guard !name.hasPrefix("."), name.utf8.count <= 200, !name.contains(where: \.isNewline) else {
+      throw ToolError("`save_profile` can't start with a period, have more than one line or be longer than 200 bytes.")
+    }
+    return name
+  }
+
+  private static func checkUnused(_ name: String, in library: GrainProfileStore, replaces: Bool) throws {
+    guard !replaces, library.profile(named: name) != nil else { return }
+    throw ToolError("There's already a profile named “\(name)” in the library. Pass replace_profile: true to replace it, or choose another name.")
+  }
+
+  /// A file outside the library is written over, as any `save_to` is.
+  private static func checkUnused(_ file: URL, in library: GrainProfileStore, replaces: Bool) throws {
+    guard !replaces, isIn(library, file), FileManager.default.fileExists(atPath: file.path) else { return }
+    throw ToolError("There's already a \(file.lastPathComponent) in the profile library. Pass replace_profile: true to replace it, or choose another name.")
+  }
+
+  private static func isIn(_ library: GrainProfileStore, _ file: URL) -> Bool {
+    file.deletingLastPathComponent().resolvingSymlinksInPath().path == library.directory.resolvingSymlinksInPath().path
+  }
+
+  /// Writes the profile `make` gives (for a name, or nil for its own) to `destination`: the answer's
+  /// `saved_profile_name` for one in the library, and its path. One written into the library's
+  /// folder is listed at once, so the Edit screen's menu has it.
+  static func saveProfile(
+    to destination: ProfileDestination, library: GrainProfileStore, replaces: Bool, make: (String?) -> GrainProfile
+  ) throws -> [String: Any] {
+    var url = library.directory
+    do {
+      switch destination {
+      case .library(let name):
+        // Taken meanwhile, by the screen or another call.
+        try checkUnused(name, in: library, replaces: replaces)
+        url = try library.save(make(name))
+        return ["saved_profile_name": name, "saved_profile": url.path]
+      case .file(let file):
+        url = file
+      case .folder(let folder):
+        let name = make(nil).name
+        url = folder.appending(path: LayoutStore.fileName(name) + "." + GrainProfile.fileExtension)
+      }
+      try checkUnused(url, in: library, replaces: replaces)
+      let profile = if case .folder = destination { make(nil) } else { make(GrainProfile.baseName(of: url)) }
+      try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try profile.write(to: url)
+    } catch let error as ToolError {
+      throw error
+    } catch {
+      throw ToolError("Couldn't save the profile to \(ToolContext.current.isRemote ? "the library" : url.path): \(error.localizedDescription)")
+    }
+    var saved: [String: Any] = ["saved_profile": url.path]
+    if isIn(library, url) {
+      library.reload()
+      if let name = library.name(at: url) { saved["saved_profile_name"] = name }
+    }
+    return saved
+  }
+
+  /// `answer`, a tool's JSON result, with `fields` in it too. A task's answer, which has no
+  /// content yet, is left alone.
+  private static func adding(_ fields: [String: Any], to answer: [String: Any]) throws -> [String: Any] {
+    guard !fields.isEmpty, let content = answer["content"] as? [[String: Any]], let text = content.first?["text"] as? String,
+          var object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+    else { return answer }
+    let isRemote = ToolContext.current.isRemote
+    let fields = fields.filter { !isRemote || !AgentPathGuard.pathResultKeys.contains($0.key) }
+    object.merge(fields) { $1 }
+    var answer = answer
+    answer["content"] = try textResult(json: object)["content"]
+    if var structured = answer["structuredContent"] as? [String: Any] {
+      structured.merge(fields) { $1 }
+      answer["structuredContent"] = structured
+    }
+    return answer
   }
 
   static func shortened(_ prompt: String) -> String {
