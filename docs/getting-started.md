@@ -53,7 +53,9 @@ brew install go
 Scripts/build-tailscale.sh
 ```
 
-It takes a few minutes and adds about 25 MB to the app. Run it again after `Scripts/clean-builds.sh --all`, which removes it. Without it, Atelier builds and runs the same, and Settings ▸ Compute says Tailscale isn't in this build.
+It takes a few minutes and adds about 25 MB to the app. Without it, Atelier builds and runs the same, and Settings ▸ Compute says Tailscale isn't in this build. Run it again when you pull a version that uses a newer Tailscale library.
+
+`Scripts/build-tailscale.sh --update` moves to the newest version of the library, builds it and lists what to test. Only a release (`Scripts/set-version.sh` and `Scripts/release.sh`) needs the newest one; other builds never check.
 
 ## Atelier on iPad
 

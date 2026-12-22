@@ -6,6 +6,9 @@
 # count, so every release from a newer commit has a higher one, which is what Sparkle compares.
 # Run Scripts/set-version.sh <version> first: it commits the version and build number into the project,
 # so a build from the tagged source (a source zip has no git history) reports the same ones.
+# It stops before building when the pinned Tailscale library isn't the latest, when that can't be checked,
+# or when build/Tailscale doesn't hold a TailscaleKit built from it (Scripts/tailscale-version.sh).
+# ALLOW_OLD_TAILSCALE=1 goes on anyway, even with no TailscaleKit at all.
 # RELEASE_NOTES=<file.md> embeds those notes in the appcast, so the update dialog shows them.
 #
 # One-time setup on the Mac that signs:
@@ -27,6 +30,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 cd "$PROJECT_ROOT"
 source "$SCRIPT_DIR/hide-build-from-spotlight.sh"
+source "$SCRIPT_DIR/tailscale-version.sh"
+check_tailscale_is_latest
+check_tailscale_is_built
 NOTARY_PROFILE="${NOTARY_PROFILE:-atelier-notary}"
 VERSION_SETTINGS=(CURRENT_PROJECT_VERSION="$(git rev-list --count HEAD)")
 [ -n "$1" ] && VERSION_SETTINGS+=(MARKETING_VERSION="$1")
@@ -87,12 +93,10 @@ rm -rf "$SPARKLE/Versions/B/XPCServices" "$SPARKLE/XPCServices"
 for code in "$SPARKLE/Versions/B/Autoupdate" "$SPARKLE/Versions/B/Updater.app" "$SPARKLE"; do
   codesign --force --sign "$IDENTITY" --options runtime --timestamp "$code"
 done
-# TailscaleKit is in the app only if Scripts/build-tailscale.sh built it. Without it, Atelier can't
-# join a tailnet by itself, so a release should normally have it.
 if [ -d "$APP/Contents/Frameworks/TailscaleKit.framework" ]; then
   codesign --force --sign "$IDENTITY" --options runtime --timestamp "$APP/Contents/Frameworks/TailscaleKit.framework"
 else
-  echo "warning: this release has no TailscaleKit; run Scripts/build-tailscale.sh first to include it"
+  tailscale_problem "the app was built without TailscaleKit, so it couldn't join a tailnet by itself"
 fi
 codesign --force --sign "$IDENTITY" --options runtime --timestamp \
   --preserve-metadata=entitlements,requirements,flags "$APP"
