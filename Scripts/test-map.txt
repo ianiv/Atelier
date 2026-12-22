@@ -36,7 +36,7 @@ Scripts/test-map.txt         | smoke |
 Sources/AtelierTests/Tags.swift | smoke |
 
 # Sources, one line per folder.
-Sources/Atelier/Agents/      | HostTests,CanvasEditArgumentsTests,GrainProfileLookTests,AgentAccessTests,AgentLoRAListTests,AgentJobLookupTests,AgentStepLookupTests,AgentToolsRatingTests,CropTests,HealTests,AgentProtocolTests,AgentTasksTests,SkillFrontmatterTests,AgentSkillsTests,SkillEditorModelTests,SkillToolCheckTests,LoopbackHTTPServerTests,GalleryAPITests | --agent-canvas-check,--depth-check,--edit-screen-check,--edit-tools-check,--agent-net-check,--agent-skills-check,--agent-upscale-check
+Sources/Atelier/Agents/      | HostTests,CanvasEditArgumentsTests,GrainProfileLookTests,AgentAccessTests,AgentLoRAListTests,AgentJobLookupTests,AgentStepLookupTests,AgentToolsRatingTests,CropTests,HealTests,AgentProtocolTests,AgentTasksTests,SkillFrontmatterTests,AgentSkillsTests,SkillEditorModelTests,SkillToolCheckTests,LoopbackHTTPServerTests,GalleryAPITests,GalleryVideoTests | --agent-canvas-check,--depth-check,--edit-screen-check,--edit-tools-check,--agent-net-check,--agent-skills-check,--agent-upscale-check
 Sources/Atelier/Agents/SkillsView.swift | SkillEditorModelTests,AgentSkillsTests | --agent-skills-check,--tab-switch-bench
 Sources/Atelier/Agents/SkillDetailView.swift | SkillEditorModelTests,SkillToolCheckTests | --agent-skills-check
 Sources/Atelier/App/         | ScratchFoldersTests,RunDefaultsTests,KeepUnchangedPixelsTests,SleepHoldTests,HostTests,TemporaryFilesTests,ClipCacheTests,OrphanTests,ModelFolderTests,WaitUntilTests,ShareTests,SharePickerTests | --cleanup-check,--ux-check,--resize-bench,--tab-switch-bench,--model-folders-check
@@ -67,7 +67,7 @@ Sources/Atelier/Generation/Snapback.swift | SnapbackTests,KeepUnchangedPixelsTes
 Sources/Atelier/Generation/Ref2VAReferences.swift | Ref2VAReferencesTests,ReferenceVideoTests | --reference-video-check
 Sources/Atelier/Generation/ReferenceVideo.swift | ReferenceVideoTests,RemoteReferenceVideoTests,MediaReferenceTests | --reference-video-check
 Sources/Atelier/Generation/VAE | VAEArchitectureTests,VAEChoicesTests,RemoteReferenceVideoTests | --vae-check
-Sources/Atelier/History/     | ProjectDeletionTests,ClipSoundTests,ClipPlayerTests,ClipVideoFileTests,HistoryGraphTests,ProjectCompactionTests,ProjectFilesTests,InputEntryTests,EntryTreeFuzzTests,PNGTextTests,JSONValueTests,ClipTests | --input-entries-check,--entries-freeze-check,--history-loras-check,--canvas-clip-check,--delete-project-check,--project-pin-check
+Sources/Atelier/History/     | ProjectDeletionTests,ClipSoundTests,ClipPlayerTests,ClipVideoFileTests,HistoryGraphTests,ProjectCompactionTests,ProjectFilesTests,InputEntryTests,EntryTreeFuzzTests,PNGTextTests,JSONValueTests,ClipTests,GalleryVideoTests | --input-entries-check,--entries-freeze-check,--history-loras-check,--canvas-clip-check,--delete-project-check,--project-pin-check
 Sources/Atelier/Inspector/   | SizePresetTests,PresetImportTests,DrawThingsImportTests | --inspector-check
 Sources/Atelier/Library/VAE  | VAEImporterTests,VAEArchitectureTests,VAEChoicesTests,H3ImageVAEImporterTests,H3VideoVAEImporterTests | --vae-check,--library-check
 Sources/Atelier/Library/ModelLibrary+VAEs.swift | VAEImporterTests,VAEArchitectureTests,ModelRegistryTests | --vae-check,--library-check

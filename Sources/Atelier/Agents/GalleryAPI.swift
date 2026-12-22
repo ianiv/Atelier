@@ -5,7 +5,7 @@ import Foundation
 /// routes, the ids the iPhone app keeps, paging, caching headers and who gets in. `GalleryService`
 /// answers the routes; `AgentServer` hands it `/gallery/v1/…` requests.
 ///
-/// It reads, plus star ratings (`PUT …/rating`), and has a token of its own, which MCP never
+/// It reads, plays videos (`…/video`, encoded on request) and sets star ratings (`PUT …/rating`), and has a token of its own, which MCP never
 /// accepts, so pairing a phone gives it the images and their ratings and nothing else. Other
 /// devices reach it only through the embedded Tailscale node's HTTPS on 443
 /// (`Binding.tailnetBridge`, `Request.viaBridge`); this Mac's own clients may use the plain
@@ -18,7 +18,7 @@ nonisolated enum GalleryAPI {
   /// The most a request body may be: only a rating's `{"rating":N}` has one.
   static let maxRatingBody = 256
   /// What `/info` says this server does beyond version 1's reads, so the app offers only that.
-  static let capabilities = ["rating"]
+  static let capabilities = ["rating", "video"]
   /// The deep link the iPhone app registers, which the pairing QR code holds.
   static let pairingScheme = "ateliergallery"
 
@@ -48,6 +48,11 @@ nonisolated enum GalleryAPI {
     static let busy = Failure(status: 503, code: "busy", message: "Too many images are being prepared; try again shortly.", retryAfter: 2)
     static let loading = Failure(status: 503, code: "busy", message: "The project is still opening; try again shortly.", retryAfter: 1)
     static let internalError = Failure(status: 500, code: "internal", message: "The image couldn't be read.")
+    static let notAVideo = Failure(status: 404, code: "not_a_video", message: "This image is a still, not a video.")
+    static let videosBusy = Failure(status: 503, code: "busy", message: "Too many videos are being prepared; try again shortly.", retryAfter: 2)
+    static func videoFailed(_ reason: String) -> Failure {
+      Failure(status: 500, code: "internal", message: "The video couldn't be prepared: \(reason) Ask again to try once more.")
+    }
 
     var body: Data {
       let object = ["error": ["code": code, "message": message]]
@@ -97,6 +102,7 @@ nonisolated enum GalleryAPI {
     case thumbnail(project: String, image: String)
     case original(project: String, image: String)
     case rating(project: String, image: String)
+    case video(project: String, image: String)
   }
 
   /// Anything under /gallery, which the gallery answers (with 404 while it's off).
@@ -123,6 +129,8 @@ nonisolated enum GalleryAPI {
       return .original(project: decoded[1], image: decoded[3])
     case 5 where decoded[0] == "projects" && decoded[2] == "images" && decoded[4] == "rating":
       return .rating(project: decoded[1], image: decoded[3])
+    case 5 where decoded[0] == "projects" && decoded[2] == "images" && decoded[4] == "video":
+      return .video(project: decoded[1], image: decoded[3])
     default: return nil
     }
   }
@@ -280,6 +288,14 @@ nonisolated enum GalleryAPI {
     "\"o-\(project)-\(image)-\(embedsSettings ? 1 : 0)\(fullDetail ? 1 : 0)\""
   }
 
+  /// A generated clip's video is always HEVC (whatever Settings ▸ Video chooses for the Mac) and
+  /// carries its settings when Settings ▸ Images says PNGs do, as an original does; an imported
+  /// video is its own file (`src`), whatever the settings. The URL holds the project, so the tag
+  /// needn't.
+  static func videoETag(image: String, imported: Bool, embedsSettings: Bool) -> String {
+    imported ? "\"v1-\(image)-src\"" : "\"v1-\(image)-hevc\(embedsSettings ? 1 : 0)\""
+  }
+
   /// Whether `If-None-Match` names `etag` (weakly, as GET compares), or is `*`.
   static func matches(ifNoneMatch header: String?, etag: String) -> Bool {
     guard let header else { return false }
@@ -308,6 +324,14 @@ nonisolated enum GalleryAPI {
     }.joined()
     return "attachment; filename=\"\(ascii)\"; filename*=UTF-8''\(encoded)"
   }
+
+  /// A video file's type, by its extension: imported videos stay `.mov` or MP4.
+  static func videoContentType(fileExtension: String) -> String {
+    fileExtension.lowercased() == "mov" ? "video/quicktime" : "video/mp4"
+  }
+
+  /// A video still being encoded: ask again after `Retry-After` (`retryAfter`).
+  static let videoRetryAfter = 1
 
   /// What a project's thumbnail bytes are: Draw Things stores JPEG, but the header says what's there.
   static func imageContentType(_ data: Data) -> String {
@@ -461,6 +485,21 @@ nonisolated enum GalleryAPI {
       try container.encode(video, forKey: .video)
       try container.encode(isDepthMap, forKey: .isDepthMap)
     }
+  }
+
+  /// The answer to a video that isn't ready: `progress` is the encode's share done, nil when this
+  /// server can't tell (it joined a write the Mac started).
+  nonisolated struct Preparing: Encodable, Equatable {
+    var status = "preparing"
+    var progress: Double?
+
+    func encode(to encoder: Encoder) throws {
+      var container = encoder.container(keyedBy: CodingKeys.self)
+      try container.encode(status, forKey: .status)
+      try container.encode(progress.map { ($0 * 1000).rounded() / 1000 }, forKey: .progress)
+    }
+
+    enum CodingKeys: String, CodingKey { case status, progress }
   }
 
   nonisolated struct ImagePage: Encodable, Equatable {

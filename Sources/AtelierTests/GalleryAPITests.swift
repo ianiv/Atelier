@@ -359,7 +359,7 @@ struct GalleryAPITests {
     let info = try #require(try JSONSerialization.jsonObject(with: GalleryAPI.json(GalleryAPI.Info(serverName: "Mac", appVersion: "1.2"))) as? [String: Any])
     #expect(info["api"] as? String == "atelier-gallery" && info["version"] as? Int == 1)
     #expect(info["thumbnail_sizes"] as? [String] == ["small", "large"])
-    #expect(info["capabilities"] as? [String] == ["rating"], "the version stays 1; what's added is a capability")
+    #expect(info["capabilities"] as? [String] == ["rating", "video"], "the version stays 1; what's added is a capability")
   }
 
   private func galleryItem(tensorId: Int64, createdAt: Date) -> HistoryItem {
