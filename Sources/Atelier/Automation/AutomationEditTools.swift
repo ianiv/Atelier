@@ -54,6 +54,8 @@ extension Automation {
   ///   stays under 4 KB), the saved pixels match the screen's render within a level, reopening the
   ///   step brings the strokes back on the unhealed source, and two steps with the same strokes
   ///   share one tensor; heal and crop save together with the strokes where they were;
+  /// - a profile holding a whole look keeps such a step's crop and strokes, through
+  ///   `edit_image_look` and on the screen, and both give the same pixels;
   /// - `heal_image` adds spots with their offsets, refuses a spot without a source or with a
   ///   radius past 256, and `crop_image` and `edit_image_look` keep a step's strokes;
   /// - steps sharing strokes share their `edit_heal_<id>` tensor through Compact Project…, a step
@@ -643,6 +645,7 @@ extension Automation {
       check(
         both.sidecar.edit?.crop?.rect == CGRect(x: 100, y: 100, width: 400, height: 300) && both.sidecar.edit?.heal?.count == 2,
         "heal and crop save together")
+      await profileRetouchChecks(model, edit: edit, presets: presets, saved: both, check: check)
     } else {
       check(false, "the healed, cropped edit didn't save a step")
     }

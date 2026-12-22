@@ -42,6 +42,7 @@ Sources/Atelier/App/ToolUI.swift | ToolUITests | --paint-check,--automask-check,
 Sources/Atelier/Automation/  | ScratchFoldersTests,HostTests,AutomationSamplerTests,ModelRewriteGuardTests | --generate
 Sources/Atelier/Automation/AutomationAgentNet.swift | AgentAccessTests,AgentProtocolTests | --agent-net-check
 Sources/Atelier/Automation/AutomationAgentSkills.swift | AgentSkillsTests,SkillEditorModelTests,SkillToolCheckTests | --agent-skills-check
+Sources/Atelier/Automation/AutomationEditProfiles.swift | GrainProfileLookTests | --edit-screen-check,--edit-tools-check
 Sources/Atelier/Automation/AutomationEditTools.swift | CropTests,EditJobTests | --edit-tools-check
 Sources/Atelier/Automation/AutomationReferenceVideo.swift | ReferenceVideoTests,SavedQueueTests | --reference-video-check
 Sources/Atelier/Automation/AutomationLibraryBatch.swift | LibraryBatchTests,ModelMoveTests | --library-batch-check

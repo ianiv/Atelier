@@ -29,6 +29,15 @@ extension Automation {
   ///   renders;
   /// - Save Profile… to a scratch folder and Open Profile… of that file give back the look's
   ///   settings, and the run's profile library is its own folder, never the user's;
+  /// - whole-look profiles between the screen and `edit_image_look`, settings and rendered pixels
+  ///   compared: one an agent saves with `save_profile` is in the Profile menu at once and renders
+  ///   the agent's pixels when chosen, its LUT, reference and section checkboxes with it; Undo
+  ///   brings the last look back in one step and Redo the profile; one added to the library from
+  ///   the screen, after changing a loaded library profile, replaces an edited step's look through
+  ///   `profile`; Save Profile… and Open Profile… give the whole look back; a LUT and options
+  ///   passed with a profile win; a taken name is refused without `replace_profile`; a profile
+  ///   turns the look on over a step saved with it off; and one matching to the step's input
+  ///   leaves that match off, with a note, on a step made from no image;
   /// - Add to History pressed twice while the first is saving adds one entry; Open in Edit of a
   ///   step while a session restore runs, and an older open finishing after a newer one, leave
   ///   the newer step on the screen;
@@ -295,6 +304,9 @@ extension Automation {
       }
 
       await addAndOpenRaceChecks(model, edit: edit, source: source, check: check)
+      await profileLookChecks(
+        model, edit: edit, presets: presets, look: look, image: image, source: source, cube: scratch.appendingPathComponent("Edit Check.cube"),
+        scratch: scratch, check: check)
       await agentLookChecks(model, edit: edit, presets: presets, source: source, scratch: scratch, check: check)
       finish()
     }

@@ -16,6 +16,7 @@
 		5EED5EED2A11000000000003 /* SeedVR2ColorFix.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EED5EED2A11000000000004 /* SeedVR2ColorFix.swift */; };
 		C3C3C3C3C0A6000000000001 /* CropTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3C3C3C3C0A6000000000002 /* CropTests.swift */; };
 		C3C3C3C3C0A5000000000001 /* AutomationEditTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3C3C3C3C0A5000000000002 /* AutomationEditTools.swift */; };
+		ED17ED1700000000000000F6 /* AutomationEditProfiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED1700000000000000F5 /* AutomationEditProfiles.swift */; };
 		C3C3C3C3C0A4000000000001 /* CropBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3C3C3C3C0A4000000000002 /* CropBar.swift */; };
 		D4E4D4E4C0A4000000000003 /* HealOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E4D4E4C0A4000000000004 /* HealOverlay.swift */; };
 		D4E4D4E4C0A4000000000001 /* HealBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4E4D4E4C0A4000000000002 /* HealBar.swift */; };
@@ -491,6 +492,7 @@
 		5EED5EED2A11000000000004 /* SeedVR2ColorFix.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeedVR2ColorFix.swift; sourceTree = "<group>"; };
 		C3C3C3C3C0A6000000000002 /* CropTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CropTests.swift; sourceTree = "<group>"; };
 		C3C3C3C3C0A5000000000002 /* AutomationEditTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationEditTools.swift; sourceTree = "<group>"; };
+		ED17ED1700000000000000F5 /* AutomationEditProfiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationEditProfiles.swift; sourceTree = "<group>"; };
 		C3C3C3C3C0A4000000000002 /* CropBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CropBar.swift; sourceTree = "<group>"; };
 		D4E4D4E4C0A4000000000004 /* HealOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealOverlay.swift; sourceTree = "<group>"; };
 		D4E4D4E4C0A4000000000002 /* HealBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HealBar.swift; sourceTree = "<group>"; };
@@ -1051,6 +1053,7 @@
 				ED17ED170000000000000022 /* AutomationEdit.swift */,
 				ED2ED2ED0000000000000002 /* AutomationEditUI.swift */,
 				C3C3C3C3C0A5000000000002 /* AutomationEditTools.swift */,
+				ED17ED1700000000000000F5 /* AutomationEditProfiles.swift */,
 				60B649AE442AE955874615B1 /* AutomationAutoMask.swift */,
 				4E317D0BA709EEB6CB86F5A2 /* AutomationPaint.swift */,
 				5BA894EB2074F4930E321607 /* Automation.swift */,
@@ -1830,6 +1833,7 @@
 				ED17ED170000000000000023 /* AutomationEdit.swift in Sources */,
 				ED2ED2ED0000000000000001 /* AutomationEditUI.swift in Sources */,
 				C3C3C3C3C0A5000000000001 /* AutomationEditTools.swift in Sources */,
+				ED17ED1700000000000000F6 /* AutomationEditProfiles.swift in Sources */,
 				ED17ED170000000000000025 /* CreateModel+Edit.swift in Sources */,
 				DE97DE970000000000000006 /* DepthMapDownload.swift in Sources */,
 				DE97DE970000000000000004 /* CreateModel+DepthMap.swift in Sources */,
