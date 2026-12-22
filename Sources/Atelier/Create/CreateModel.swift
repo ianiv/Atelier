@@ -837,9 +837,8 @@ final class CreateModel {
   /// Counts restores (an entry, or a History image put back), so an entry gathered before one isn't
   /// made current over it (`recordEntry`).
   @ObservationIgnored private var restoreCount = 0
-  /// Counts moodboards being put back (`restoreMoodboard`), so a slow load can't replace a later
-  /// pick's board.
-  @ObservationIgnored private var moodboardRestores = 0
+  /// The moodboards being put back (`restoreMoodboard`), and the one Generate waits for.
+  @ObservationIgnored private var moodboardRestores = MoodboardRestores()
   /// Entries gathered and not yet taken up by the chain (`recordEntry`), in order: what quitting
   /// writes itself (`recordEntriesBeforeQuit`). Whichever takes one first removes it, so none is
   /// written twice.
@@ -864,7 +863,8 @@ final class CreateModel {
     var restores: Int
   }
   /// Generate is writing the entries a run follows (a moodboard change, a mask) before queueing
-  /// it: Generate is held meanwhile, as for a selection.
+  /// it, after a clip's moodboard and audio on their way back (`loadSettings(of:)`): Generate is
+  /// held meanwhile, as for a selection.
   private(set) var waitsForEntries = false
   /// How long the moodboard is left alone before a change is recorded: a burst of changes, or a
   /// weight slider being dragged, is one entry.
@@ -2051,12 +2051,17 @@ final class CreateModel {
   /// Loads the clip `item`'s prompts, model, seed and settings as `loadCanvasImageSettings` does,
   /// and as Use Settings does its moodboard and audio, leaving the canvas and the run it follows
   /// as they are.
+  ///
+  /// Generate waits for the moodboard and audio (`queueGeneration`): reading them can take as long
+  /// as a run's save, and the settings are there at once.
   func loadSettings(of item: HistoryItem, undoManager: UndoManager?) {
     guard canLoadSettings(of: item) else { return }
+    // As it's placed now: a save since the menu was drawn may have renumbered it.
+    let item = history.item(tensorId: item.tensorId) ?? item
     recordMoodboardChange()
     restoreCount += 1
     load(ImageMetadata.settings(from: item.sidecar), actionName: "Load Settings from Video", undoManager: undoManager)
-    bringBackMoodboard(of: item, fromInputEntry: true, recording: true, note: statusNote)
+    bringBackMoodboard(of: item, fromInputEntry: true, recording: true, awaited: true, note: statusNote)
   }
 
   /// Load Settings for what the canvas shows, the clip it plays or its image (⌥⌘L).
@@ -2171,8 +2176,10 @@ final class CreateModel {
       moodboard.reportFailure = { [weak self] in self?.errorMessage = $0 }
       moodboard.onChange = { [weak self] in self?.moodboardDidChange() }
       history.willSwitchProject = { [weak self] in
-        // A video still being copied in belongs to the project it was brought into.
+        // A video still being copied in belongs to the project it was brought into, and a moodboard
+        // being put back to the one it's read from.
         self?.cancelVideoImport()
+        self?.moodboardRestores.drop()
         // A run's preview is the project going's: the canvas shows what was beneath it again.
         // It's still followed, so its previews come back if that project opens again.
         self?.uncoverCanvas()
@@ -2478,33 +2485,74 @@ final class CreateModel {
 
   /// Puts back the moodboard and audio file the run `item` went in with. With `fromInputEntry`,
   /// its input entry's whole moodboard (weight-0 images too) when it has one, else the images the
-  /// run took. `note` stays in the status bar beside one about what couldn't come back.
+  /// run took. Generate waits for one that's `awaited`. `note` stays in the status bar beside one
+  /// about what couldn't come back.
   @discardableResult
   private func bringBackMoodboard(
-    of item: HistoryItem, fromInputEntry: Bool, recording: Bool, note: String? = nil
+    of item: HistoryItem, fromInputEntry: Bool, recording: Bool, awaited: Bool = false, note: String? = nil
   ) -> Task<Void, Never> {
     let projectName = history.project.name
-    let step = (fromInputEntry ? history.inputEntry(of: item) : nil)?.id ?? item.id
-    moodboardRestores += 1
-    let restores = moodboardRestores
+    let step = (fromInputEntry ? history.inputEntry(of: item) : nil) ?? item
+    let restores = moodboardRestores.begin(awaited: awaited)
     return Task {
+      var landed = false
+      defer { moodboardRestores.end(restores, landed: landed) }
       // A later pick's board (and audio) wins over this one's.
       guard await restoreMoodboard(from: step, in: projectName, restores: restores, note: note) else { return }
       // `recording`, for a board brought back without its run's image: it goes with whatever the
       // canvas shows, recorded as a Moodboard entry (none when it's what the current entry holds),
       // so a run from here follows it and Use on that run brings this board back.
       if recording, let input = entryInput(.moodboard) { recordEntry(input) }
-      // A video run's audio file comes back too.
-      if let samples = await history.audioInput(of: item),
-         let rate = VideoModel(model: item.sidecar.model)?.audioSampleRate
-      {
-        let failure = Log.attempt(Log.create, "Bringing back a run's audio") {
-          try audio.set(samples: samples, sampleRate: rate, name: "Audio from \(history.fileName(for: item)).wav")
+      // A video run's audio file comes back too. The project keeps its samples but not their rate,
+      // which is the model's: a model neither this device nor a server has described has none.
+      if item.clip?.inputAudioId != nil {
+        let samples = await history.audioInput(of: item)
+        guard moodboardRestores.latest == restores else { return }
+        if let samples, let rate = VideoModel(model: item.sidecar.model)?.audioSampleRate {
+          let failure = Log.attempt(Log.create, "Bringing back a run's audio") {
+            try audio.set(samples: samples, sampleRate: rate, name: "Audio from \(history.fileName(for: item)).wav")
+          }
+          if let failure { errorMessage = "Couldn't bring back the audio: \(failure.localizedDescription)" }
+        } else {
+          let lost = samples == nil
+            ? "The video's audio file is no longer in the project, so it wasn't brought back."
+            : "The video's audio file wasn't brought back: its model isn't known here, so neither is its sample rate."
+          statusNote = [statusNote, lost].compactMap(\.self).joined(separator: " ")
         }
-        if let failure { errorMessage = "Couldn't bring back the audio: \(failure.localizedDescription)" }
       }
+      landed = true
     }
   }
+
+  /// Waits for the moodboard and audio a Load Settings from Video is bringing back, at most
+  /// `inputsWait`. False when what was waited for last won't come: it couldn't be read or took too
+  /// long, or another board or project was opened meanwhile.
+  func inputsBroughtBack() async -> Bool {
+    var landed = true
+    while let restores = moodboardRestores.awaited {
+      landed = await inputsBroughtBack(restores)
+      if Task.isCancelled { return false }
+    }
+    return landed
+  }
+
+  private func inputsBroughtBack(_ restores: Int) async -> Bool {
+    let deadline = ContinuousClock.now + Self.inputsWait
+    while moodboardRestores.outcome(of: restores) == .waiting {
+      guard !Task.isCancelled else { return false }
+      if ContinuousClock.now >= deadline {
+        moodboardRestores.drop()
+      } else {
+        try? await Task.sleep(for: .milliseconds(20))
+      }
+    }
+    return moodboardRestores.outcome(of: restores) == .landed
+  }
+
+  /// How long a run waits for a clip's moodboard and audio before it's given up.
+  static let inputsWait: Duration = .seconds(120)
+  static let inputsLostNote =
+    "The run didn't start: the video's moodboard and audio weren't brought back. Load its settings again, or generate with the moodboard as it is."
 
   #if os(iOS)
     /// Back to the models folder in the app's Documents, forgetting a picked one.
@@ -2788,7 +2836,12 @@ final class CreateModel {
       pendingSettings = pasted.dump
       return
     }
-    guard var configuration = recommended, let settings else { return }
+    guard var configuration = recommended, let settings else {
+      // The selected model never loaded: another try, with these to go on top.
+      guard let selectedModel else { return }
+      pendingSettings = pasted.dump
+      return loadDefaults(for: selectedModel)
+    }
     SettingsRegistry.apply(dump: pasted.dump, to: &configuration)
     registerUndo(restoring: settings, undoManager, actionName: actionName)
     self.settings = configuration
@@ -3164,10 +3217,13 @@ final class CreateModel {
 
   /// Queues the run from the screen as it is now. What History doesn't have yet goes in first, so
   /// the run follows it: a moodboard change still settling, entries on their way, and the mask
-  /// when it isn't the one the current entry holds (a Mask entry, `maskEntryInput`).
+  /// when it isn't the one the current entry holds (a Mask entry, `maskEntryInput`). A clip's
+  /// moodboard and audio on their way back (`loadSettings(of:)`) are waited for before that: the
+  /// run doesn't go without them.
   private func queueGeneration() {
     guard canGenerate else { return }
-    guard moodboardChanged || entriesPending > 0 || drawEntryInput() != nil || maskEntryInput() != nil else {
+    let inputs = moodboardRestores.awaited
+    guard inputs != nil || moodboardChanged || entriesPending > 0 || drawEntryInput() != nil || maskEntryInput() != nil else {
       return queueGenerationNow()
     }
     recordMoodboardChange()
@@ -3175,13 +3231,26 @@ final class CreateModel {
     let waitedImage = inputImage, waitedMode = canvasMode
     Task {
       await stageHold?(.recordingEntries)
+      if let inputs, await !inputsBroughtBack(inputs) {
+        waitsForEntries = false
+        statusNote = Self.inputsLostNote
+        return
+      }
+      // What the load said (its model missing, a file that didn't come back) stays past queueing.
+      let note = inputs == nil ? nil : statusNote
       await recordEntriesBeforeRun()
       waitsForEntries = false
       guard inputImage === waitedImage, canvasMode == waitedMode else {
         statusNote = "The run was cancelled because the canvas changed while it was being recorded."
         return
       }
+      guard canGenerate else {
+        statusNote = "The run didn't start: "
+          + (runTargetProblem ?? referenceVideoProblem ?? ideogram46Problem ?? "there's no model or settings to run with now.")
+        return
+      }
       queueGenerationNow()
+      if let note { statusNote = note }
     }
   }
 
@@ -5182,10 +5251,10 @@ final class CreateModel {
       if shouldGenerate {
         if let restore {
           // Not when another pick came while its image and moodboard came back.
-          let picks = moodboardRestores
+          let picks = moodboardRestores.latest
           Task {
             await restore.value
-            if moodboardRestores == picks { generate() }
+            if moodboardRestores.latest == picks { generate() }
           }
         } else {
           generate()
@@ -5983,9 +6052,8 @@ extension CreateModel {
     history.setCurrent(tensorId: entry.tensorId, exact: true)
     // A sketch is a picture, not a record of the inputs: opening it leaves the moodboard as it is.
     if !entry.isSketch {
-      moodboardRestores += 1
-      let restores = moodboardRestores
-      Task { await restoreMoodboard(from: entry.id, in: projectName, restores: restores) }
+      let restores = moodboardRestores.begin()
+      Task { await restoreMoodboard(from: entry, in: projectName, restores: restores) }
     }
     lastSavedTensorId = nil
     canvasIsImported = false
@@ -6039,17 +6107,22 @@ extension CreateModel {
 
   /// Puts a recorded moodboard back on the board (`replace`, which isn't recorded), remembering
   /// which of the project's tensors each image is, so the next entry shares them. Not when another
-  /// board was put back after `restores` (`moodboardRestores` as this one began) while the images
-  /// loaded: returns whether it was.
+  /// board was put back after `restores` (what `moodboardRestores` gave as this one began) while
+  /// the images loaded, and not when `step` can't be read, which it notes: returns whether it was.
   ///
   /// An entry's clips and audio files (`HistoryItem.entryMedia`, H3 Ref2VA's) go back among its
   /// images where they were: a clip as a link to the project's clip, an audio file as a new copy
   /// of the sound the project keeps. One no longer there (a clip deleted since) is left out, with a
   /// note, after `note` when there's one to keep.
   @discardableResult
-  private func restoreMoodboard(from id: StepID, in projectName: String, restores: Int, note: String? = nil) async -> Bool {
-    let images = await history.moodboardImages(at: id, in: projectName)
-    let media = await history.moodboardMedia(at: id, in: projectName)
+  private func restoreMoodboard(from step: HistoryItem, in projectName: String, restores: Int, note: String? = nil) async -> Bool {
+    guard let (images, media) = await history.moodboard(of: step, in: projectName) else {
+      if moodboardRestores.latest == restores {
+        statusNote = [note, "The moodboard couldn't be read from the project, so it wasn't brought back."]
+          .compactMap(\.self).joined(separator: " ")
+      }
+      return false
+    }
     var placed: [(index: Int, item: MoodboardItem, audioId: Int64?)] = []
     var lost = 0
     let folder = Moodboard.mediaFolder
@@ -6086,7 +6159,7 @@ extension CreateModel {
         lost += 1
       }
     }
-    guard moodboardRestores == restores else {
+    guard moodboardRestores.latest == restores else {
       for case .audio(let audio) in placed.map(\.item.kind) { try? FileManager.default.removeItem(at: audio.file) }
       return false
     }

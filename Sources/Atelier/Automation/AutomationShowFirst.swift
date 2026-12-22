@@ -521,7 +521,7 @@ extension Automation {
   }
 
   /// Holds the first run to reach `stage` (`CreateModel.stageHold`) there until released.
-  @MainActor private final class StageHold {
+  @MainActor final class StageHold {
     private(set) var isReached = false
     private var released = false
 

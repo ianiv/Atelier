@@ -1396,6 +1396,11 @@ final class AgentTools {
     var selectionNote: String?
     var selectionAdded = false
     var selectionStep: String?
+    // As Generate does: a clip's moodboard and audio still coming back are part of the screen.
+    guard await create.inputsBroughtBack() else {
+      try Task.checkCancellation()
+      throw ToolError(CreateModel.inputsLostNote)
+    }
     // A Generate press already waiting on it, or on that save, goes first.
     while create.waitsForSelection || create.waitsForSave {
       try Task.checkCancellation()

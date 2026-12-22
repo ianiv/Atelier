@@ -186,6 +186,30 @@ struct InputEntryTests {
     #expect(contents.nodes.isEmpty && contents.layers.isEmpty && contents.moods.isEmpty && contents.thumbnails.isEmpty)
   }
 
+  /// A step's board is read by its key wherever a fork has moved it since (`Project.moodboard`),
+  /// and there's none, rather than an empty one, once it's gone.
+  @Test func boardIsFoundAfterRenumbering() async throws {
+    let project = try Self.project()
+    let run = try await Self.generated(project, after: nil)
+    let moods = try [
+      Project.EntryMood(shuffleId: nil, tensor: Self.tensor(1), weight: 1), Project.EntryMood(shuffleId: nil, tensor: Self.tensor(2), weight: 0),
+    ]
+    let entry = try await Self.entry(project, .moodboard, canvas: .step(tensorId: run.tensorId), moodboard: moods, after: run.tensorId)
+    // Branches from both steps, which renumber the line the entry is on.
+    _ = try await Self.generated(project, after: run.tensorId)
+    _ = try await Self.generated(project, after: entry.key)
+    _ = try await Self.generated(project, after: run.tensorId)
+    for id in [entry.id, StepID(lineage: 99, logicalTime: 99)] {
+      let board = await project.read { $0.moodboard(at: id, key: entry.key) }
+      #expect(board?.images.map(\.weight) == [1, 0] && board?.images.map(\.shuffleId) == entry.shuffleIds)
+      #expect(board?.media.isEmpty == true)
+    }
+    let empty = await project.read { $0.moodboard(at: run.id, key: run.tensorId) }
+    #expect(empty?.images.isEmpty == true)
+    try await project.delete(tensorId: entry.key)
+    #expect(await project.read { $0.moodboard(at: entry.id, key: entry.key) == nil })
+  }
+
   /// Imported steps written before entries (Atelier's hidden inputs, Draw Things' own) aren't
   /// entries: not listed, and no run takes one, or anything past a Draw Things Moodboard step, as
   /// its input entry.

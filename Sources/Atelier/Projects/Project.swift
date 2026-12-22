@@ -136,13 +136,17 @@ final nonisolated class Project: Sendable {
 
   /// The steps and how they connect; `items` false leaves out History's items.
   func tree(items: Bool = true) -> ProjectTree {
-    workspace.fetchWithinASnapshot {
-      ProjectTree(
-        nodes: Array(workspace.fetch(for: TensorHistoryNode.self).all()),
-        layers: Array(workspace.fetch(for: Layer.self).all()),
-        clips: items ? Array(workspace.fetch(for: Clip.self).all()) : [],
-        moods: items ? Array(workspace.fetch(for: TensorMoodboardData.self).all()) : [], items: items)
-    }
+    workspace.fetchWithinASnapshot { readTree(items: items) }
+  }
+
+  /// `tree` for a caller already in a snapshot: `fetchWithinASnapshot` doesn't nest (the inner one
+  /// ends the outer).
+  private func readTree(items: Bool) -> ProjectTree {
+    ProjectTree(
+      nodes: Array(workspace.fetch(for: TensorHistoryNode.self).all()),
+      layers: Array(workspace.fetch(for: Layer.self).all()),
+      clips: items ? Array(workspace.fetch(for: Clip.self).all()) : [],
+      moods: items ? Array(workspace.fetch(for: TensorMoodboardData.self).all()) : [], items: items)
   }
 
   /// The step with the greatest key, `ProjectTree.newest`, which every new step becomes (it extends
@@ -539,14 +543,41 @@ final nonisolated class Project: Sendable {
 
   /// A step's moodboard images, weights and `shuffle_<id>` tensors, in order.
   func moodboardImages(at id: StepID) -> [(image: CGImage, weight: Float, shuffleId: Int64)] {
-    let rows = workspace.fetch(for: TensorMoodboardData.self).where(
+    moodboardImages(of: moodboardRows(at: id))
+  }
+
+  private func moodboardRows(at id: StepID) -> [(shuffleId: Int64, weight: Float)] {
+    workspace.fetch(for: TensorMoodboardData.self).where(
       TensorMoodboardData.lineage == id.lineage && TensorMoodboardData.logicalTime == id.logicalTime,
-      orderBy: [TensorMoodboardData.index.ascending])
-    return rows.compactMap { row in
+      orderBy: [TensorMoodboardData.index.ascending]
+    ).map { ($0.shuffleId, $0.weight) }
+  }
+
+  private func moodboardImages(of rows: [(shuffleId: Int64, weight: Float)]) -> [(image: CGImage, weight: Float, shuffleId: Int64)] {
+    rows.compactMap { row in
       tensor(named: "shuffle_\(row.shuffleId)").flatMap(ImageTensor.cgImage(from:)).map {
         ($0, row.weight, row.shuffleId)
       }
     }
+  }
+
+  /// The whole moodboard of the step `id`, which `key` finds (its image, or an input entry's key):
+  /// its images (`moodboardImages(at:)`) and its clips and audio files (`moodboardMedia(at:)`). A
+  /// save can renumber steps at any time (`append`), so where `id` isn't that step it's looked up
+  /// by `key`, in the snapshot its rows are read in. Nil when it's gone.
+  func moodboard(at id: StepID, key: Int64) -> (
+    images: [(image: CGImage, weight: Float, shuffleId: Int64)],
+    media: [(record: ProjectMapping.MoodboardMediaRecord, audio: Tensor<Float>?)]
+  )? {
+    let found = workspace.fetchWithinASnapshot {
+      () -> (rows: [(shuffleId: Int64, weight: Float)], records: [ProjectMapping.MoodboardMediaRecord])? in
+      let tree = readTree(items: false)
+      guard let step = tree.steps(tensorId: key).contains(id) ? id : tree.step(tensorId: key) else { return nil }
+      return (moodboardRows(at: step), moodboardRecords(at: step))
+    }
+    // The tensors keep their names, so they're read outside it.
+    guard let found else { return nil }
+    return (moodboardImages(of: found.rows), moodboardMedia(of: found.records))
   }
 
   /// The item's image: an entry's is its canvas's, none for an empty one. A sketch's has its
@@ -1387,11 +1418,19 @@ final nonisolated class Project: Sendable {
   /// each audio file's sound read from the store: nil when it's gone or isn't sound as an entry
   /// keeps it ([1 or 2 channels, samples], at most `maximumEntryAudioSeconds` at its rate).
   func moodboardMedia(at id: StepID) -> [(record: ProjectMapping.MoodboardMediaRecord, audio: Tensor<Float>?)] {
-    guard let node = workspace.fetch(for: TensorHistoryNode.self).where(
+    moodboardMedia(of: moodboardRecords(at: id))
+  }
+
+  private func moodboardRecords(at id: StepID) -> [ProjectMapping.MoodboardMediaRecord] {
+    workspace.fetch(for: TensorHistoryNode.self).where(
       TensorHistoryNode.lineage == id.lineage && TensorHistoryNode.logicalTime == id.logicalTime
-    ).first
-    else { return [] }
-    return Self.moodboardMedia(of: node).map { record in
+    ).first.map { Self.moodboardMedia(of: $0) } ?? []
+  }
+
+  private func moodboardMedia(of records: [ProjectMapping.MoodboardMediaRecord])
+    -> [(record: ProjectMapping.MoodboardMediaRecord, audio: Tensor<Float>?)]
+  {
+    records.map { record in
       guard let audioId = record.audioId, let rate = record.sampleRate, let samples = audio(id: audioId),
             samples.shape.count == 2, (1...2).contains(samples.shape[0]), samples.shape[1] > 0,
             Double(samples.shape[1]) <= Double(rate) * Self.maximumEntryAudioSeconds

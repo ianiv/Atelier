@@ -106,6 +106,39 @@ struct MoodboardTests {
     _ = v2
   }
 
+  /// Generate waits for a clip's board until it lands, and not past anything that means it won't.
+  @Test func generateWaitsForTheBoardComingBack() {
+    var restores = MoodboardRestores()
+    let first = restores.begin(awaited: true)
+    #expect(restores.awaited == first && restores.outcome(of: first) == .waiting)
+    restores.end(first, landed: true)
+    #expect(restores.awaited == nil && restores.outcome(of: first) == .landed)
+
+    // One that couldn't be read.
+    let failed = restores.begin(awaited: true)
+    restores.end(failed, landed: false)
+    #expect(restores.awaited == nil && restores.outcome(of: failed) == .dropped)
+
+    // A newer load takes over: the older one's end leaves it waiting.
+    let older = restores.begin(awaited: true)
+    let newer = restores.begin(awaited: true)
+    #expect(restores.outcome(of: older) == .dropped && restores.awaited == newer)
+    restores.end(older, landed: false)
+    #expect(restores.outcome(of: newer) == .waiting)
+    restores.end(newer, landed: true)
+    #expect(restores.outcome(of: newer) == .landed)
+
+    // An entry opened, which Generate doesn't wait for.
+    let loaded = restores.begin(awaited: true)
+    let entry = restores.begin()
+    #expect(restores.awaited == nil && restores.outcome(of: loaded) == .dropped && restores.latest == entry)
+
+    // Another project, or a read that took too long.
+    let left = restores.begin(awaited: true)
+    restores.drop()
+    #expect(restores.awaited == nil && restores.outcome(of: left) == .dropped && restores.latest != left)
+  }
+
   /// An audio entry's sound is the whole file, to its last frame, through History and back: a
   /// Float32 WAV, which one read stops short of, as much as any other.
   @Test func entryAudioReadsTheWholeFile() throws {

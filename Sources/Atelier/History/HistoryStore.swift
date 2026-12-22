@@ -892,19 +892,16 @@ final class HistoryStore {
     (stored ?? tree.newest).flatMap { tree.steps[$0]?.key }
   }
 
-  /// A step's moodboard images, weights and `shuffle_<id>` tensors (empty when it had none).
-  func moodboardImages(at id: StepID, in projectName: String) async -> [(image: CGImage, weight: Float, shuffleId: Int64)] {
-    guard projectName == project.name else { return [] }
+  /// A step's moodboard images, clips and audio files (`Project.moodboard(at:key:)`), all empty when
+  /// it had none; nil for another project's step, or one no longer there.
+  func moodboard(of item: HistoryItem, in projectName: String) async -> (
+    images: [(image: CGImage, weight: Float, shuffleId: Int64)],
+    media: [(record: ProjectMapping.MoodboardMediaRecord, audio: Tensor<Float>?)]
+  )? {
+    guard projectName == project.name else { return nil }
     let project = project
-    return await project.read { $0.moodboardImages(at: id) }
-  }
-
-  /// An input entry's moodboard clips and audio files (`Project.moodboardMedia`), the sound read
-  /// from the store; empty for another project's step.
-  func moodboardMedia(at id: StepID, in projectName: String) async -> [(record: ProjectMapping.MoodboardMediaRecord, audio: Tensor<Float>?)] {
-    guard projectName == project.name else { return [] }
-    let project = project
-    return await project.read { $0.moodboardMedia(at: id) }
+    let id = item.id, key = item.tensorId
+    return await project.read { $0.moodboard(at: id, key: key) }
   }
 
   // MARK: - Input entries

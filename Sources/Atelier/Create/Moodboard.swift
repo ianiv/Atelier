@@ -466,6 +466,45 @@ final class Moodboard {
   }
 }
 
+/// Which moodboard is being put back on the Create screen (`CreateModel.restoreMoodboard`): a slow
+/// read can't replace a later pick's board, and Generate waits for the one a Load Settings from
+/// Video is bringing back with its audio, since the settings it goes with are already there.
+nonisolated struct MoodboardRestores {
+  enum Outcome {
+    case waiting
+    /// The board and audio are on the screen.
+    case landed
+    /// It couldn't be read, or another was begun or the project left meanwhile.
+    case dropped
+  }
+
+  /// The last one begun: an earlier one no longer goes on the board.
+  private(set) var latest = 0
+  /// The one Generate waits for, until it ends or another begins.
+  private(set) var awaited: Int?
+  private var landed: Int?
+
+  mutating func begin(awaited isAwaited: Bool = false) -> Int {
+    latest += 1
+    awaited = isAwaited ? latest : nil
+    return latest
+  }
+
+  /// `id` is done; `landed` when what it brought back is on the screen.
+  mutating func end(_ id: Int, landed isLanded: Bool) {
+    if awaited == id { awaited = nil }
+    if isLanded { landed = id }
+  }
+
+  /// Gives up any still being read.
+  mutating func drop() { _ = begin() }
+
+  func outcome(of id: Int) -> Outcome {
+    if awaited == id { return .waiting }
+    return landed == id && latest == id ? .landed : .dropped
+  }
+}
+
 /// Reads images from files and pasteboard data, applying EXIF orientation.
 nonisolated enum ImageLoader {
   static func image(at url: URL, maxSide: Int? = nil) -> CGImage? {
