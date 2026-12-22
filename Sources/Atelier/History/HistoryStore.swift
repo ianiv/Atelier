@@ -1862,21 +1862,17 @@ final class HistoryStore {
   }
 
   /// The clip as an MP4 with its soundtrack and settings, written once into the caches folder
-  /// and reused by the player, exports, drags and the output folder. An imported video's is its
-  /// own file, in the project's media folder (of its type, `HistoryItem.videoExtension`).
-  func videoFile(for item: HistoryItem) async throws -> URL {
+  /// and reused by the player, exports, drags, the output folder and the gallery. An imported
+  /// video's is its own file, in the project's media folder (of its type,
+  /// `HistoryItem.videoExtension`). `project` is the clip's own when that isn't the current one;
+  /// `codec` is the one Settings chooses unless a caller needs another (the gallery's HEVC).
+  func videoFile(for item: HistoryItem, in project: Project? = nil, codec: VideoCodec = .current) async throws -> URL {
+    let project = project ?? self.project
     if let media = item.clip?.media {
       guard let url = project.mediaURL(media), FileManager.default.fileExists(atPath: url.path) else { throw Media.Failure.missing }
       return url
     }
-    return try await videoFile(for: item, frames: nil)
-  }
-
-  /// `frames`, when given, supplies the clip's images instead of reading them from the project.
-  private func videoFile(
-    for item: HistoryItem, frames: (@Sendable (Int) -> CGImage?)?
-  ) async throws -> URL {
-    let (url, task) = try startVideoFile(for: item, frames: frames)
+    let (url, task) = try startVideoFile(for: item, in: project, codec: codec, frames: nil)
     guard let task else { return url }
     return try await task.value
   }
@@ -1884,36 +1880,46 @@ final class HistoryStore {
   /// The write of the clip's video still going, if there is one: the player waits for it.
   func videoFileBeingWritten(for item: HistoryItem) -> Task<URL, Error>? {
     guard let clip = item.clip, clip.media == nil else { return nil }
-    return videoFiles[Self.clipCache.appendingPathComponent(
-      Self.clipFileName(project: project.name, clipId: clip.clipId, tensorId: item.tensorId, codec: .current))]
+    return videoFiles[Self.clipVideoURL(of: clip, tensorId: item.tensorId, project: project.name, codec: .current)]
+  }
+
+  /// The write of the video at `url` still going, if there is one.
+  func videoFileWrite(at url: URL) -> Task<URL, Error>? {
+    videoFiles[url]
   }
 
   /// The clip's video and, unless it's there already, the write making it: one already going, or
   /// one started now and registered before this returns, so callers asking at once (and the player,
-  /// `videoFileBeingWritten`) share it.
-  private func startVideoFile(
-    for item: HistoryItem, frames: (@Sendable (Int) -> CGImage?)?
+  /// `videoFileBeingWritten`) share it. A generated clip only: an imported video has its own file.
+  /// `frames`, when given, supplies the clip's images instead of reading them from the project.
+  /// `progress` hears the share of frames handed to the encoder (0 up to just under 1) of a write
+  /// started here; one joined doesn't report to it.
+  func startVideoFile(
+    for item: HistoryItem, in project: Project? = nil, codec: VideoCodec = .current, folder: URL = clipCache,
+    frames: (@Sendable (Int) -> CGImage?)?, progress: (@Sendable (Double) -> Void)? = nil
   ) throws -> (url: URL, write: Task<URL, Error>?) {
-    guard let clip = item.clip else { throw ClipVideoError.noFrames }
-    let codec = VideoCodec.current
-    let url = Self.clipCache.appendingPathComponent(
-      Self.clipFileName(project: project.name, clipId: clip.clipId, tensorId: item.tensorId, codec: codec))
+    guard let clip = item.clip, clip.media == nil else { throw ClipVideoError.noFrames }
+    let project = project ?? self.project
+    let url = Self.clipVideoURL(of: clip, tensorId: item.tensorId, project: project.name, codec: codec, in: folder)
     if Self.isCurrent(url, project: project.url) { return (url, nil) }
     if let pending = videoFiles[url] { return (url, pending) }
-    let project = project
     let metadata = videoMetadata(item)
     let audioId = clip.audioId
     let sampleRate = RemoteModelTraits.audioSampleRate(of: item.sidecar.model)
+    let count = clip.frames.count
     // Registered before anything is awaited, so callers asking at once share one write.
     let task = Task.detached {
       let audio = audioId.flatMap { project.audio(id: $0) }.map { (samples: $0, sampleRate: sampleRate) }
-      try FileManager.default.createDirectory(at: Self.clipCache, withIntermediateDirectories: true)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
       // Written beside its final name, so a half-written file is never taken as done.
       let partial = url.deletingPathExtension().appendingPathExtension(Self.partialExtension)
       do {
         try await ClipVideo.write(
-          to: partial, count: clip.frames.count,
-          frame: { frames?($0) ?? project.image(tensorId: clip.frames[$0]) },
+          to: partial, count: count,
+          frame: { index in
+            progress?(Double(index) / Double(count))
+            return frames?(index) ?? project.image(tensorId: clip.frames[index])
+          },
           framesPerSecond: clip.framesPerSecond, audio: audio?.samples,
           audioSampleRate: audio?.sampleRate ?? 0, codec: codec, metadata: metadata)
         try? FileManager.default.removeItem(at: url)
@@ -1937,16 +1943,20 @@ final class HistoryStore {
   /// whose clip and tensor ids can come again); nothing is written. A clip's frames never change
   /// once saved, and its videos go when it does (`delete`), so this is the clip's own.
   nonisolated static func cachedVideoFile(
-    of clip: ClipInfo, tensorId: Int64, project: URL, in folder: URL = clipCache
+    of clip: ClipInfo, tensorId: Int64, project: URL, codec: VideoCodec = .current, in folder: URL = clipCache
   ) -> URL? {
     guard clip.media == nil else { return nil }
-    let url = folder.appendingPathComponent(
-      clipFileName(project: project.deletingPathExtension().lastPathComponent, clipId: clip.clipId, tensorId: tensorId, codec: .current))
+    let url = clipVideoURL(of: clip, tensorId: tensorId, project: project.deletingPathExtension().lastPathComponent, codec: codec, in: folder)
     return isCurrent(url, project: project) ? url : nil
   }
 
+  /// Where a generated clip's video in `codec` is cached, whether it's there or not.
+  nonisolated static func clipVideoURL(of clip: ClipInfo, tensorId: Int64, project name: String, codec: VideoCodec, in folder: URL = clipCache) -> URL {
+    folder.appendingPathComponent(clipFileName(project: name, clipId: clip.clipId, tensorId: tensorId, codec: codec))
+  }
+
   /// Whether the cached video at `url` is there and was written since the project file was made.
-  private nonisolated static func isCurrent(_ url: URL, project: URL) -> Bool {
+  nonisolated static func isCurrent(_ url: URL, project: URL) -> Bool {
     let files = FileManager.default
     guard let written = (try? files.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date,
           let made = (try? files.attributesOfItem(atPath: project.path))?[.creationDate] as? Date
@@ -1969,7 +1979,7 @@ final class HistoryStore {
   /// Videos being written, so the player and an export asking at once share one.
   private var videoFiles: [URL: Task<URL, Error>] = [:]
 
-  private nonisolated static var clipCache: URL {
+  nonisolated static var clipCache: URL {
     URL.cachesDirectory.appending(path: "Atelier/Clips", directoryHint: .isDirectory)
   }
 
