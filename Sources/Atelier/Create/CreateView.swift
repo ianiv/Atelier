@@ -462,7 +462,7 @@ struct CanvasView: View {
     .background(Color.underPageBackground.ignoresSafeArea())
     .onChange(of: model.canvasMask, initial: true) { updateMaskTint() }
     .onChange(of: model.canvasPaint, initial: true) { updatePaintLayer() }
-    .onChange(of: model.image.map(ObjectIdentifier.init)) {
+    .onChange(of: ShownImage(id: model.image.map(ObjectIdentifier.init), isFinished: model.canvasShowsImage)) {
       updateMaskTint()
       updatePaintLayer()
       // A run's preview over the image doesn't end its selection: its steps still undo.
@@ -1010,6 +1010,13 @@ struct CanvasView: View {
     }
   }
 
+  /// The canvas image, and whether it's one of its own rather than a preview: a result shows as a
+  /// preview until it's saved, and then is the canvas's image without another taking its place.
+  private struct ShownImage: Equatable {
+    var id: ObjectIdentifier?
+    var isFinished: Bool
+  }
+
   /// At full strength: Mask Opacity fades it as it's shown.
   private func updateMaskTint() {
     guard let image = model.image, let mask = model.canvasMask else { return maskTint = nil }
@@ -1076,12 +1083,15 @@ struct CanvasView: View {
     Divider()
     Button("Copy Image") { if let image = model.canvasExportImage { HistoryStore.copy(image) } }
       .disabled(model.image == nil)
+    // The files carry the image's settings, which a picture still being saved to the project takes
+    // from its step.
+    let exportable = model.canvasShowsUnsavedResult ? nil : model.image
     Button("Save Image…") { save() }
-      .disabled(model.image == nil)
+      .disabled(exportable == nil)
     Button("Save to Photos") { saveToPhotos() }
-      .disabled(model.image == nil)
+      .disabled(exportable == nil)
     ShareItem(
-      exports: model.image.map { [model.canvasShare($0)] } ?? [],
+      exports: exportable.map { [model.canvasShare($0)] } ?? [],
       anchor: ShareAnchor.canvas)
     Divider()
     Button("Upscale…") { model.upscalingCanvasImage = true }
@@ -1671,11 +1681,14 @@ struct PromptComposer: View {
         // above them.
         ComposerColumn(spacing: 8) {
           // The rating of the image on the canvas, as in History.
-          if let item = model.imageItem {
-            StarRating(stars: model.history.rating(of: item)) {
-              model.history.setRating($0, for: [item])
+          let item = model.imageItem
+          if model.canvasShowsRating {
+            StarRating(stars: item.map(model.history.rating(of:)) ?? 0) { stars in
+              if let item { model.history.setRating(stars, for: [item]) }
             }
             .imageScale(.large)
+            // A picture still being saved has no step to rate yet.
+            .disabled(item == nil)
           }
           // Takes the column's width rather than setting it, so a long name is cut short.
           StyleControls()

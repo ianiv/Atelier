@@ -1383,13 +1383,19 @@ final class AgentTools {
     }
     if create.models.isEmpty { await create.refreshModelList() }
     await create.modelLoaded()
+    // As Generate does: a result still being saved is the input once it has its step.
+    if create.inputIsUnsaved {
+      let saved = await create.inputSaved()
+      try Task.checkCancellation()
+      guard saved else { throw ToolError(CreateModel.inputNotSavedNote) }
+    }
     // As Generate does: a selection made with the Select tool and not yet in the mask goes in
     // first (one “Add Selection” step), waiting for it if it's still being worked out.
     var selectionNote: String?
     var selectionAdded = false
     var selectionStep: String?
-    // A Generate press already waiting on it goes first.
-    while create.waitsForSelection {
+    // A Generate press already waiting on it, or on that save, goes first.
+    while create.waitsForSelection || create.waitsForSave {
       try Task.checkCancellation()
       try await Task.sleep(for: .milliseconds(20))
     }
