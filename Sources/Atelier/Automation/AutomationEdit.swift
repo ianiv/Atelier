@@ -34,10 +34,15 @@ extension Automation {
   ///   the agent's pixels when chosen, its LUT, reference and section checkboxes with it; Undo
   ///   brings the last look back in one step and Redo the profile; one added to the library from
   ///   the screen, after changing a loaded library profile, replaces an edited step's look through
-  ///   `profile`; Save Profile… and Open Profile… give the whole look back; a LUT and options
+  ///   `profile`, and stays whole when that step and then a plain one are opened (a reference picked by
+  ///   hand, and any step's input, goes); a profile's match is the same when it's added again
+  ///   after opening other steps, one made from no image among them; Save Profile… and
+  ///   Open Profile… give the whole look back; a LUT and options
   ///   passed with a profile win; a taken name is refused without `replace_profile`; a profile
   ///   turns the look on over a step saved with it off; and one matching to the step's input
-  ///   leaves that match off, with a note, on a step made from no image;
+  ///   leaves that match off, with a note, on a step made from no image; reading, saving and
+  ///   renaming profiles with the largest LUT, and twenty of the usual size, keep the main thread
+  ///   under 100 ms each (timed for a Release build);
   /// - Add to History pressed twice while the first is saving adds one entry; Open in Edit of a
   ///   step while a session restore runs, and an older open finishing after a newer one, leave
   ///   the newer step on the screen;

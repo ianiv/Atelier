@@ -83,17 +83,29 @@ struct GrainProfileLookTests {
     leaves(try JSONSerialization.jsonObject(with: JSONEncoder().encode(options)))
   }
 
+  /// Every setting `value` stores, by its path: its own properties and those of the types in it,
+  /// not what a coder says they are.
+  private static func fields(_ value: Any, _ path: String = "") -> Set<String> {
+    let mirror = Mirror(reflecting: value)
+    guard mirror.displayStyle == .struct, !mirror.children.isEmpty, !(value is any Collection) else { return [path] }
+    return mirror.children.reduce(into: []) { found, child in
+      let name = child.label ?? "?"
+      found.formUnion(fields(child.value, path.isEmpty ? name : "\(path).\(name)"))
+    }
+  }
+
   private static func file(_ profile: GrainProfile) throws -> [String: Any] {
     try #require(try JSONSerialization.jsonObject(with: profile.encoded()) as? [String: Any])
   }
 
   // MARK: File
 
-  /// Every setting `EditOptions` encodes, found by walking its encoding so that one added later is
-  /// covered: each is away from its default here, each but the seed and the Look checkbox is in
+  /// Every setting `EditOptions` stores, found by reflection so that one added later, or left out of
+  /// its coding, is covered: each is encoded, each is away from its default here, each but the seed and the Look checkbox is in
   /// the file, and each comes back on another picture.
   @Test func everySettingRoundTrips() throws {
     let set = try Self.leaves(of: Self.options)
+    #expect(Set(set.keys) == Self.fields(Self.options))
     let defaults = try [EditOptions.identity, EditOptions.grainDefaults].map { try Self.leaves(of: $0) }
     for (path, value) in set {
       #expect(defaults.allSatisfy { $0[path] != value }, "\(path) is at a default, so the round trip wouldn't show it lost")
@@ -194,9 +206,18 @@ struct GrainProfileLookTests {
     for size in [1, 0, -3, Int.max] { #expect(try refusal("lut") { $0["size"] = size } == .lutSize(size)) }
     #expect(try refusal("lut") { $0["data"] = "not base64!" } == .lut)
     #expect(try refusal("lut") { $0["data"] = nil } == .lut)
+    for bits: UInt16 in [0x7E00, 0x7C00, 0xFC00] {
+      // Not a number, infinity and minus infinity, in place of the last entry.
+      let entry = withUnsafeBytes(of: bits.littleEndian) { Data($0) }
+      #expect(try refusal("lut") { $0["data"] = (Self.table.data.dropLast(2) + entry).base64EncodedString() } == .lutValues("Film"))
+    }
+    #expect(try refusal("lut") { $0["domainMax"] = [1, 1e300, 1] } == .lutDomain("Film"))
     #expect(try refusal("lut") { $0["domainMax"] = [1, 0.1, 1] } == .lutDomain("Film"))
     #expect(try refusal("lut") { $0["domainMin"] = [0, 0] } == .lutDomain("Film"))
     #expect(try refusal("reference") { $0["lab"] = ["mean": [1, 2], "std": [1, 2, 3]] } == .reference)
+    #expect(try refusal("reference") { $0["lab"] = ["mean": [1e300, 2, 3], "std": [1, 2, 3]] } == .reference)
+    #expect(try refusal("reference") { $0["histogram"] = ($0["histogram"] as? [String: Any])?.merging(["red": [Double](repeating: 1e300, count: 256)]) { $1 } } == .reference)
+    #expect(try refusal("look") { $0["lens"] = ["blur": 1e300] } == .settings)
     #expect(try refusal("reference") { $0["histogram"] = ["luma": [0.5, 1], "red": [1], "green": [1], "blue": [1]] } == .reference)
 
     var noSettings = whole
@@ -207,6 +228,100 @@ struct GrainProfileLookTests {
     none["atelier"] = NSNull()
     #expect(try GrainProfile.decoded(from: JSONSerialization.data(withJSONObject: none)).look == nil)
     #expect(try refusal("look") { $0["bloom"] = ["amount": 1] } == nil)
+  }
+
+  /// A LUT entry past what Float16 holds is kept at its largest, so a saved profile opens again.
+  @Test func hugeLUTEntriesStayNumbers() throws {
+    var values = Self.table.values
+    values[0] = 1e6
+    values[1] = -.infinity
+    let huge = Edit.LUTTable(name: "Huge", size: 3, values: values)
+    #expect(huge.values[0] == 65_504 && huge.values[1] == -65_504 && huge.values[2] == Self.table.values[2])
+    let profile = Self.profile(context: Self.context(lut: huge))
+    #expect(try GrainProfile.decoded(from: profile.encoded()) == profile)
+  }
+
+  /// A number no profile has refuses the file by the name of its key: worked with, it would overflow,
+  /// and the library is read at every launch.
+  @Test(arguments: [
+    ("refWidth", 1e300), ("refWidth", -1e300), ("refWidth", 0), ("curve", 1e300), ("refStats", 1e300),
+    ("settings.seed", 1e300), ("settings.seed", -1e300), ("settings.blur", 1e300), ("settings.motion", 1e300), ("settings.angle", -1e300),
+    ("settings.lum", 1e300), ("settings.chroma", 1e300), ("settings.size", 1e300), ("settings.csize", 1e300), ("settings.colour", 1e300),
+    ("settings.tint", 1e300), ("settings.expo", 1e300), ("settings.real", 1e300),
+    ("real.patch", 4e18), ("real.patch", 0), ("real.count", 4e18), ("real.count", -1), ("real.enc", 0), ("real.enc", 1e300), ("real.curve", 1e300),
+  ])
+  func hugeNumbersAreRefused(_ key: String, _ number: Double) throws {
+    var object = try Self.file(Self.profile())
+    object["atelier"] = nil
+    let parts = key.split(separator: ".").map(String.init)
+    let whole: Any = Int(exactly: number) ?? number
+    switch key {
+    case "curve": object[key] = [1, number, 1, 1]
+    case "refStats": object[key] = ["m": [1, 2, 3], "s": [1, number, 3]]
+    case "real.curve": object["real"] = (object["real"] as? [String: Any])?.merging(["curve": [number, 1, 1, 1]]) { $1 }
+    default:
+      if parts.count == 2 {
+        object[parts[0]] = (object[parts[0]] as? [String: Any])?.merging([parts[1]: whole]) { $1 }
+      } else {
+        object[key] = whole
+      }
+    }
+    let named = parts[0] == "settings" ? parts[1] : key
+    #expect(throws: GrainProfile.NumberError(key: named)) {
+      try GrainProfile.decoded(from: JSONSerialization.data(withJSONObject: object))
+    }
+  }
+
+  /// The largest settings a look can have are ones its file can: a look saved can be opened.
+  @Test func theLargestSettingsAreReadBack() throws {
+    var options = Self.options
+    options.lens = .init(motion: 1e300, angle: -1e300, blur: 1e300)
+    options.grain = .init(lum: 1e300, size: 1e300, chroma: 1e300, csize: 1e300, real: 1e300)
+    options.match.colour = 1e300
+    options.grade.exposure = 1e300
+    options.grade.tint = -1e300
+    let profile = Self.profile(options)
+    #expect(try GrainProfile.decoded(from: profile.encoded()) == profile)
+    #expect(profile.settings.blur == EditOptions.largest && profile.settings.angle == -EditOptions.largest)
+  }
+
+  // MARK: Later versions
+
+  /// `profile()` as a later version might save it: settings, a section and keys this one doesn't know.
+  private static func newerFile() throws -> Data {
+    var text = String(decoding: try profile().encoded(), as: UTF8.self)
+    text = text.replacingOccurrences(of: "\"atelier\": {\n  \"version\": 1,", with: "\"atelier\": {\n  \"version\": 2, \"name\": \"not this\",")
+    text = text.replacingOccurrences(of: "\"look\": {", with: "\"look\": {\"bloom\": {\"amount\": 0.4},")
+    return Data(text.utf8)
+  }
+
+  /// A look a later version saved goes on with what this one knows, and says so; one it can't read
+  /// at all says why.
+  @MainActor @Test func aNewerLookSaysSo() throws {
+    let profile = try GrainProfile.decoded(from: Self.newerFile())
+    #expect(profile.look?.isNewer == true && profile.look?.options == Self.profile().look?.options)
+    #expect(profile.newerNote?.contains("“Night” was saved by a newer version") == true)
+    #expect(Self.profile().newerNote == nil && GrainProfile(name: "Old").newerNote == nil)
+    #expect(AgentTools.profileSummary(profile)["newer_version"] as? Bool == true)
+    let changed = String(decoding: try Self.newerFile(), as: UTF8.self).replacingOccurrences(of: "\"size\": 3,", with: "\"grid\": 3,")
+    #expect(throws: GrainProfile.LookError.newer) { try GrainProfile.decoded(from: Data(changed.utf8)) }
+  }
+
+  /// Renaming changes the name and nothing else in the file, wherever the name is and whatever
+  /// else has that key.
+  @Test func renamingKeepsEverythingElse() throws {
+    func renamed(_ text: String, to name: String = "B") -> String? {
+      GrainProfile.renaming(Data(text.utf8), to: name).map { String(decoding: $0, as: UTF8.self) }
+    }
+    #expect(renamed(#"{"name": "A", "x": 1.50}"#) == #"{"name": "B", "x": 1.50}"#)
+    #expect(renamed(#"{"a": {"name": "A"}, "b": ["name", ":"], "name" : "q\"}", "c": "name"}"#) == #"{"a": {"name": "A"}, "b": ["name", ":"], "name" : "B", "c": "name"}"#)
+    #expect(renamed(#"{"source": "name", "name":null}"#) == #"{"source": "name", "name":"B"}"#)
+    #expect(renamed(#" {"type": "grain-profile"}"#) == #" {"name": "B", "type": "grain-profile"}"#)
+    #expect(renamed(#"{"name": "A"}"#, to: "Dusk “2”") == #"{"name": "Dusk \u201c2\u201d"}"#)
+    #expect(renamed(#"["name", "A"]"#) == nil && renamed("") == nil && renamed(#"{"name":"#) == nil)
+    let file = try Self.newerFile()
+    let text = String(decoding: file, as: UTF8.self)
+    #expect(renamed(text) == text.replacingOccurrences(of: "\"name\": \"Night\"", with: "\"name\": \"B\""))
   }
 
   // MARK: Applying
@@ -265,7 +380,8 @@ struct GrainProfileLookTests {
     #expect(passed.halation == base.halation && passed.match == base.match && passed.lens.motion == base.lens.motion)
     #expect(try AgentTools.lookOptions(nil, over: base) == base)
 
-    #expect(AgentTools.asksToMatch(["match": ["target": "original"]]) && AgentTools.asksToMatch(["histogram": ["amount": 1]]))
+    #expect(AgentTools.asksToMatch(["match": ["tint": 0.5]]) && AgentTools.asksToMatch(["histogram": ["amount": 1]]))
+    #expect(!AgentTools.asksToMatch(["match": ["target": "original", "tint": 0], "histogram": ["amount": 0, "space": "rgb"]]))
     #expect(!AgentTools.asksToMatch(["match": ["colour": 1], "grade": ["tint": 1]]) && !AgentTools.asksToMatch(nil))
   }
 
@@ -295,15 +411,94 @@ struct GrainProfileLookTests {
     }
   }
 
+  /// Renaming a later version's profile keeps what this one doesn't know of it.
+  @MainActor @Test func renamingANewerProfileKeepsIt() throws {
+    try Self.library { store in
+      try FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
+      let file = try Self.newerFile()
+      try file.write(to: store.directory.appending(path: "Night.grain.json"))
+      store.reload()
+      let renamed = try store.rename("Night", to: "Dusk")
+      #expect(renamed.name == "Dusk" && renamed.look?.isNewer == true && store.profiles.map(\.name) == ["Dusk"])
+      let kept = String(decoding: try Data(contentsOf: store.directory.appending(path: "Dusk.grain.json")), as: UTF8.self)
+      #expect(kept.contains("\"bloom\"") && kept.contains("\"version\": 2"))
+      #expect(kept.replacingOccurrences(of: "\"Dusk\"", with: "\"Night\"") == String(decoding: file, as: UTF8.self))
+    }
+  }
+
+  /// An agent's call as `edit_image_look` saves its look.
+  @MainActor private static func save(
+    _ arguments: [String: Any], _ options: EditOptions = options, own: String = "Own", created: String = "2026-12-22", in store: GrainProfileStore
+  ) throws -> [String: Any] {
+    guard let destination = try AgentTools.profileDestination(arguments) else { return [:] }
+    return try AgentTools.saveProfile(to: destination, library: store, replaces: arguments["replace_profile"] as? Bool == true) { name in
+      GrainProfile.saving(name: name ?? own, created: created, options: options, context: context())
+    }
+  }
+
+  /// However its path is written, a file in the library is replaced only when asked to: through a
+  /// folder that isn't there and back, a link, or another case.
+  @MainActor @Test func noPathGetsRoundReplaceProfile() throws {
+    try Self.library { store in
+      _ = try Self.save(["save_profile": "Night"], in: store)
+      let night = store.profile(named: "Night"), folder = store.directory.path
+      let link = FileManager.default.temporaryDirectory.appending(path: "GrainProfileLookTests-link-\(UUID().uuidString)")
+      let fileLink = FileManager.default.temporaryDirectory.appending(path: "link-\(UUID().uuidString).grain.json")
+      defer { for url in [link, fileLink] { try? FileManager.default.removeItem(at: url) } }
+      try FileManager.default.createSymbolicLink(at: link, withDestinationURL: store.directory)
+      try FileManager.default.createSymbolicLink(at: fileLink, withDestinationURL: store.url(for: "Night"))
+      var paths = [
+        "\(folder)/nope/../Night.grain.json", "\(folder)/./Night.grain.json", "\(folder)/nope/../Night", "\(link.path)/Night.grain.json", fileLink.path,
+      ]
+      let otherCase = store.directory.deletingLastPathComponent().path + "/" + store.directory.lastPathComponent.uppercased()
+      if FileManager.default.fileExists(atPath: otherCase) { paths.append("\(otherCase)/Night.grain.json") }
+      for path in paths {
+        #expect(throws: AgentTools.ToolError.self, "\(path)") { try Self.save(["save_profile_to": path], .identity, in: store) }
+      }
+      store.reload()
+      #expect(store.profile(named: "Night") == night && store.profiles.count == 1)
+      #expect(!FileManager.default.fileExists(atPath: "\(folder)/nope"))
+      #expect(try Self.save(["save_profile_to": paths[0], "replace_profile": true], .identity, in: store)["saved_profile_name"] as? String == "Night")
+      #expect(store.profile(named: "Night")?.look?.options.isIdentity == true && !FileManager.default.fileExists(atPath: "\(folder)/nope"))
+    }
+  }
+
+  /// A file written into the library can't take a name another file's profile has.
+  @MainActor @Test func aFileInTheLibraryNeedsAFreeName() throws {
+    try Self.library { store in
+      _ = try Self.save(["save_profile": "Night"], in: store)
+      try FileManager.default.moveItem(at: store.url(for: "Night"), to: store.directory.appending(path: "Other.grain.json"))
+      let path = store.directory.appending(path: "Night.grain.json").path
+      for arguments: [String: Any] in [["save_profile_to": path], ["save_profile_to": path, "replace_profile": true]] {
+        #expect(throws: AgentTools.ToolError.self) { try Self.save(arguments, .identity, in: store) }
+      }
+      #expect(throws: AgentTools.ToolError.self) { try Self.save(["save_profile_to": store.directory.path], .identity, own: "Night", in: store) }
+      store.reload()
+      #expect(store.profiles.map(\.name) == ["Night"] && store.profile(named: "Night")?.look?.options.grade == Self.options.grade)
+      #expect(!FileManager.default.fileExists(atPath: path))
+    }
+  }
+
+  /// A call sent again, on another day too, is answered as it was the first time.
+  @MainActor @Test func theSameSaveTwiceIsAnswered() throws {
+    try Self.library { store in
+      let file = store.directory.appending(path: "Dusk.grain.json").path
+      for arguments in [["save_profile": "Night"], ["save_profile_to": file], ["save_profile_to": store.directory.path]] {
+        let first = try Self.save(arguments, in: store)
+        let again = try Self.save(arguments, created: "2027-01-01", in: store)
+        #expect(first["saved_profile_name"] as? String == again["saved_profile_name"] as? String && first["saved_profile_name"] != nil)
+        #expect(throws: AgentTools.ToolError.self) { try Self.save(arguments, .identity, in: store) }
+      }
+      #expect(store.profiles.map(\.name) == ["Dusk", "Night", "Own"] && store.profiles.allSatisfy { $0.created == "2026-12-22" })
+    }
+  }
+
   /// An agent's `save_profile` replaces a profile only with `replace_profile`, as does
   /// `save_profile_to` in the library's folder, whose file is listed at once.
   @MainActor @Test func agentsReplaceAProfileOnlyWhenAskedTo() throws {
     try Self.library { store in
       @MainActor func save(_ arguments: [String: Any], _ options: EditOptions = Self.options) throws -> [String: Any] {
-        guard let destination = try AgentTools.profileDestination(arguments, library: store) else { return [:] }
-        return try AgentTools.saveProfile(to: destination, library: store, replaces: arguments["replace_profile"] as? Bool == true) { name in
-          GrainProfile.saving(name: name ?? "Own", options: options, context: Self.context())
-        }
+        try Self.save(arguments, options, in: store)
       }
       #expect(try save([:]).isEmpty)
       #expect(try save(["save_profile": " Night "])["saved_profile_name"] as? String == "Night")
@@ -322,9 +517,9 @@ struct GrainProfileLookTests {
       let path = store.directory.appending(path: "Dusk.grain.json").path
       let written = try save(["save_profile_to": path])
       #expect(written["saved_profile_name"] as? String == "Dusk" && store.profiles.map(\.name) == ["Dusk", "Night"])
-      #expect(throws: AgentTools.ToolError.self) { try save(["save_profile_to": path]) }
+      #expect(throws: AgentTools.ToolError.self) { try save(["save_profile_to": path], .identity) }
       #expect(try save(["save_profile_to": store.directory.path])["saved_profile_name"] as? String == "Own")
-      #expect(throws: AgentTools.ToolError.self) { try save(["save_profile_to": store.directory.path]) }
+      #expect(throws: AgentTools.ToolError.self) { try save(["save_profile_to": store.directory.path], .identity) }
       #expect(store.profiles.map(\.name) == ["Dusk", "Night", "Own"])
       #expect(throws: AgentTools.ToolError.self) { try save(["save_profile": "A", "save_profile_to": path]) }
       for name in ["", "  ", ".hidden", "two\nlines", String(repeating: "x", count: 201)] {
@@ -389,7 +584,7 @@ struct GrainProfileLookTests {
     expected.lut.digest = Self.table.digest
     #expect(edit.options == expected && edit.options.off == [.grain, .match])
     #expect(edit.context == Self.context() && edit.lut == Self.table && edit.fileLUT == Self.table)
-    #expect(edit.reference?.name == "ref.jpg" && edit.reference?.isProfile == true && !edit.canMatchReference)
+    #expect(edit.reference?.name == "ref.jpg" && edit.reference?.origin == .profile && !edit.canMatchReference)
     #expect(edit.profile == night && edit.effectiveCrop?.width == 32)
     // Saved again as it is, it's the same profile.
     #expect(edit.profileToSave == night)
@@ -405,7 +600,7 @@ struct GrainProfileLookTests {
 
     // Another picture: the step would act on the last one's look.
     edit.open(image: try Self.picture(), name: "Other")
-    #expect(!undoManager.canUndo && edit.reference?.isProfile == true)
+    #expect(!undoManager.canUndo && edit.reference?.origin == .profile)
   }
 
   /// An older profile on the screen leaves the grade, LUT and checkboxes alone; a whole look with
@@ -423,6 +618,132 @@ struct GrainProfileLookTests {
     edit.applyProfile(Self.profile(.identity, context: .empty))
     #expect(edit.lut == nil && edit.options.lut.name == nil && edit.fileLUT == Self.table && edit.options.off.isEmpty)
     #expect(edit.reference == nil, "the last profile's reference goes with it")
+  }
+
+  /// What a step with no look of its own keeps of the last reference: a profile's or an edited
+  /// step's, never one picked by hand, nor any step's input. (`--edit-screen-check` opens the steps.)
+  @MainActor @Test func onlyTheLooksReferenceStays() async throws {
+    typealias Reference = EditModel.Reference
+    for origin in [Reference.Origin.profile, .edit] {
+      let reference = Reference(name: "ref.jpg", tensorId: 5, lab: Self.context().referenceLab, origin: origin)
+      let same = reference.kept(inSameProject: true), other = reference.kept(inSameProject: false)
+      #expect(same?.name == "ref.jpg" && same?.tensorId == 5 && same?.lab == reference.lab && same?.origin == origin)
+      #expect(other?.name == "ref.jpg" && other?.tensorId == nil && other?.lab == reference.lab)
+      #expect(Reference(name: Reference.stepsInput, tensorId: 5, origin: origin).kept(inSameProject: true) == nil)
+    }
+    #expect(Reference(name: "photo.jpg", tensorId: 5).kept(inSameProject: true) == nil)
+    #expect(Reference(name: Reference.stepsInput, tensorId: 5).kept(inSameProject: true) == nil)
+
+    // One picked by hand is the profile's once a profile with it is chosen, and its photo is still
+    // at hand to measure. An image file keeps whichever there is.
+    let edit = EditModel()
+    let picture = try Self.picture()
+    edit.open(image: picture, name: "Test")
+    await edit.setReference(image: picture, name: "photo.jpg")
+    #expect(edit.reference?.origin == .picked)
+    edit.options.match.tint = 0.5
+    edit.open(image: picture, name: "Other")
+    #expect(edit.reference?.name == "photo.jpg")
+    edit.applyProfile(edit.profileToSave)
+    #expect(edit.reference?.origin == .profile && edit.canMatchReference)
+  }
+
+  /// A photo picked by hand is the profile's once the look is added to the library, and Step's Input
+  /// picked as the reference is saved as a match to each step's own input.
+  @MainActor @Test func addingMakesTheReferenceTheProfiles() async throws {
+    let edit = EditModel()
+    let picture = try Self.picture()
+    let name = "GrainProfileLookTests \(UUID().uuidString)"
+    defer { if let saved = edit.profiles.profile(named: name) { try? edit.profiles.delete(saved) } }
+    edit.open(image: picture, name: "Test")
+    await edit.setReference(image: picture, name: "photo.jpg")
+    let unmatched = try edit.addProfileToLibrary(named: name).look
+    #expect(unmatched?.reference == nil && edit.reference?.origin == .picked, "nothing matches to it yet")
+    edit.options.match.tint = 0.5
+    let matched = try edit.addProfileToLibrary(named: name).look
+    #expect(matched?.reference?.name == "photo.jpg")
+    #expect(edit.reference?.origin == .profile && edit.canMatchReference)
+
+    await edit.setReference(image: picture, name: EditModel.Reference.stepsInput)
+    let look = try edit.addProfileToLibrary(named: name).look
+    #expect(look?.options.match.target == .original && look?.options.match.tint == 0.5 && look?.reference == nil)
+    // A picture with no input: the last one's isn't matched to, and the profile's match is still whole.
+    edit.open(image: picture, name: "Other")
+    #expect(edit.reference == nil && edit.context.referenceLab == nil && edit.note == GrainProfile.noInputNote("this image"))
+    let again = try edit.addProfileToLibrary(named: name).look
+    #expect(again == look)
+    edit.reset()
+    #expect(edit.note == nil)
+  }
+
+  /// A profile matching to the step's input, on a picture with none, says that match is off and
+  /// keeps its amounts, so saving it again loses nothing.
+  @MainActor @Test func aMissingInputKeepsTheProfilesMatch() throws {
+    let edit = EditModel()
+    edit.open(image: try Self.picture(), name: "Test")
+    edit.applyProfile(Self.profile())
+    #expect(edit.note == GrainProfile.noInputNote("this image") && edit.context.referenceLab == nil)
+    #expect(edit.profileToSave.look?.options.match == Self.options.match && edit.profileToSave.look?.options.histogram == Self.options.histogram)
+    edit.open(image: try Self.picture(), name: "Other")
+    #expect(edit.note == GrainProfile.noInputNote("this image"))
+    edit.applyProfile(Self.profile(.identity, context: .empty))
+    #expect(edit.note == nil)
+  }
+
+  /// Choosing a later version's profile says some settings are left out, until another is chosen.
+  @MainActor @Test func aNewerProfileSaysSoOnTheScreen() throws {
+    let edit = EditModel()
+    edit.open(image: try Self.picture(), name: "Test")
+    let newer = try GrainProfile.decoded(from: Self.newerFile())
+    edit.applyProfile(newer)
+    let said = try #require(newer.newerNote)
+    #expect(edit.note?.contains(said) == true)
+    edit.applyProfile(Self.profile(.identity, context: .empty))
+    #expect(edit.note == nil)
+  }
+
+  /// A reference still being measured when a profile is chosen, or the look is reset, doesn't land
+  /// on the new look.
+  @MainActor @Test func aLateReferenceIsDropped() async throws {
+    let edit = EditModel()
+    let picture = try Self.picture()
+    edit.open(image: picture, name: "Test")
+    let night = Self.profile(Self.referenceOptions)
+    let changes: [@MainActor (EditModel) -> Void] = [{ $0.applyProfile(night) }, { $0.reset() }, { $0.clearReference() }]
+    for change in changes {
+      edit.reset()
+      var changed: (options: EditOptions, context: EditPipeline.Context, reference: String?)?
+      edit.referenceMeasured = {
+        #expect(edit.isMeasuring)
+        change(edit)
+        changed = (edit.options, edit.context, edit.reference?.name)
+      }
+      await edit.setReference(image: picture, name: "Late")
+      let expected = try #require(changed)
+      #expect(!edit.isMeasuring && edit.reference?.name == expected.reference && expected.reference != "Late")
+      #expect(edit.options == expected.options && edit.context == expected.context)
+    }
+    edit.referenceMeasured = nil
+    await edit.setReference(image: picture, name: "In time")
+    #expect(edit.reference?.name == "In time")
+  }
+
+  /// The same for Match Reference, whose profile would replace the one chosen.
+  @MainActor @Test func aLateMatchIsDropped() async throws {
+    let edit = EditModel()
+    let noisy = try #require(Automation.healTestImage(width: 768, height: 768, spots: [], spotRadius: 1))
+    edit.open(image: try Self.picture(), name: "Test")
+    await edit.setReference(image: noisy, name: "Noisy")
+    await edit.matchReference()
+    #expect(edit.profile?.name == "Noisy" && edit.matchReport != nil, "Match Reference fits this picture when it's left to finish")
+    let night = Self.profile(Self.referenceOptions)
+    var isChanged = false
+    edit.referenceMeasured = {
+      edit.applyProfile(night)
+      isChanged = true
+    }
+    await edit.matchReference()
+    #expect(isChanged && !edit.isMeasuring && edit.profile == night && edit.matchReport == nil && edit.context == Self.context())
   }
 
   /// A library profile changed on the screen is saved under its name again, and a damaged file

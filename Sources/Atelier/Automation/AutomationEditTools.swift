@@ -239,7 +239,7 @@ extension Automation {
   }
 
   /// The step Edit job `id` saved once it's done; nil if it didn't.
-  private static func finished(_ id: UUID, in model: CreateModel) async -> HistoryItem? {
+  static func finished(_ id: UUID, in model: CreateModel) async -> HistoryItem? {
     var waited = 0
     while model.queue.recent.first(where: { $0.id == id }) == nil, waited < 600 {
       try? await Task.sleep(for: .milliseconds(100))

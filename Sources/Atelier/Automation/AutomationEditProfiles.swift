@@ -178,6 +178,57 @@ extension Automation {
       same(appliedPixels) && (apart?.mean ?? 0) > 1,
       "edit_image_look saves the screen's pixels with it (\(said(appliedPixels)); \(said(apart)) from the step's own look)")
 
+    // Opened again, then a step with no look of its own: the look goes on whole, reference and all,
+    // and is what the library is given.
+    if let step = applied.item {
+      await edit.open(step)
+      let reopened = edit.options, context = edit.context
+      await edit.open(source)
+      let kept = try? edit.addProfileToLibrary(named: screenName)
+      check(
+        edit.options == reopened && edit.context == context && edit.reference?.name == "warm reference"
+          && kept?.look?.options.match == screenOptions.match && kept?.look?.options.histogram == screenOptions.histogram
+          && kept?.look?.reference?.lab == screenContext.referenceLab && kept?.look?.lut == screenContext.lut,
+        "a plain step opened after an edited one keeps its look, reference included, and Add to Library… saves all of it")
+      if let kept {
+        edit.reset()
+        edit.applyProfile(kept)
+        await edit.open(source)
+        check(
+          edit.reference?.name == "warm reference" && edit.context.referenceLab == screenContext.referenceLab,
+          "a profile's reference stays when another step opens")
+      }
+      // Picked by hand, it was for the last picture.
+      for name in ["Picked photo", EditModel.Reference.stepsInput] {
+        edit.reset()
+        await edit.setReference(image: reference, name: name)
+        let picked = edit.reference?.name
+        await edit.open(source)
+        check(picked == name && edit.reference == nil && edit.context.referenceLab == nil, "“\(name)” picked as the reference goes when another step opens")
+      }
+      // Step's Input picked as the reference, saved, and brought back with the edited step.
+      let input = await agent.look(source, ["reference_path": referenceURL.path, "options": ["match": ["tint": 0.5]]])
+      if let step = input.item {
+        await edit.open(step)
+        await edit.setReference(image: reference, name: EditModel.Reference.stepsInput)
+        if let job = try? edit.save(), let saved = await finished(job, in: model) {
+          await edit.open(saved)
+          let restored = edit.reference?.name
+          await edit.open(source)
+          check(restored == EditModel.Reference.stepsInput && edit.reference == nil, "an edited step's Step's Input isn't matched to on another step")
+        } else {
+          check(false, "a look matched to Step's Input couldn't be saved")
+        }
+      } else {
+        check(false, "a look matched to a reference couldn't be saved\(input.problem)")
+      }
+      await profileMatchChecks(model, edit: edit, photo: reference, source: source, check: check)
+      // The screen's look again, for what follows.
+      edit.reset()
+      edit.applyProfile(kept)
+      edit.options.grain.seed = 21
+    }
+
     // Save Profile… and Open Profile….
     let file = scratch.appendingPathComponent("Edit Check whole look.grain.json")
     do {
@@ -236,10 +287,109 @@ extension Automation {
         without.record?.options.match.matchesLab == false && without.record?.options.vignette.amount == 0.2
           && (without.result["notes"] as? [String])?.contains { $0.contains("step's input") } == true,
         "a profile matching to the step's input leaves that match off, with a note, on a step made from no image\(without.problem)")
-      let asked = await agent.look(bare, ["profile": "Edit Check Input", "options": ["match": ["target": "original"]]])
+      let asked = await agent.look(bare, ["profile": "Edit Check Input", "options": ["match": ["tint": 0.4]]])
+      let named = await agent.look(bare, ["profile": "Edit Check Input", "options": ["match": ["target": "original"], "histogram": ["amount": 0]]])
+      check(named.item != nil && named.record?.options.match.matchesLab == false, "naming the target without an amount doesn't ask for the match\(named.problem)")
       check(asked.error?.contains("no input image") == true, "asked for in the call itself, it's refused (\(asked.error ?? "no error"))")
     } else {
       check(false, "there's no entry made from no image to check the step's input on")
+    }
+    profileTimings(check: check)
+  }
+
+  /// A profile's match through opening other steps and adding the look again under its name: the
+  /// match saved is the one it had, on a step made from no image too.
+  private static func profileMatchChecks(_ model: CreateModel, edit: EditModel, photo: CGImage, source: HistoryItem, check: (Bool, String) -> Void) async {
+    var bare: HistoryItem?, made: HistoryItem?
+    for item in model.history.items where item.hasImage && !item.isVideo && !item.isSketch && item.sidecar.edit == nil {
+      if await model.originalImage(for: item, in: model.history.project) == nil { bare = bare ?? item } else { made = made ?? item }
+    }
+    guard let bare, let made else {
+      return check(false, "the project needs a step made from an image and one made from none (\(made == nil ? "no first" : "no second"))")
+    }
+    let name = "Edit Check Match"
+    func setAmounts() {
+      edit.options.match.tint = 0.5
+      edit.options.match.contrast = 0.2
+      edit.options.histogram.amount = 0.3
+    }
+    /// The match in the library after adding the screen's look under the profile's name again.
+    func addedAgain(after item: HistoryItem) async -> GrainProfile.Look? {
+      await edit.open(item)
+      return try? edit.addProfileToLibrary(named: name).look
+    }
+    func isSame(_ a: GrainProfile.Look?, _ b: GrainProfile.Look?) -> Bool {
+      a != nil && a?.options.match == b?.options.match && a?.options.histogram == b?.options.histogram && a?.reference == b?.reference
+    }
+
+    await edit.open(made)
+    edit.reset()
+    await edit.setReference(image: photo, name: "Picked photo")
+    setAmounts()
+    let photoLook = try? edit.addProfileToLibrary(named: name).look
+    let photoOnBare = await addedAgain(after: bare), photoOnMade = await addedAgain(after: made)
+    check(
+      photoLook?.reference?.name == "Picked photo" && photoLook?.options.match.tint == 0.5 && isSame(photoOnBare, photoLook) && isSame(photoOnMade, photoLook)
+        && edit.context.referenceLab == photoLook?.reference?.lab,
+      "a photo picked by hand and added to the library stays on other steps, and adding again saves the same match")
+
+    // Another photo tried on this step only, never saved.
+    await edit.setReference(image: made.tensorId == source.tensorId ? photo : edit.image ?? photo, name: "Another photo")
+    let anotherOnBare = await addedAgain(after: bare)
+    check(
+      isSame(anotherOnBare, photoLook) && edit.reference?.name == "Picked photo",
+      "a photo picked over the profile's goes when another step opens, and the profile's comes back")
+
+    await edit.open(made)
+    edit.reset()
+    guard let input = edit.original, let image = input.image else { return check(false, "the step's input wasn't measured") }
+    await edit.setReference(image: image, name: EditModel.Reference.stepsInput, tensorId: input.tensorId)
+    setAmounts()
+    let inputLook = try? edit.addProfileToLibrary(named: name).look
+    let inputOnBare = await addedAgain(after: bare)
+    let note = edit.note, bareLab = edit.context.referenceLab
+    check(
+      inputLook?.options.match.target == .original && inputLook?.options.match.tint == 0.5 && isSame(inputOnBare, inputLook)
+        && bareLab == nil && note == GrainProfile.noInputNote("this image"),
+      "a profile matched to Step's Input is off, with a note, on a step made from no image, and adding again there keeps its match (\(note ?? "no note"))")
+    let inputOnMade = await addedAgain(after: made)
+    check(
+      isSame(inputOnMade, inputLook) && edit.context.referenceLab != nil && edit.context.referenceLab == edit.original?.lab && edit.note == nil,
+      "on a step that has one, it's matched to that step's own")
+  }
+
+  /// How long the library keeps the main thread with the largest LUT a profile can hold, and with
+  /// twenty of the usual size: each of reading the folder, saving and renaming stays within
+  /// `limit`, past which the screen would be seen to stop.
+  private static func profileTimings(check: (Bool, String) -> Void) {
+    let limit = 100.0
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Atelier profile timings \(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func milliseconds(_ body: () throws -> Void) rethrows -> Double {
+      let start = ContinuousClock.now
+      try body()
+      return (ContinuousClock.now - start) / .milliseconds(1)
+    }
+    func profile(_ name: String, size: Int) -> GrainProfile {
+      let table = CubeLUT.bake(size: size, name: name) { _ in }
+      var options = EditOptions.identity
+      options.lut = EditOptions.LUTRef(name: table.name, digest: table.digest, strength: 1)
+      return GrainProfile.saving(name: name, options: options, context: EditPipeline.Context(lut: table))
+    }
+    for (count, size) in [(1, 129), (20, 33)] {
+      let store = GrainProfileStore(directory: folder.appendingPathComponent("\(size)"))
+      let profiles = (1...count).map { profile("Timing \($0)", size: size) }
+      do {
+        var save = 0.0
+        for profile in profiles { save = max(save, try milliseconds { try store.save(profile) }) }
+        let read = milliseconds { store.reload() }
+        let rename = try milliseconds { try store.rename("Timing 1", to: "Timed") }
+        check(
+          store.profiles.count == count && max(save, read, rename) <= limit,
+          String(format: "%d profile%@ with a %d³ LUT: read in %.0f ms, one saved in %.0f ms and renamed in %.0f ms (at most %.0f)", count, count == 1 ? "" : "s", size, read, save, rename, limit))
+      } catch {
+        check(false, "the timing profiles couldn't be saved: \(error.localizedDescription)")
+      }
     }
   }
 
