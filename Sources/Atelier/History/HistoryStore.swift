@@ -897,12 +897,14 @@ final class HistoryStore {
   }
 
   /// `body`'s read of the current project, made again when a rename closed it meanwhile: what a
-  /// closing project gives can be missing parts. Nil when it's closed then too (Compact Project…).
+  /// closing project gives can be missing parts. Nil when it's closed then too (Compact Project…),
+  /// or another project was opened.
   func readThroughRename<T: Sendable>(_ body: @escaping @Sendable (Project) -> T) async -> T? {
     for _ in 0..<2 {
       let read = project
       let value = await read.read(body)
-      if read === project, read.isOpen { return value }
+      // A rename closes the project before another takes its place; a switch leaves it open.
+      if read.isOpen { return read === project ? value : nil }
       // A rename is done once it's this one's turn.
       try? await (whileNotSaving ?? { try await $0() })({})
     }

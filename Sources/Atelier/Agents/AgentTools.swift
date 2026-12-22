@@ -1398,9 +1398,9 @@ final class AgentTools {
     var selectionStep: String?
     // As Generate does: a clip's moodboard and audio still coming back are part of the screen.
     func waitForInputs() async throws {
-      guard await !create.inputsBroughtBack() else { return }
+      let landed = await create.inputsBroughtBack()
       try Task.checkCancellation()
-      throw ToolError(CreateModel.inputsLostNote)
+      guard landed else { throw ToolError(CreateModel.inputsLostNote) }
     }
     try await waitForInputs()
     // A Generate press already waiting on it, or on that save, goes first.
@@ -1435,11 +1435,13 @@ final class AgentTools {
       try await checkVAE(settings, model: model, target: create.runTarget)
     }
     // What History doesn't have yet goes in first, as Generate does, so the run follows it, with
-    // any clip's settings loaded during the waits above or this one.
+    // any clip's settings loaded during the waits above or this one, and its model's defaults.
+    // (With no model selected, a load given up on stays marked as loading.)
     repeat {
       try await waitForInputs()
+      await create.modelLoaded()
       await create.recordEntriesBeforeRun()
-    } while create.inputsComing != nil
+    } while create.inputsComing != nil || (create.isLoadingModel && create.selectedModel != nil)
     guard var request = create.screenRequest(), let model = create.selectedModel else {
       throw ToolError(create.errorMessage ?? "The Create screen has no model or settings loaded yet.")
     }

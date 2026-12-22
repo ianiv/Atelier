@@ -6125,7 +6125,7 @@ extension CreateModel {
     for (record, samples) in media {
       if record.isClip, let tensorId = record.tensorId {
         guard moodboardRestores == restores, let clip = history.item(tensorId: tensorId), clip.isVideo,
-              let thumbnail = await history.readThroughRename({ $0.image(for: clip) }) ?? nil
+              let thumbnail = await history.readThroughRename({ $0.image(for: clip) }).flatMap(\.self)
         else {
           lost += 1
           continue
