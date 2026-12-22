@@ -16,7 +16,7 @@ swiftformat .                                          # format (config in .swif
 Scripts/install-hooks.sh                               # once per clone: pre-commit hook formats staged Swift files
 Scripts/ipad-layout-shots.sh [outdir]                  # screenshots every screen at many window sizes (needs Debug ipad-sim build)
 Scripts/generate_project_format.sh                     # regenerate Sources/ProjectFormat from the pinned engine's .fbs schemas (needs bazelisk)
-Scripts/build-tailscale.sh [--with-test-control]      # build TailscaleKit into build/Tailscale (needs Go); optional, see Compute below
+Scripts/build-tailscale.sh [--update] [--with-test-control]  # build TailscaleKit into build/Tailscale (needs Go); --update pins the latest first; optional except for releases, see Compute below
 Scripts/set-version.sh <version>                       # commit the release's version + build number into the project (run before release.sh)
 Scripts/release.sh [version]                           # signed/notarized zip + Sparkle appcast.xml in build/release/
 ```
@@ -72,4 +72,4 @@ Core flow:
 - Formatting: 2-space indent, no line limit (see `.swiftformat`). `redundantSelf` and `preferForLoop` are disabled deliberately — enabling them broke the build.
 - Doc comments explain *why* the code is the way it is now and name the engine code being followed; match that style. Never comment on a change (what it replaced, what used to go wrong, which bug, report or commit it fixes): that goes in the commit message. Write a comment only when it tells a reader something the code doesn't.
 - User-facing docs live in `docs/` and `MCP.md`; update them when behavior they describe changes.
-- Releases: `set-version.sh` first, so builds from the tagged source (source zips have no git history) report the release's version; `release.sh` and `build.sh` set the build number to the commit count (Sparkle compares it); attach both the zip and `appcast.xml` to a `v<version>` GitHub release.
+- Releases: `set-version.sh` first, so builds from the tagged source (source zips have no git history) report the release's version; `release.sh` and `build.sh` set the build number to the commit count (Sparkle compares it); attach both the zip and `appcast.xml` to a `v<version>` GitHub release. Both scripts stop when the pinned Tailscale library isn't the head of libtailscale's main or that can't be checked, and `release.sh` also when `build/Tailscale` has no TailscaleKit built from the pin (`Scripts/tailscale-version.sh`): run `Scripts/build-tailscale.sh --update --with-test-control`, test what it lists and commit the new pin before `set-version.sh`. `ALLOW_OLD_TAILSCALE=1` goes on anyway. A newer tailscale.com than libtailscale uses is only a warning.

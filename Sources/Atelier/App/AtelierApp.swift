@@ -334,6 +334,12 @@ struct AboutSettingsView: View {
         name: "SAM 2.1 (Core ML)", detail: "Select's clicks and boxes. Apple's conversion of Meta's model, Apache-2.0.",
         url: "https://huggingface.co/apple/coreml-sam2.1-small"),
     ]
+    #if canImport(TailscaleKit)
+      credits.append(
+        Credit(
+          name: "Tailscale", detail: "Atelier's own connection to your tailnet, through libtailscale. Tailscale Inc & contributors, BSD-3-Clause.",
+          url: "https://github.com/tailscale/libtailscale"))
+    #endif
     #if os(macOS)
       credits.append(
         Credit(name: "Sparkle", detail: "Updates. MIT.", url: "https://github.com/sparkle-project/Sparkle"))

@@ -25,6 +25,10 @@ Sources/Atelier/Inspector/SettingsRegistry.swift | all | --inspector-check,--eng
 Sources/AtelierTests/ValueTests.swift | all |
 Scripts/build.sh             | all |
 Scripts/hide-build-from-spotlight.sh | all |
+Scripts/build-tailscale.sh   | RemoteTailnetTests,RemotePairingTests,RemoteFilterTests,RemoteClientJobsTests,AgentAccessTests | --remote-tailnet-check,--remote-net-check,--remote-check,--agent-net-check
+Scripts/tailscale-version.sh | none |
+Scripts/set-version.sh       | none |
+Scripts/release.sh           | none |
 
 # The runner itself: the smoke set (and --lint-map, which --changed runs whenever these change).
 Scripts/test.sh              | smoke |
