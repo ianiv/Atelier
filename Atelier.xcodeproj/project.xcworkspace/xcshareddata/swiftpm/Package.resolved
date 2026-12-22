@@ -6,7 +6,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ianiv/ccv.git",
       "state" : {
-        "revision" : "64fd038d6516007515d46a884c17db441bb64145"
+        "revision" : "464a7541f8a991e33baae50a30d99f930337808c"
       }
     },
     {
@@ -22,7 +22,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ianiv/draw-things-community",
       "state" : {
-        "revision" : "742210ec9d557c88d6cfd741f4e30065668289d8"
+        "revision" : "8609e5afa873d2d5b5135ff19bfc08ba81014b6a"
       }
     },
     {
@@ -47,7 +47,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ianiv/s4nnc.git",
       "state" : {
-        "revision" : "91e8f6b7326dfad5152d657a014ce403f5714a82"
+        "revision" : "be2691b4b205970237eebe252fe98e02282b374b"
       }
     },
     {

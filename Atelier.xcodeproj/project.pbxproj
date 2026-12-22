@@ -2632,7 +2632,7 @@
 			repositoryURL = "https://github.com/ianiv/draw-things-community";
 			requirement = {
 				kind = revision;
-				revision = 742210ec9d557c88d6cfd741f4e30065668289d8;
+				revision = 8609e5afa873d2d5b5135ff19bfc08ba81014b6a;
 			};
 		};
 		FA3B96D181CC9804C2FF9474 /* XCRemoteSwiftPackageReference "flatbuffers" */ = {
