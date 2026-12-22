@@ -146,3 +146,51 @@ struct ClipVideoFileTests {
     if case .mismatch = short.next() {} else { Issue.record("frame 5 of a 5-frame clip wasn't refused") }
   }
 }
+
+/// What Load Settings from Video takes from the clip on the canvas (`HistoryItem.carriesSettings`,
+/// `ImageMetadata.settings(from:)`).
+@Suite(.tags(.smoke))
+@MainActor
+struct LoadSettingsTests {
+  private let dump: [String: JSONValue] = ["steps": .number(8), "numFrames": .number(56)]
+
+  private func clip(media: Media.Record? = nil) -> HistoryItem {
+    var item = makeItem(11, clip: ClipInfo(clipId: 3, frames: [11, 12], framesPerSecond: 24, media: media))
+    item.sidecar.configuration = dump
+    return item
+  }
+
+  @Test func onlyRunsWithRecordedSettingsCarryThem() {
+    #expect(clip().carriesSettings)
+    var image = makeItem(20)
+    #expect(!image.carriesSettings, "no settings recorded")
+    image.sidecar.configuration = dump
+    #expect(image.carriesSettings)
+  }
+
+  @Test func importedVideosAndEntriesCarryNone() {
+    let record = Media.Record(
+      file: "a.mp4", bytes: 10, name: "v", width: 64, height: 64, framesPerSecond: 24, frameCount: 48, duration: 2, hasAudio: false)
+    #expect(!clip(media: record).carriesSettings)
+    for reason in HistoryItem.EntryReason.allCases {
+      var entry = makeItem(30)
+      entry.sidecar.configuration = dump
+      entry.entryReason = reason
+      #expect(!entry.carriesSettings, "\(reason)")
+    }
+  }
+
+  @Test func aClipsSettingsNameItsModelAndSeed() {
+    var item = clip()
+    item.sidecar.prompt = "a boat"
+    item.sidecar.negativePrompt = "fog"
+    item.sidecar.model = "video.ckpt"
+    item.sidecar.seed = 77
+    let loaded = ImageMetadata.settings(from: item.sidecar)
+    #expect(loaded.prompt == "a boat")
+    #expect(loaded.negativePrompt == "fog")
+    #expect(loaded.pasted.model == "video.ckpt")
+    #expect(loaded.pasted.seed == 77)
+    #expect(loaded.pasted.dump == dump)
+  }
+}

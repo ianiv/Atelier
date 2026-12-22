@@ -907,6 +907,7 @@ struct CanvasClipMenu: View {
   @Environment(CreateModel.self) private var model
   @Environment(HistoryStore.self) private var history
   @Environment(FileDialogs.self) private var fileDialogs
+  @Environment(\.undoManager) private var undoManager
 
   var body: some View {
     let count = item.clip?.frameCount ?? 0
@@ -937,8 +938,8 @@ struct CanvasClipMenu: View {
     Divider()
     CanvasContentItems(
       noun: "Video", addToMoodboardTitle: "Add Frame to Moodboard",
-      canLoadSettings: model.canUse(item),
-      loadSettings: { model.use(item, loadImage: false) },
+      canLoadSettings: model.canLoadSettings(of: item),
+      loadSettings: { model.loadSettings(of: item, undoManager: undoManager) },
       addToMoodboard: {
         let index = playback.pauseOnFrame(count: count)
         Task { if let frame = await history.frame(index, of: item) { model.moodboard.add(frame) } }

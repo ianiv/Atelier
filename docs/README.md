@@ -34,7 +34,7 @@ The iPad version works the same way, with a few differences noted under "On iPad
 | ⌥⌘O / ⌥⇧⌘O | Open a video from a file / from Photos |
 | ⇧⌘V | Paste an image onto the canvas |
 | ⇧⌘N | New sketch |
-| ⌥⌘L | Load settings from the canvas image |
+| ⌥⌘L | Load settings from the image or video on the canvas |
 | ⇧⌘⌫ | Clear the canvas |
 | ⌥⌘C / ⌥⌘V | Copy / paste the canvas mask |
 | ⌘+ / ⌘− | Zoom the canvas (or the Video Editor's track) in / out |

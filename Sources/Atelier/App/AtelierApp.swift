@@ -202,12 +202,12 @@ struct AtelierApp: App {
           create.newSketch()
         }
         .keyboardShortcut("n", modifiers: [.command, .shift])
-        Button("Load Settings from Image") {
+        Button(create.canvasClip == nil ? "Load Settings from Image" : "Load Settings from Video") {
           navigation.section = .create
-          create.loadCanvasImageSettings(undoManager: undoManager)
+          create.loadCanvasSettings(undoManager: undoManager)
         }
         .keyboardShortcut("l", modifiers: [.command, .option])
-        .disabled(create.canvasImageSettings == nil)
+        .disabled(!create.canLoadCanvasSettings)
         Button("Show Image Full Size") {
           if navigation.section == .history { showHistoryImageFullSize?() } else { create.viewingCanvasImage = true }
         }

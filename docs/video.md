@@ -117,6 +117,7 @@ A finished video waits on the canvas until you press Play, then loops. It plays 
 - **Use This Frame as Input**: pauses on the frame on screen and puts it on the canvas in Edit mode. The next run follows that frame. From the last frame, that continues the video; from any other frame, it starts a branch there. **Load Settings from Image** then loads the video's settings, whichever frame it is.
 - **Use Last Frame as Input**: the same, from the last frame, to make the next part of a longer video.
 - **Copy Frame** and **Add Frame to Moodboard**.
+- **Load Settings from Video** (⌥⌘L, also in the **Image** menu): loads the video's prompt, negative prompt, model, seed and settings, and brings back its moodboard and audio file, as **Use Settings** does. The video stays on the canvas. It works while a run is going too: queued jobs keep what they were given. If the video's model isn't downloaded (or the server picked in **Run on** doesn't have it), the settings apply to the current model. It's unavailable for a video brought in from outside, which has no settings.
 - **Delete Video**: removes the video and all of its frames from the project, and from any timeline it's on, after asking, as in History. The canvas then shows the image that's now current.
 
 While a video is on the canvas, Edit mode doesn't send it: pick a frame with one of the items above.

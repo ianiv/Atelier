@@ -50,6 +50,9 @@ nonisolated struct HistoryItem: Identifiable, Hashable, Sendable {
   /// A video brought in from outside (`Media`): its frames are in its file, it has no settings
   /// to use, and the Video Editor and Upscale… don't take it.
   var isImported: Bool { clip?.media != nil }
+  /// Whether it's a run whose settings are recorded, as Load Settings needs: not an input entry or
+  /// an imported video.
+  var carriesSettings: Bool { !isEntry && !isImported && !sidecar.configuration.isEmpty }
   /// The extension of its video file (`HistoryStore.videoFile(for:)`): an imported video's own
   /// (a `.mov` stays one), else MP4.
   var videoExtension: String {
