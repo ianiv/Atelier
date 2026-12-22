@@ -67,7 +67,7 @@ struct EditInspector: View {
   // MARK: Help
 
   // Tooltips shared by a row's label and its control.
-  fileprivate static let profileHelp = "A grain profile from your library: its grain, blur and colour settings, and its grain data. None clears the grain data and keeps the settings."
+  fileprivate static let profileHelp = "A look from your library. Choosing one replaces the whole look: every section's settings and checkbox, the LUT and the grain data; Undo brings the last look back. Profiles from grain.py, Grain Studio or an earlier Atelier change only the grain, lens, Exposure, Tint and Profile Colour. None clears the grain data and keeps the settings."
   fileprivate static let referenceHelp = "An image the matches move toward and Match Reference measures: a file, a photo, the step's input, a moodboard picture or a History step."
   fileprivate static let matchToHelp = "What the matches move toward: the Reference, or Step's Input, the image the step was made from (unavailable when there's none)."
   fileprivate static let histogramOfHelp = "Luma matches brightness only and keeps the image's own colours; RGB matches each channel and takes the target's colour balance. A strong luma match bakes less exactly into an exported LUT in deep shadows."
@@ -180,12 +180,13 @@ private struct ProfileNameSheet: View {
   }
 }
 
-/// The Profile section: the grain profile and the reference. It reads none of the look's settings, so a
+/// The Profile section: the profile and the reference. It reads none of the look's settings, so a
 /// slider moving leaves it alone.
 private struct EditLookSection: View {
   @Environment(EditModel.self) private var edit
   @Environment(CreateModel.self) private var create
   @Environment(FileDialogs.self) private var fileDialogs
+  @Environment(\.undoManager) private var undoManager
   @Binding var choosingStep: Bool
   @Binding var error: String?
   @State private var addingToLibrary = false
@@ -195,16 +196,16 @@ private struct EditLookSection: View {
   var body: some View {
     let _ = EditViewCounts.note("EditInspector Look")
     InspectorGroup {
-      Text("Profile").help("A grain profile to start from, and a reference image to match to.")
+      Text("Profile").help("A saved look to start from, and a reference image to match to.")
     } content: {
       InspectorRow {
         Text("Profile").layoutPriority(1).help(EditInspector.profileHelp)
       } control: {
         Menu {
-          Button("None") { edit.applyProfile(nil) }
+          Button("None") { edit.applyProfile(nil, undoManager: undoManager) }
           if !edit.profiles.profiles.isEmpty { Divider() }
           ForEach(edit.profiles.profiles, id: \.name) { profile in
-            Button(profile.name) { edit.applyProfile(profile) }
+            Button(profile.name) { edit.applyProfile(profile, undoManager: undoManager) }
           }
           Divider()
           // Act on the loaded profile when it's the library's; disabled otherwise.
@@ -224,12 +225,11 @@ private struct EditLookSection: View {
           Button { openProfile() } label: { Text("Open Profile…").frame(maxWidth: .infinity) }
             .help("Open a .grain.json profile from anywhere, such as one saved by another copy of Atelier")
           Button { saveProfile() } label: { Text("Save Profile…").frame(maxWidth: .infinity) }
-            .help("Save the current look as a .grain.json profile")
+            .help("Save the whole look, with its LUT, as a .grain.json profile")
         }
         GridRow {
           Button { addingToLibrary = true } label: { Text("Add to Library…").frame(maxWidth: .infinity) }
-            .disabled(edit.profileIsInLibrary)
-            .help("Add the current look to your profile library, so it's in the Profile menu")
+            .help("Add the whole look, with its LUT, to your profile library, so it's in the Profile menu")
           Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
         }
       }
@@ -292,6 +292,7 @@ private struct EditLookSection: View {
     if edit.isMeasuring { return "Measuring the reference…" }
     if let report = edit.matchReport { return report }
     guard let reference = edit.reference else { return "No reference chosen." }
+    if reference.isProfile { return "“\(reference.name)”, as the profile measured it." }
     return reference.image == nil
       ? "Matched to “\(reference.name)” when it was saved."
       : "“\(reference.name)”. Match Reference takes on its grain."
@@ -327,7 +328,7 @@ private struct EditLookSection: View {
   private func openProfile() {
     fileDialogs.open = FileDialogs.Open(types: [.json]) { urls in
       guard let url = urls.first else { return }
-      do { try edit.openProfile(at: url) } catch { self.error = error.localizedDescription }
+      do { try edit.openProfile(at: url, undoManager: undoManager) } catch { self.error = error.localizedDescription }
     }
   }
 

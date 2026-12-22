@@ -379,6 +379,7 @@
 		ED17ED170000000000000003 /* EditOptions.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED170000000000000002 /* EditOptions.swift */; };
 		ED17ED170000000000000005 /* EditJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED170000000000000004 /* EditJob.swift */; };
 		ED17ED170000000000000007 /* GrainProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED170000000000000006 /* GrainProfile.swift */; };
+		ED17ED1700000000000000F2 /* GrainProfileLook.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED1700000000000000F1 /* GrainProfileLook.swift */; };
 		ED17ED170000000000000009 /* EditPipeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED170000000000000008 /* EditPipeline.swift */; };
 		ED17ED17000000000000000B /* Blur.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED17000000000000000A /* Blur.swift */; };
 		ED17ED17000000000000000D /* EditModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED17ED17000000000000000C /* EditModel.swift */; };
@@ -848,6 +849,7 @@
 		ED17ED170000000000000002 /* EditOptions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditOptions.swift; sourceTree = "<group>"; };
 		ED17ED170000000000000004 /* EditJob.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditJob.swift; sourceTree = "<group>"; };
 		ED17ED170000000000000006 /* GrainProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrainProfile.swift; sourceTree = "<group>"; };
+		ED17ED1700000000000000F1 /* GrainProfileLook.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GrainProfileLook.swift; sourceTree = "<group>"; };
 		ED17ED170000000000000008 /* EditPipeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditPipeline.swift; sourceTree = "<group>"; };
 		ED17ED17000000000000000A /* Blur.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Blur.swift; sourceTree = "<group>"; };
 		ED17ED17000000000000000C /* EditModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditModel.swift; sourceTree = "<group>"; };
@@ -1571,6 +1573,7 @@
 				ED17ED170000000000000002 /* EditOptions.swift */,
 				ED17ED170000000000000004 /* EditJob.swift */,
 				ED17ED170000000000000006 /* GrainProfile.swift */,
+				ED17ED1700000000000000F1 /* GrainProfileLook.swift */,
 				ED17ED170000000000000008 /* EditPipeline.swift */,
 				ED17ED17000000000000000A /* Blur.swift */,
 				ED17ED17000000000000000C /* EditModel.swift */,
@@ -1797,6 +1800,7 @@
 				ED17ED170000000000000003 /* EditOptions.swift in Sources */,
 				ED17ED170000000000000005 /* EditJob.swift in Sources */,
 				ED17ED170000000000000007 /* GrainProfile.swift in Sources */,
+				ED17ED1700000000000000F2 /* GrainProfileLook.swift in Sources */,
 				ED17ED170000000000000009 /* EditPipeline.swift in Sources */,
 				ED17ED17000000000000000B /* Blur.swift in Sources */,
 				ED17ED17000000000000000D /* EditModel.swift in Sources */,

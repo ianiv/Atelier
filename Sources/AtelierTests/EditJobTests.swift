@@ -736,7 +736,8 @@ struct EditModelTests {
     #expect(EditModel.decodeRemembered(Data("not json".utf8)) == EditOptions.grainDefaults)
   }
 
-  /// The remembered look keeps its stages off; Reset's look and a profile leave them as they are.
+  /// The remembered look keeps its stages off, and Reset's look has none; a profile with no whole
+  /// look leaves them as they are.
   @Test func stagesOffAreRememberedAndProfilesLeaveThem() throws {
     let look = EditOptions.grainDefaults.setting(.grain, on: false).setting(.lut, on: false)
     let data = try #require(EditModel.encodeRemembered(look))
@@ -744,7 +745,7 @@ struct EditModelTests {
     #expect(EditOptions.grainDefaults.off.isEmpty)
     var settings = GrainProfile.Settings()
     settings.lum = 20
-    let applied = settings.applied(to: look)
+    let applied = GrainProfile(name: "Old", settings: settings).applied(to: look, context: .empty).options
     #expect(applied.off == look.off && applied.grain.lum == 20)
     // A profile saved from a look with a stage off keeps that stage's settings as set.
     #expect(GrainProfile.Settings(look).lum == look.grain.lum)

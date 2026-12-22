@@ -2,11 +2,13 @@ import CoreGraphics
 import Foundation
 import Observation
 
-/// A noise profile, a `.grain.json` file as grain.py's `save_profile` and Grain Studio write it:
-/// the settings `--match` fitted (or any set by hand), the brightness curve, the reference's RGB
+/// An Edit screen profile, a `.grain.json` file as grain.py's `save_profile` and Grain Studio write
+/// it: the settings `--match` fitted (or any set by hand), the brightness curve, the reference's RGB
 /// statistics and up to 120 patches of its real noise. Profiles Atelier writes must load in
-/// grain.py and Grain Studio, so the keys are theirs exactly, nulls included; unknown keys are
-/// ignored on reading. Slice A adds the library store and Match Reference's measuring.
+/// grain.py and Grain Studio, so those keys are theirs exactly, nulls included. The rest of the
+/// look (`look`) is one more key, `atelier`, after theirs: both read the keys they know by name and
+/// ignore others, but Grain Studio takes every key inside `settings` into its state, so nothing
+/// goes in there. Unknown keys are ignored on reading.
 nonisolated struct GrainProfile: Codable, Hashable, Sendable {
   var type = "grain-profile"
   var version = 1
@@ -22,10 +24,13 @@ nonisolated struct GrainProfile: Codable, Hashable, Sendable {
   var curve: [Double]?
   var refStats: ChannelStats?
   var real: RealNoise?
+  /// The whole look, in a profile saved from one (`saving`); nil in grain.py's, Grain Studio's and
+  /// Match Reference's, which hold only the settings and data above.
+  var look: Look?
 
   init(
     name: String, source: String? = nil, created: String? = nil, refWidth: Int = 1440, settings: Settings = Settings(),
-    curve: [Double]? = nil, refStats: ChannelStats? = nil, real: RealNoise? = nil
+    curve: [Double]? = nil, refStats: ChannelStats? = nil, real: RealNoise? = nil, look: Look? = nil
   ) {
     self.name = name
     self.source = source
@@ -35,6 +40,7 @@ nonisolated struct GrainProfile: Codable, Hashable, Sendable {
     self.curve = curve
     self.refStats = refStats
     self.real = real
+    self.look = look
   }
 
   /// The file extension, after the profile's name.
@@ -178,7 +184,7 @@ nonisolated struct GrainProfile: Codable, Hashable, Sendable {
     }
   }
 
-  private enum CodingKeys: String, CodingKey { case type, version, name, source, created, refWidth, settings, curve, refStats, real }
+  private enum CodingKeys: String, CodingKey { case type, version, name, source, created, refWidth, settings, curve, refStats, real, look = "atelier" }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -195,9 +201,10 @@ nonisolated struct GrainProfile: Codable, Hashable, Sendable {
     curve = try c.decodeIfPresent([Double].self, forKey: .curve)
     refStats = try c.decodeIfPresent(ChannelStats.self, forKey: .refStats)
     real = try c.decodeIfPresent(RealNoise.self, forKey: .real)
+    look = try c.decodeIfPresent(Look.self, forKey: .look)
   }
 
-  /// Writes every key grain.py does, a missing one as null.
+  /// Writes every key grain.py does, a missing one as null, then the look when there is one.
   func encode(to encoder: Encoder) throws {
     var c = encoder.container(keyedBy: CodingKeys.self)
     try c.encode(type, forKey: .type)
@@ -210,6 +217,7 @@ nonisolated struct GrainProfile: Codable, Hashable, Sendable {
     try c.encode(curve, forKey: .curve)
     try c.encode(refStats, forKey: .refStats)
     try c.encode(real, forKey: .real)
+    try c.encodeIfPresent(look, forKey: .look)
   }
 
   /// Reads a `.grain.json` file's contents.
@@ -221,13 +229,13 @@ nonisolated struct GrainProfile: Codable, Hashable, Sendable {
   /// key order, one space per level, `", "`/`": "` separators, floats as Python's `repr` (`3.0`,
   /// `1e-05`), whole-number fields (`version`, `refWidth`, `patch`, `count`, `enc`) as integers,
   /// non-ASCII escaped, no newline at the end. A profile read from grain.py's file writes back
-  /// byte for byte (keys grain.py doesn't know are dropped).
+  /// byte for byte (keys neither knows are dropped). The look goes last.
   func encoded() throws -> Data {
-    Data(PythonJSON.dump(jsonValue).utf8)
+    Data(PythonJSON.dump(try jsonValue()).utf8)
   }
 
-  /// The profile as grain.py's `save_profile` builds its dict.
-  private var jsonValue: PythonJSON.Value {
+  /// The profile as grain.py's `save_profile` builds its dict, and the look.
+  private func jsonValue() throws -> PythonJSON.Value {
     func numbers(_ values: [Double]) -> PythonJSON.Value { .array(values.map { .double($0) }) }
     let settingsValue: [(String, PythonJSON.Value)] = [
       ("blur", .double(settings.blur)), ("motion", .double(settings.motion)), ("angle", .double(settings.angle)),
@@ -248,7 +256,7 @@ nonisolated struct GrainProfile: Codable, Hashable, Sendable {
       ("curve", curve.map(numbers) ?? .null),
       ("refStats", refStats.map { .object([("m", numbers($0.m)), ("s", numbers($0.s))]) } ?? .null),
       ("real", realValue),
-    ])
+    ] + (try look.map { [("atelier", try $0.jsonValue())] } ?? []))
   }
 
   // MARK: - Measuring
@@ -313,7 +321,7 @@ nonisolated struct GrainProfile: Codable, Hashable, Sendable {
   }
 }
 
-/// The noise profile library: `.grain.json` files in Application Support/Atelier/Grain Profiles
+/// The profile library: `.grain.json` files in Application Support/Atelier/Grain Profiles
 /// (beside the presets, `PresetStore.defaultDirectory`), the Edit screen's profile menu.
 ///
 /// A profile's file is named after it (`LayoutStore.fileName`), but the store remembers each
@@ -332,6 +340,13 @@ final class GrainProfileStore {
   let directory: URL
   /// Each listed profile's file, by its listed name.
   private var files: [String: URL] = [:]
+  /// Profile files that couldn't be read, so aren't listed, and why.
+  private(set) var unreadable: [Unreadable] = []
+
+  struct Unreadable: Hashable {
+    var file: String
+    var reason: String
+  }
 
   static var defaultDirectory: URL {
     FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -344,7 +359,7 @@ final class GrainProfileStore {
     reload()
   }
 
-  /// Reads the folder again (files that aren't profiles are skipped). Of files with the same
+  /// Reads the folder again (files that can't be read as profiles are skipped, `unreadable`). Of files with the same
   /// profile name, the one named after it keeps the name, then the first by file name.
   func reload() {
     let urls = ((try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? [])
@@ -353,7 +368,16 @@ final class GrainProfileStore {
     files = [:]
     var loaded: [GrainProfile] = []
     // A file named after its profile keeps the name over a copy of it.
-    let read = urls.compactMap { url in (try? GrainProfile.load(from: url)).map { (url, $0) } }
+    var read: [(URL, GrainProfile)] = []
+    var failed: [Unreadable] = []
+    for url in urls {
+      do {
+        read.append((url, try GrainProfile.load(from: url)))
+      } catch {
+        failed.append(Unreadable(file: url.lastPathComponent, reason: error.localizedDescription))
+      }
+    }
+    unreadable = failed
     let owners = read.filter { url, profile in
       url.lastPathComponent == LayoutStore.fileName(profile.name) + "." + GrainProfile.fileExtension
     }
@@ -374,6 +398,11 @@ final class GrainProfileStore {
   /// The library file of the profile named `name`: its own when it's listed, else the one saving
   /// it would make.
   func url(for name: String) -> URL { files[name] ?? newFileURL(for: name) }
+
+  /// The listed name of the profile whose file is `url`.
+  func name(at url: URL) -> String? {
+    files.first { $0.value.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path }?.key
+  }
 
   /// Saves `profile` into the library, replacing the listed one of the same name (in its file).
   @discardableResult

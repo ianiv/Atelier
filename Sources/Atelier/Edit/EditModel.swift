@@ -12,7 +12,7 @@ import Observation
 /// with that look rather than adding grain over grain.
 ///
 /// Agents (`edit_image_look`) and scripted checks drive it through the calls the screen makes:
-/// `open(_:)`, `open(image:name:)`, `options`, `applyProfile(_:)`, `setReference(image:name:tensorId:)`,
+/// `open(_:)`, `open(image:name:)`, `options`, `applyProfile(_:undoManager:)`, `setReference(image:name:tensorId:)`,
 /// `matchReference()`, `loadLUT(from:)`, `save()`, `addToHistory()`, `exportPNG()`, `exportLUT(name:)`,
 /// and for the tools `tool`, `setCrop(_:actionName:undoManager:)`, `setCropAspect(_:undoManager:)`,
 /// `setHealSource(at:)`, `addHealStroke(points:undoManager:)`, `clearHeal(undoManager:)`.
@@ -43,6 +43,9 @@ final class EditModel {
     /// The image, while it's at hand (not for one brought back from a saved record), for
     /// Match Reference.
     var image: CGImage?
+    /// The loaded profile's (`GrainProfile.Look.Reference`): part of the look, so it stays when
+    /// another step opens, and goes when another profile is chosen.
+    var isProfile = false
   }
 
   /// The Create screen's model: History, the queue, the moodboard and the canvas.
@@ -126,7 +129,7 @@ final class EditModel {
     guard new != old else { return }
     retouch.crop = new
     if let undoManager {
-      retouchUndoManager = undoManager
+      imageUndoManager = undoManager
       let source = ObjectIdentifier(image)
       undoManager.registerUndo(withTarget: self) { model in
         // Another image since: the step was dropped when it opened (`setSource`), but never put
@@ -270,7 +273,7 @@ final class EditModel {
     let old = retouch.heal
     retouch.heal = strokes
     if let undoManager {
-      retouchUndoManager = undoManager
+      imageUndoManager = undoManager
       let source = ObjectIdentifier(image)
       undoManager.registerUndo(withTarget: self) { model in
         guard model.image.map(ObjectIdentifier.init) == source else { return }
@@ -301,8 +304,9 @@ final class EditModel {
 
   /// The zoom Crop was last left at for this image, which coming back to Crop restores.
   @ObservationIgnored private var cropView: (scale: Double?, offset: CGSize)?
-  /// The undo manager the retouch's steps went on, so they're dropped when another image opens.
-  @ObservationIgnored private weak var retouchUndoManager: UndoManager?
+  /// The undo manager this image's steps (its crop, strokes and chosen profiles) went on, so
+  /// they're dropped when another opens.
+  @ObservationIgnored private weak var imageUndoManager: UndoManager?
   /// What `workingImage` and `workingOriginal` were made from, so the same retouch doesn't make a
   /// new image (and new cache entries) each time.
   private struct WorkingKey: Equatable {
@@ -433,8 +437,8 @@ final class EditModel {
     }
   }
 
-  /// The loaded grain profile: from the library, a file, Match Reference, or a saved step's
-  /// record. Its grain data goes into `context`.
+  /// The loaded profile: from the library, a file, Match Reference, or a saved step's record. Its
+  /// grain data goes into `context`; the rest of its look went on the screen when it was chosen.
   private(set) var profile: GrainProfile?
   /// The reference the user chose (`Match.Target.reference`).
   private(set) var reference: Reference?
@@ -652,7 +656,7 @@ final class EditModel {
     // A newer open (another step, a file, the session's restore) came in while this one read.
     guard opens.isCurrent(generation) else { return }
     setSource(.step(project: project.name, tensorId: sourceItem.tensorId), item: sourceItem, image: picture)
-    reference = nil
+    if restored != nil || reference?.isProfile != true { reference = nil }
     matchReport = nil
     if let restored { restore(restored.record, data: restored.data) }
     rebuildContext()
@@ -838,8 +842,8 @@ final class EditModel {
       let renderer = renderer
       Task { await renderer.forget(old) }
     }
-    // The last image's crop steps would act on this one.
-    retouchUndoManager?.removeAllActions(withTarget: self)
+    // The last image's steps would act on this one.
+    imageUndoManager?.removeAllActions(withTarget: self)
     self.source = source
     self.item = item
     self.image = image
@@ -870,9 +874,7 @@ final class EditModel {
     options = look
     // The profile as it was rendered with, under its name: its file may have changed or gone.
     profile = record.profileName.map { name in
-      GrainProfile(
-        name: name, refWidth: context.refWidth, settings: GrainProfile.Settings(look), curve: context.curve,
-        refStats: context.refStats, real: context.realNoise)
+      GrainProfile.saving(name: name, options: look, context: context, referenceName: record.referenceName)
     }
     if look.match.target == .reference, context.referenceLab != nil || context.referenceHistogram != nil {
       reference = Reference(
@@ -910,30 +912,89 @@ final class EditModel {
 
   // MARK: - Look
 
-  /// Puts `profile`'s look and grain data on the screen (nil: no profile, the grain data
-  /// cleared and the settings kept). The seed stays the screen's (`Settings.applied(to:)`).
-  func applyProfile(_ profile: GrainProfile?) {
+  /// Puts `profile`'s look on the screen (`GrainProfile.applied(to:context:)`): all of it, or for
+  /// a profile without a whole look its settings and grain data. Nil is no profile: the grain
+  /// data is cleared and everything else kept. The seed, crop and strokes stay the screen's, and a
+  /// file's LUT stays in the LUT menu unless the profile brings one of its own.
+  ///
+  /// One undo step, "Choose Profile", on `undoManager` (the window's), as it replaces what was
+  /// set by hand. The step brings back the look as it was, so changes made since go with it.
+  func applyProfile(_ profile: GrainProfile?, undoManager: UndoManager? = nil) {
+    let old = lookState
     self.profile = profile
-    if let profile { options = profile.settings.applied(to: options) }
+    if let profile { options = profile.applied(to: options, context: context).options }
+    if let look = profile?.look {
+      lut = look.lut
+      if lut != nil, builtInLUTName == nil { fileLUT = lut }
+      if let carried = look.reference {
+        // The very reference chosen keeps its image, which Match Reference measures.
+        if reference?.lab != carried.lab || reference?.histogram != carried.histogram {
+          reference = Reference(name: carried.name, lab: carried.lab, histogram: carried.histogram, isProfile: true)
+        }
+      } else if reference?.isProfile == true {
+        reference = nil
+      }
+    }
     missingDataNote = nil
     matchReport = nil
     rebuildContext()
+    registerUndo(to: old, undoManager: undoManager)
   }
 
-  /// Opens a `.grain.json` file anywhere as the profile.
-  func openProfile(at url: URL) throws {
+  /// What choosing a profile changes, for its undo step.
+  private struct LookState {
+    var options: EditOptions
+    var profile: GrainProfile?
+    var lut: Edit.LUTTable?
+    var fileLUT: Edit.LUTTable?
+    var reference: Reference?
+    var matchReport: String?
+    var missingDataNote: String?
+  }
+
+  private var lookState: LookState {
+    get {
+      LookState(
+        options: options, profile: profile, lut: lut, fileLUT: fileLUT, reference: reference, matchReport: matchReport,
+        missingDataNote: missingDataNote)
+    }
+    set {
+      options = newValue.options
+      profile = newValue.profile
+      lut = newValue.lut
+      fileLUT = newValue.fileLUT
+      reference = newValue.reference
+      matchReport = newValue.matchReport
+      missingDataNote = newValue.missingDataNote
+      rebuildContext()
+    }
+  }
+
+  private func registerUndo(to old: LookState, undoManager: UndoManager?) {
+    guard let undoManager else { return }
+    imageUndoManager = undoManager
+    let source = image.map(ObjectIdentifier.init)
+    undoManager.registerUndo(withTarget: self) { model in
+      guard model.image.map(ObjectIdentifier.init) == source else { return }
+      let current = model.lookState
+      model.lookState = old
+      model.registerUndo(to: current, undoManager: undoManager)
+    }
+    undoManager.setActionName("Choose Profile")
+  }
+
+  /// Opens a `.grain.json` file anywhere as the profile, one undo step as choosing one is.
+  func openProfile(at url: URL, undoManager: UndoManager? = nil) throws {
     let access = url.startAccessingSecurityScopedResource()
     defer { if access { url.stopAccessingSecurityScopedResource() } }
-    applyProfile(try GrainProfile.load(from: url))
+    applyProfile(try GrainProfile.load(from: url), undoManager: undoManager)
   }
 
-  /// The current look as a profile: the loaded one's grain data with the screen's settings.
+  /// The whole look on the screen as a profile, under the loaded one's name.
   var profileToSave: GrainProfile {
-    var saved = profile ?? GrainProfile(name: "Profile")
-    saved.settings = GrainProfile.Settings(options)
-    saved.settings.seed = nil
-    if saved.created == nil { saved.created = GrainProfile.day(Date()) }
-    return saved
+    GrainProfile.saving(
+      name: profile?.name ?? "Profile", source: profile?.source, created: profile?.created ?? GrainProfile.day(Date()), options: options,
+      context: context, referenceName: reference?.name)
   }
 
   /// Adds the current look to the library as `name`, the name asked for in Add to Library,
@@ -961,7 +1022,8 @@ final class EditModel {
     try profiles.delete(listed)
   }
 
-  /// Whether the loaded profile is the library's of that name, unchanged.
+  /// Whether the loaded profile is the library's of that name, unchanged. That's the profile, not
+  /// the look on the screen, which may have been changed since it was chosen.
   var profileIsInLibrary: Bool {
     guard let profile else { return false }
     return profiles.profile(named: profile.name) == profile
