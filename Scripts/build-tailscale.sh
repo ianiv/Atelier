@@ -10,7 +10,7 @@
 set -euo pipefail
 
 # The revision of github.com/tailscale/libtailscale. BSD 3-Clause, compatible with Atelier's GPL-3.0.
-REVISION=ac7ed43af14e19e1c1810ee9f8319872c6beb412
+REVISION=6e39932dde8ba75d13a79281cb0792d78e74e79f
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
