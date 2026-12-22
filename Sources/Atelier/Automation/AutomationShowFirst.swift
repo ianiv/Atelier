@@ -20,19 +20,24 @@ extension Automation {
   /// 5. Stop while the save waits still saves it.
   /// 6. A server's run saves while a run here has the foreground: its picture stays until it
   ///    has its step, and its rating never goes.
-  /// 7. The project is renamed while a server's run saves: the result lands under the new name. It's
+  /// 7. A server's run has saved and still writes to the output folder, or waits for its server: a
+  ///    run here shows and lands, the saved picture doesn't come back when that ends, and Generate
+  ///    in Edit doesn't wait for it.
+  /// 8. In Generate mode, Generate is still recording a moodboard change when a run lands: it's
+  ///    queued all the same.
+  /// 9. The project is renamed while a server's run saves: the result lands under the new name. It's
   ///    deleted, after a paired device's run took the foreground and ended: the canvas shows what
   ///    was beneath, and nothing is saved.
-  /// 8. Not held: how long after decoding the picture shows, and how long after it the step lands.
-  /// 9. With `--model`, the same for a 2-step generation at 512×512; no late preview replaces its
+  /// 10. Not held: how long after decoding the picture shows, and how long after it the step lands.
+  /// 11. With `--model`, the same for a 2-step generation at 512×512; no late preview replaces its
   ///    picture.
-  /// 10. The save fails (the project is closed under it): the error shows and the picture is gone.
+  /// 12. The save fails (the project is closed under it): the error shows and the picture is gone.
   ///
   ///   Atelier --show-first-check --project NAME [--model M] [--side N] [--snapshot-dir DIR] [--quit]
   ///
   /// `--side` is the source image's (default 256; with Apple Super Resolution's largest factor, 4,
   /// 1024 makes 16 MP). `--snapshot-dir` gets the window in (1), saving and saved. It adds steps to
-  /// the project, which must be a scratch one, and makes `<name>-b` (renamed `<name>-b2`) and
+  /// the project, whose name must start with `h3speed-` or `show-first-`, and makes `<name>-b` (renamed `<name>-b2`) and
   /// `<name>-c` beside it, which must be new and which it deletes, their files from the Trash too.
   static func showFirstCheck(_ model: CreateModel, presets: PresetStore) {
     let args = CommandLine.arguments
@@ -53,8 +58,8 @@ extension Automation {
         if args.contains("--quit") { AppLifecycle.quit() }
       }
       let history = model.history, queue = model.queue
-      guard let name = value("--project") else {
-        check(false, "run with --project NAME, a scratch project")
+      guard let name = value("--project"), ["h3speed-", "show-first-"].contains(where: name.hasPrefix) else {
+        check(false, "run with --project h3speed-NAME or show-first-NAME, a scratch project")
         return finish()
       }
       @MainActor func wait(until condition: () -> Bool, seconds: Double = 120) async -> Bool {
@@ -283,6 +288,26 @@ extension Automation {
           checkInput(is: run, "with two servers' runs, Generate takes the picture it was pressed on")
           _ = await wait(until: { queue.isEmpty && !model.isBusy })
         }
+
+        // Saved, its run still waits for its server.
+        await place()
+        if let (hold, _) = await heldPicture(onServer: true) {
+          let run = queue.runningRemote.first?.id
+          let stageHold = StageHold(model, at: .acknowledging)
+          model.setQueuePaused(true)
+          model.generate()
+          await hold.release()
+          _ = await wait(until: { !queue.waiting.isEmpty || !model.waitsForSave }, seconds: 30)
+          let request = queue.waiting.last?.request
+          check(
+            queue.runningRemote.contains { $0.id == run } && request?.canvasTensorId != nil
+              && request?.canvasTensorId == model.imageItem?.tensorId,
+            "Generate goes on once the result is saved, though its server hasn't answered")
+          for job in queue.waiting { model.cancel(job.id) }
+          model.setQueuePaused(false)
+          stageHold.release()
+          _ = await wait(until: { queue.isEmpty && !model.isBusy })
+        }
       } else {
         print("SKIP Generate in Edit: the selected model doesn't edit at its settings")
       }
@@ -318,7 +343,54 @@ extension Automation {
         check(rated && model.canvasShowsRating, "and the rating is there throughout")
       }
 
-      // 7. The project is renamed, then deleted, while a server's run saves.
+      // 7. A server's run is held once it has saved.
+      for stage in [CreateModel.RunStage.writingOutput, .acknowledging] {
+        await place()
+        guard let (hold, picture) = await heldPicture(onServer: true) else { continue }
+        let run = queue.runningRemote.first?.id
+        let stageHold = StageHold(model, at: stage)
+        await hold.release()
+        _ = await wait(until: { stageHold.isReached }, seconds: 30)
+        let step = model.imageItem?.tensorId
+        check(
+          model.image === picture && model.canvasShowsImage && step != nil && queue.runningRemote.contains { $0.id == run },
+          "\(stage): saved, the picture has its step before its run ends")
+        model.upscale(image: source, item: nil, as: upscale)
+        _ = await wait(until: { queue.running == nil && !queue.recent.isEmpty && model.imageItem?.tensorId != step }, seconds: 30)
+        let mine = model.image
+        check(
+          mine !== picture && model.canvasShowsImage && model.imageItem?.id == model.lastSavedStep,
+          "\(stage): a run here lands meanwhile, and the saved picture doesn't come back over it")
+        check(!model.isBusy && queue.runningRemote.contains { $0.id == run }, "\(stage): with the screen idle while the first one ends")
+        stageHold.release()
+        _ = await wait(until: { queue.isEmpty })
+        check(model.image === mine && model.canvasShowsImage && finishedTensor(run) == step, "\(stage): nor as its run ends")
+      }
+
+      // 8. A moodboard change being recorded in Generate mode as a run lands.
+      let earlierMode = model.canvasMode, moodboard = model.moodboard.items
+      await place()
+      model.canvasMode = .generate
+      if let (hold, picture) = await heldPicture() {
+        let stageHold = StageHold(model, at: .recordingEntries)
+        model.setQueuePaused(true)
+        model.moodboard.add(source)
+        model.generate()
+        _ = await wait(until: { stageHold.isReached }, seconds: 30)
+        await hold.release()
+        _ = await wait(until: { model.image === picture && model.canvasShowsImage }, seconds: 30)
+        check(model.waitsForEntries && queue.waiting.isEmpty, "the run lands while Generate records the moodboard")
+        stageHold.release()
+        _ = await wait(until: { !model.waitsForEntries }, seconds: 30)
+        check(queue.waiting.count == model.count, "and it's queued (\(model.statusNote ?? "\(queue.waiting.count) waiting"))")
+        for job in queue.waiting { model.cancel(job.id) }
+        model.setQueuePaused(false)
+        _ = await wait(until: { queue.isEmpty && !model.isBusy })
+      }
+      model.moodboard.replace(withItems: moodboard)
+      model.canvasMode = earlierMode
+
+      // 9. The project is renamed, then deleted, while a server's run saves.
       await history.open(other)
       await place()
       if let (hold, picture) = await heldPicture(onServer: true) {
@@ -384,7 +456,7 @@ extension Automation {
         }
       }
 
-      // 8 and 9. How long each takes, not held.
+      // 10 and 11. How long each takes, not held.
       @MainActor func timeRun(_ label: String, start: () -> Void) async {
         let count = history.items.count
         var decoded: Date?, shown: Date?, landed: Date?, picture: CGImage?, replaced = false
@@ -434,7 +506,7 @@ extension Automation {
         await timeRun("generation") { model.generate() }
       }
 
-      // 10. A save that fails, last: the project takes none after this.
+      // 12. A save that fails, last: the project takes none after this.
       await place()
       if let (hold, _) = await heldPicture() {
         let count = history.items.count
@@ -446,6 +518,23 @@ extension Automation {
       }
       finish()
     }
+  }
+
+  /// Holds the first run to reach `stage` (`CreateModel.stageHold`) there until released.
+  @MainActor private final class StageHold {
+    private(set) var isReached = false
+    private var released = false
+
+    init(_ model: CreateModel, at stage: CreateModel.RunStage) {
+      model.stageHold = { [weak model] reached in
+        guard reached == stage else { return }
+        model?.stageHold = nil
+        self.isReached = true
+        while !self.released { try? await Task.sleep(for: .milliseconds(10)) }
+      }
+    }
+
+    func release() { released = true }
   }
 
   /// Holds the runs' saves (`CreateModel.oneSaveAtATime`) until released.

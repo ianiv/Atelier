@@ -14,7 +14,7 @@ nonisolated struct UnsavedResults {
     var refined: (merge: RefineMerge, origin: CGPoint)?
   }
 
-  /// What the canvas does as a run ends.
+  /// What the canvas does as a save ends.
   enum Ending: Equatable {
     /// It shows the result as its own image now, with its step. `places`: fitted or framed too,
     /// which it was already if it has been showing the picture: any zoom or move since is the
@@ -27,14 +27,30 @@ nonisolated struct UnsavedResults {
   }
 
   private var results: [UUID: Result] = [:]
+  /// The jobs whose save has ended and whose run hasn't: it may be writing to the output folder, or
+  /// telling its server it has the result.
+  private var ended: Set<UUID> = []
 
   mutating func add(_ result: Result, job: UUID) { results[job] = result }
 
-  mutating func remove(job: UUID) { results[job] = nil }
+  /// `job`'s save has ended, one way or the other: its picture is a step's now, or nothing's.
+  mutating func end(job: UUID) {
+    results[job] = nil
+    ended.insert(job)
+  }
 
-  /// Whether `job`'s picture is here. What its run reports from then on is late: a step preview
-  /// would cover the finished picture.
-  func contains(job: UUID) -> Bool { results[job] != nil }
+  /// `job`'s run has ended.
+  mutating func forget(job: UUID) {
+    results[job] = nil
+    ended.remove(job)
+  }
+
+  /// Whether `job`'s save has ended: its run has nothing more for the canvas.
+  func hasEnded(job: UUID) -> Bool { ended.contains(job) }
+
+  /// Whether `job`'s run has its finished picture, being saved or since. What it reports from then
+  /// on is late: a step preview would cover that picture.
+  func isFinished(job: UUID) -> Bool { results[job] != nil || ended.contains(job) }
 
   /// The job whose picture `image` is (the same object).
   func job(showing image: CGImage?) -> UUID? {

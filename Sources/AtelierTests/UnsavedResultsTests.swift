@@ -82,7 +82,22 @@ struct UnsavedResultsTests {
     #expect(results.ending(of: other, saved: false, offCanvas: false, follows: true, preview: first) == .leave)
     #expect(results.ending(of: job, saved: true, offCanvas: false, follows: false, preview: first) == .land(places: false))
     #expect(results.ending(of: other, saved: true, offCanvas: false, follows: false, preview: first) == .leave)
-    results.remove(job: other)
-    #expect(!results.contains(job: other) && results.contains(job: job) && results.result(showing: second) == nil)
+    results.end(job: other)
+    #expect(results.hasEnded(job: other) && !results.hasEnded(job: job) && results.result(showing: second) == nil)
+    #expect(results.job(showing: first) == job, "the other's is as it was")
+  }
+
+  /// Between its save and the end of its run (the output folder, its server), a job's picture is
+  /// unsaved no more, but what it reports is still late.
+  @Test func aSaveEndsBeforeItsRun() {
+    let image = smallImage()
+    var results = results(image)
+    #expect(results.isFinished(job: job) && !results.hasEnded(job: job))
+    results.end(job: job)
+    #expect(results.isFinished(job: job) && results.hasEnded(job: job))
+    #expect(results.job(showing: image) == nil)
+    #expect(results.ending(of: job, saved: false, offCanvas: false, follows: true, preview: image) == .leave)
+    results.forget(job: job)
+    #expect(!results.isFinished(job: job) && !results.hasEnded(job: job))
   }
 }
