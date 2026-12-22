@@ -187,7 +187,8 @@ struct InputEntryTests {
   }
 
   /// A step's board is read by its key wherever a fork has moved it since (`Project.moodboard`),
-  /// and there's none, rather than an empty one, once it's gone.
+  /// whether its old place holds another step or none, and there's none, rather than an empty one,
+  /// once it's gone.
   @Test func boardIsFoundAfterRenumbering() async throws {
     let project = try Self.project()
     let run = try await Self.generated(project, after: nil)
@@ -199,7 +200,7 @@ struct InputEntryTests {
     _ = try await Self.generated(project, after: run.tensorId)
     _ = try await Self.generated(project, after: entry.key)
     _ = try await Self.generated(project, after: run.tensorId)
-    for id in [entry.id, StepID(lineage: 99, logicalTime: 99)] {
+    for id in [entry.id, run.id, StepID(lineage: 99, logicalTime: 99)] {
       let board = await project.read { $0.moodboard(at: id, key: entry.key) }
       #expect(board?.images.map(\.weight) == [1, 0] && board?.images.map(\.shuffleId) == entry.shuffleIds)
       #expect(board?.media.isEmpty == true)

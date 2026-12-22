@@ -564,15 +564,21 @@ final nonisolated class Project: Sendable {
   /// The whole moodboard of the step `id`, which `key` finds (its image, or an input entry's key):
   /// its images (`moodboardImages(at:)`) and its clips and audio files (`moodboardMedia(at:)`). A
   /// save can renumber steps at any time (`append`), so where `id` isn't that step it's looked up
-  /// by `key`, in the snapshot its rows are read in. Nil when it's gone.
+  /// by `key` in the whole tree, in the snapshot its rows are read in. Nil when it's gone.
   func moodboard(at id: StepID, key: Int64) -> (
     images: [(image: CGImage, weight: Float, shuffleId: Int64)],
     media: [(record: ProjectMapping.MoodboardMediaRecord, audio: Tensor<Float>?)]
   )? {
     let found = workspace.fetchWithinASnapshot {
       () -> (rows: [(shuffleId: Int64, weight: Float)], records: [ProjectMapping.MoodboardMediaRecord])? in
-      let tree = readTree(items: false)
-      guard let step = tree.steps(tensorId: key).contains(id) ? id : tree.step(tensorId: key) else { return nil }
+      let here = ProjectTree(
+        nodes: Array(
+          workspace.fetch(for: TensorHistoryNode.self).where(
+            TensorHistoryNode.lineage == id.lineage && TensorHistoryNode.logicalTime == id.logicalTime)),
+        layers: Array(workspace.fetch(for: Layer.self).where(Layer.lineage == id.lineage && Layer.logicalTime == id.logicalTime)),
+        items: false)
+      guard let step = here.steps(tensorId: key).contains(id) ? id : readTree(items: false).step(tensorId: key)
+      else { return nil }
       return (moodboardRows(at: step), moodboardRecords(at: step))
     }
     // The tensors keep their names, so they're read outside it.

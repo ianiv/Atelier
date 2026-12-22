@@ -222,6 +222,9 @@ final class HistoryStore {
   /// Run before another project opens, or the current one is renamed (`CreateModel` records a
   /// pending moodboard change and stops a video being copied in).
   @ObservationIgnored var willSwitchProject: (() async -> Void)?
+  /// Another project has just taken the current one's place (not a rename): a moodboard still being
+  /// read from the one left isn't put back.
+  @ObservationIgnored var didLeaveProject: (() -> Void)?
   /// Whether nothing is running or waiting that could write to the project (`CreateModel`: the
   /// queue is empty), for cleaning up after deletes.
   @ObservationIgnored var isIdle: () -> Bool = { true }
@@ -347,6 +350,7 @@ final class HistoryStore {
     // it's held.
     let previous = project
     project = heldProjects.removeValue(forKey: name)?.project ?? Project(url: Self.url(for: name))
+    didLeaveProject?()
     heldProjects[previous.name] = WeakProject(previous)
     heldProjects = heldProjects.filter { $0.value.project != nil }
     if SessionState.isEnabled { UserDefaults.standard.set(name, forKey: Self.currentProjectKey) }
@@ -892,16 +896,27 @@ final class HistoryStore {
     (stored ?? tree.newest).flatMap { tree.steps[$0]?.key }
   }
 
+  /// `body`'s read of the current project, made again when a rename closed it meanwhile: what a
+  /// closing project gives can be missing parts. Nil when it's closed then too (Compact Project…).
+  func readThroughRename<T: Sendable>(_ body: @escaping @Sendable (Project) -> T) async -> T? {
+    for _ in 0..<2 {
+      let read = project
+      let value = await read.read(body)
+      if read === project, read.isOpen { return value }
+      // A rename is done once it's this one's turn.
+      try? await (whileNotSaving ?? { try await $0() })({})
+    }
+    return nil
+  }
+
   /// A step's moodboard images, clips and audio files (`Project.moodboard(at:key:)`), all empty when
-  /// it had none; nil for another project's step, or one no longer there.
-  func moodboard(of item: HistoryItem, in projectName: String) async -> (
+  /// it had none; nil when it's no longer there.
+  func moodboard(of item: HistoryItem) async -> (
     images: [(image: CGImage, weight: Float, shuffleId: Int64)],
     media: [(record: ProjectMapping.MoodboardMediaRecord, audio: Tensor<Float>?)]
   )? {
-    guard projectName == project.name else { return nil }
-    let project = project
     let id = item.id, key = item.tensorId
-    return await project.read { $0.moodboard(at: id, key: key) }
+    return await readThroughRename { $0.moodboard(at: id, key: key) } ?? nil
   }
 
   // MARK: - Input entries
@@ -1857,8 +1872,7 @@ final class HistoryStore {
   /// The audio file a video run took, as it was resampled for the model.
   func audioInput(of item: HistoryItem) async -> Tensor<Float>? {
     guard let audioId = item.clip?.inputAudioId else { return nil }
-    let project = project
-    return await project.read { $0.audio(id: audioId) }
+    return await readThroughRename { $0.audio(id: audioId) } ?? nil
   }
 
   /// The clip as an MP4 with its soundtrack and settings, written once into the caches folder
