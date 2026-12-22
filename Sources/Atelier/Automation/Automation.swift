@@ -57,7 +57,8 @@ import SwiftUI
 /// into the canvas mask (AutomationAutoMask.swift). `--paint-check` paints colours on the canvas
 /// and runs from them (AutomationPaint.swift). `--queue-check` runs the queue
 /// (AutomationQueue.swift), and `--project-pin-check` runs jobs into their own project while
-/// another is open, renamed or deleted (AutomationProjectPin.swift). `--color-match-check` matches an edit's colors to its original
+/// another is open, renamed or deleted (AutomationProjectPin.swift). `--show-first-check` looks at the
+/// canvas while a finished picture is being saved (AutomationShowFirst.swift). `--color-match-check` matches an edit's colors to its original
 /// (AutomationColorMatch.swift). `--keep-unchanged-check` puts back what an edit left alone, from
 /// the canvas menu, the sheet and the agent tool (AutomationKeepUnchanged.swift). `--depth-check` extracts depth maps from the canvas menu and
 /// the agent tool (AutomationDepth.swift). `--vae-check` runs models with other VAE files made in a
@@ -157,7 +158,7 @@ enum Automation {
     let flags = [
       "--show", "--resize-bench", "--inspector-check", "--library-check", "--project-check",
       "--reuse", "--generate", "--ux-check", "--edit-input-check", "--refine-check", "--agent-canvas-check", "--agent-net-check", "--agent-skills-check",
-      "--automask-check", "--queue-check",
+      "--automask-check", "--queue-check", "--show-first-check",
       "--timeline-check", "--upscale-check", "--agent-upscale-check", "--timeline-export-check", "--flashvsr-check", "--recavsr-check", "--kandinsky-image-check", "--kandinsky-video-check",
       "--model-folders-check", "--styles-check", "--use-settings-style-check", "--cleanup-check", "--engine-check", "--playback-check",
       "--remote-check", "--remote-net-check", "--remote-shots", "--remote-url-check", "--remote-tailnet-check",
@@ -265,6 +266,10 @@ enum Automation {
     }
     if args.contains("--queue-check") {
       queueCheck(model)
+      return
+    }
+    if args.contains("--show-first-check") {
+      showFirstCheck(model)
       return
     }
     if args.contains("--timeline-check") {

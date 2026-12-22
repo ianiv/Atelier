@@ -1,0 +1,58 @@
+import CoreGraphics
+import Foundation
+
+/// The finished pictures of image runs whose steps aren't in their projects yet: at 16 MP a save
+/// takes over a second, and the canvas shows the picture meanwhile. It shows it the way it shows a
+/// run's previews (`CreateModel.coverCanvas`), with what the canvas held kept beneath, so
+/// everything that needs a finished image's step (its rating, Upscale…, Edit, delete, its mask)
+/// stays off until the step is there, and a save that fails can put the canvas back.
+nonisolated struct UnsavedResults {
+  struct Result {
+    var image: CGImage
+    /// A merged refine's result keeps the frame on the region it refined
+    /// (`CreateModel.keepRefinePlacement`); nil for any other, which is fitted.
+    var refined: (merge: RefineMerge, origin: CGPoint)?
+  }
+
+  /// What the canvas does as a run ends.
+  enum Ending: Equatable {
+    /// It shows the result as its own image now, with its step. `places`: fitted or framed too,
+    /// which it was already if it has been showing the picture: any zoom or move since is the
+    /// user's.
+    case land(places: Bool)
+    /// The picture has no step and never will: what was beneath it comes back.
+    case takeOff
+    /// The canvas shows something else, or isn't this run's to change.
+    case leave
+  }
+
+  private var results: [UUID: Result] = [:]
+
+  mutating func add(_ result: Result, job: UUID) { results[job] = result }
+
+  mutating func remove(job: UUID) { results[job] = nil }
+
+  /// Whether `job`'s picture is here. What its run reports from then on is late: a step preview
+  /// would cover the finished picture.
+  func contains(job: UUID) -> Bool { results[job] != nil }
+
+  /// The job whose picture `image` is (the same object).
+  func job(showing image: CGImage?) -> UUID? {
+    guard let image else { return nil }
+    return results.first { $0.value.image === image }?.key
+  }
+
+  /// The result whose picture `image` is.
+  func result(showing image: CGImage?) -> Result? {
+    job(showing: image).flatMap { results[$0] }
+  }
+
+  /// What the canvas does once `job`'s save ended. `follows`: its result goes on the canvas (the
+  /// foreground run, followed, of the open project). `preview`: what the canvas shows as a preview,
+  /// nil when it shows an image of its own.
+  func ending(of job: UUID, saved: Bool, follows: Bool, preview: CGImage?) -> Ending {
+    let shows = results[job].map { $0.image === preview } ?? false
+    if saved { return follows ? .land(places: !shows) : .leave }
+    return shows ? .takeOff : .leave
+  }
+}

@@ -355,8 +355,9 @@ extension Automation {
       let hold = SaveHold()
       let held = Task { @MainActor in try? await model.oneSaveAtATime { while !hold.released { try? await Task.sleep(for: .milliseconds(20)) } } }
       let stoppedID = await generate().first
-      let decoded = await wait(until: { model.phase == .running("Finishing…") || queue.isEmpty }, seconds: 300)
-      if decoded, model.phase == .running("Finishing…") {
+      // An image's output is in once it says it's saving (`showUnsaved`).
+      let decoded = await wait(until: { model.phase == .running("Saving…") || queue.isEmpty }, seconds: 300)
+      if decoded, model.phase == .running("Saving…") {
         try? await Task.sleep(for: .seconds(2))
         model.cancel()
         hold.released = true
