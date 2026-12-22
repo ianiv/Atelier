@@ -649,8 +649,14 @@ final class CreateModel {
   private func loadCanvasDetail(tensorId: Int64, project: String) async {
     guard let shown = image else { return }
     let detail = await history.detailLayers(tensorId: tensorId, in: project)
-    guard image === shown, !detail.isEmpty else { return }
-    canvasDetailImage = shown
+    guard image === shown else { return }
+    setCanvasDetail(detail)
+  }
+
+  /// The canvas image's own detail layers, none for most.
+  private func setCanvasDetail(_ detail: [Project.DetailLayer]) {
+    guard !detail.isEmpty else { return }
+    canvasDetailImage = image
     canvasDetail = detail
   }
   /// The step's stored full-size JPEG, shown in place of `image` while its exact pixels decode
@@ -754,6 +760,27 @@ final class CreateModel {
   /// Edit jobs queued meanwhile start from it, not from a preview.
   private var canvasBeforePreview: CanvasSnapshot?
   private var previewCoversCanvas = false
+  /// Finished pictures still being saved, from `showUnsaved` to `endSave`.
+  private var unsavedResults = UnsavedResults()
+  /// What waits for a job's save to end (`inputSaved`), woken by `endSave`.
+  @ObservationIgnored private var saveWaiters: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+  /// Where a scripted check can hold a run, to look at the moment (`stageHold`).
+  enum RunStage {
+    /// Generate is writing the entries the run follows (`waitsForEntries`).
+    case recordingEntries
+    /// The result is saved, and next goes to the output folder.
+    case writingOutput
+    /// The result is saved, and next its server is told.
+    case acknowledging
+  }
+
+  /// Awaited at each `RunStage`, for scripted checks.
+  @ObservationIgnored var stageHold: ((RunStage) async -> Void)?
+  /// The canvas shows a finished picture whose step isn't in the project yet. It counts as a preview
+  /// (`imageIsPreview`) until it is.
+  var canvasShowsUnsavedResult: Bool { imageIsPreview && unsavedResults.result(showing: image) != nil }
+  /// The canvas shows a run's result, whose rating shows beside the prompt: off until it has its step.
+  var canvasShowsRating: Bool { imageItem != nil || canvasShowsUnsavedResult }
   /// The canvas shows the running job's previews and result. Looking at something else while it
   /// runs (a history image, an imported image, Clear Canvas) stops that until `followRun()` or the
   /// queue empties.
@@ -763,8 +790,10 @@ final class CreateModel {
   /// A video run's latest preview, one image per latent frame (`livePreview` is the first).
   private(set) var livePreviewFrames: [CGImage] = []
   /// The frames the canvas plays while it shows a video run's preview.
+  /// None while another picture shows: another run's result being saved keeps these off
+  /// (`coverCanvas`).
   var canvasPreviewFrames: [CGImage] {
-    imageIsPreview && canvasFollowsRun ? livePreviewFrames : []
+    imageIsPreview && canvasFollowsRun && image === livePreviewFrames.first ? livePreviewFrames : []
   }
   private var loadTask: Task<Void, Never>?
   /// A history item's configuration dump to apply on top of the model's defaults once they
@@ -1068,7 +1097,7 @@ final class CreateModel {
   }
 
   /// A job is running or the model's defaults are loading.
-  var isBusy: Bool { isRunning || isLoadingModel || waitsForEntries }
+  var isBusy: Bool { isRunning || isLoadingModel || waitsForEntries || waitsForSave }
 
   var isRunning: Bool { phase != .idle }
 
@@ -2301,7 +2330,7 @@ final class CreateModel {
   /// (`use`), so a second clip picked while the first one's model loads isn't dropped.
   func canUse(_ item: HistoryItem) -> Bool {
     // An imported video has no settings to use.
-    !item.isEntry && !item.isImported && !isRunning && !waitsForEntries && !item.sidecar.configuration.isEmpty
+    !item.isEntry && !item.isImported && !isRunning && !waitsForEntries && !waitsForSave && !item.sidecar.configuration.isEmpty
       && availableModels.contains { $0.file == item.sidecar.model }
   }
 
@@ -2947,8 +2976,9 @@ final class CreateModel {
   /// the selection goes in. It's dropped, with a note, if the canvas image or Edit mode changes
   /// during the wait.
   func generate(undoManager: UndoManager? = nil) {
-    guard canGenerate, !waitsForSelection, !waitsForEntries else { return }
+    guard canPressGenerate else { return }
     let undoManager = undoManager ?? rerunUndoManager ?? Self.windowUndoManager
+    if inputIsUnsaved { return generateOnceSaved() }
     guard hasPendingSelection, autoMask.isBusy else {
       let note = addPendingSelection(undoManager: undoManager)
       queueGeneration()
@@ -2976,6 +3006,48 @@ final class CreateModel {
     }
   }
 
+  /// Edit would take what the canvas shows, and that's a result still being saved: it can be a run's
+  /// input only once it has its step (`inputSaved`).
+  var inputIsUnsaved: Bool { canvasShowsUnsavedResult && effectiveCanvasMode == .edit }
+
+  /// Waits for the result the canvas shows to get its step (`inputIsUnsaved`). False when a run
+  /// wouldn't take it now: it couldn't be saved, or the canvas or its mode changed meanwhile.
+  /// Another run's preview may cover it by the time this returns; runs take the image beneath
+  /// (`canvasSource`).
+  func inputSaved() async -> Bool {
+    let waitedImage = image, waitedMode = canvasMode
+    if let job = unsavedResults.job(showing: waitedImage) {
+      await withCheckedContinuation { saveWaiters[job, default: []].append($0) }
+    }
+    guard let source = canvasSource else { return false }
+    return source.image === waitedImage && !source.isPreview && canvasMode == waitedMode
+  }
+
+  static let inputNotSavedNote = "The run was cancelled because the canvas changed while its image was being saved."
+
+  /// Generate in Edit mode while the canvas shows a result still being saved: the picture there is
+  /// the input the user sees, so the run is queued once it has its step. It then takes the prompt
+  /// and settings as they are. There's no selection to add: none can be made on a preview.
+  private func generateOnceSaved() {
+    waitsForSave = true
+    Task {
+      let saved = await inputSaved()
+      waitsForSave = false
+      guard saved else {
+        statusNote = Self.inputNotSavedNote
+        return
+      }
+      guard canGenerate else {
+        statusNote = "The run didn't start: \(runTargetProblem ?? "there's no model or settings to run with now")."
+        return
+      }
+      queueGeneration()
+    }
+  }
+
+  /// Generate is waiting for the canvas's picture to be saved (`generateOnceSaved`), and is
+  /// disabled meanwhile.
+  private(set) var waitsForSave = false
   /// Generate is waiting for a Select selection to be worked out, to add it first: Generate is
   /// disabled meanwhile, so a second press doesn't queue a second run.
   private(set) var waitsForSelection = false
@@ -2987,7 +3059,7 @@ final class CreateModel {
   static let selectionTimedOutNote = "The selection took too long to work out, so the run went without it."
 
   /// Generate can be pressed now (the button and ⌘↩).
-  var canPressGenerate: Bool { canGenerate && !waitsForSelection && !waitsForEntries }
+  var canPressGenerate: Bool { canGenerate && !waitsForSelection && !waitsForEntries && !waitsForSave }
 
   /// The window's undo manager, for runs started without one at hand (Use Settings' rerun).
   static var windowUndoManager: UndoManager? {
@@ -3048,17 +3120,22 @@ final class CreateModel {
     }
     recordMoodboardChange()
     waitsForEntries = true
-    let waitedImage = image, waitedMode = canvasMode
+    let waitedImage = inputImage, waitedMode = canvasMode
     Task {
+      await stageHold?(.recordingEntries)
       await recordEntriesBeforeRun()
       waitsForEntries = false
-      guard image === waitedImage, canvasMode == waitedMode else {
+      guard inputImage === waitedImage, canvasMode == waitedMode else {
         statusNote = "The run was cancelled because the canvas changed while it was being recorded."
         return
       }
       queueGenerationNow()
     }
   }
+
+  /// The canvas image a run would take now: the one beneath another run's preview, and none in
+  /// Generate mode, where a run landing on the canvas changes nothing for the next.
+  private var inputImage: CGImage? { effectiveCanvasMode == .edit ? canvasSource?.image : nil }
 
   private func queueGenerationNow() {
     guard canGenerate, let base = screenRequest() else { return }
@@ -3404,9 +3481,13 @@ final class CreateModel {
 
   /// With nothing in the foreground, the status bar and canvas go to a job still on a server,
   /// else the status bar to a detached job on this device that started behind the run just ended.
+  /// Not to one whose save has ended: it has nothing left to show or stop.
   private func adoptRemoteRun() {
     let waitingLocal = queue.running.flatMap { remoteRuns[$0.id] != nil ? $0 : nil }
-    guard foregroundJobID == nil, let job = queue.runningRemote.first ?? waitingLocal, let run = remoteRuns[job.id] else { return }
+    let others = queue.runningRemote + (waitingLocal.map { [$0] } ?? [])
+    guard foregroundJobID == nil, let job = others.first(where: { !unsavedResults.hasEnded(job: $0.id) }),
+          let run = remoteRuns[job.id]
+    else { return }
     foregroundJobID = job.id
     generationTask = runTasks[job.id]
     phase = .running(run.message)
@@ -3465,6 +3546,7 @@ final class CreateModel {
           let arrived = Date()
           Task { @MainActor in
             if case .state(let state) = progress { self.timingRecorders[job.id]?.note(state, at: arrived) }
+            guard !self.unsavedResults.isFinished(job: job.id) else { return }
             self.noteRemoteProgress(progress, job)
             if job.id == self.foregroundJobID {
               self.handle(progress, showsOnCanvas: job.remoteDevice == nil && !self.isOffCanvas(job))
@@ -3553,10 +3635,19 @@ final class CreateModel {
         let returnedAt = Date()
         // Runs on a server report the server's states, so their timings would mislead.
         var timings = job.target == .local ? timingRecorders[job.id]?.timings(returnedAt: returnedAt) : nil
-        if output.isVideo { setRunMessage("Saving \(output.frames.count) frames…", job) }
+        // A merged refine shows as its project shows it: its whole canvas, transparent where empty.
+        let picture: CGImage? = if let composite = refined?.composite { composite } else { await Self.picture(of: output) }
+        if output.isVideo {
+          setRunMessage("Saving \(output.frames.count) frames…", job)
+        } else if let picture {
+          showUnsaved(
+            UnsavedResults.Result(
+              image: picture, refined: request.merge.flatMap { merge in mergedOrigin.map { (merge, $0) } }),
+            of: job)
+        }
         // A detached job's result is saved and returned, never shown or made current; nor is one
         // saved into a project that isn't open.
-        let followsRun = { !self.isOffCanvas(job) && self.canvasFollowsRun && job.id == self.foregroundJobID }
+        let lands = { if case .land = self.ending(of: job, saved: true) { true } else { false } }
         let history = history
         // The mask painted on the source stays with the result, moved as the image grew.
         let keptMask = mergedOrigin.flatMap { origin in request.merge?.canvasMask?.translated(by: origin) }
@@ -3568,7 +3659,7 @@ final class CreateModel {
           let into = try self.project(for: job)
           let item = try await history.save(
             output, request: request, startedAt: startedAt, finishedAt: Date(), timings: timings,
-            refined: refined, resultMask: keptMask, into: into, makeCurrent: followsRun)
+            refined: refined, resultMask: keptMask, into: into, makeCurrent: lands)
           return (item, into)
         }
         if timings != nil {
@@ -3579,10 +3670,10 @@ final class CreateModel {
         // Saved into a project that isn't open now, it's no step of this screen's.
         inOpenProject = savedInto === history.project
         if inOpenProject { lastSavedTensorId = item.tensorId }
-        // A merged refine shows as its project shows it: its whole canvas, transparent where empty.
-        let finished = refined?.composite ?? output.frames.first.flatMap(ImageTensor.cgImage(from:))
-          ?? runProgress(of: job)?.preview
-        if followsRun() {
+        let finished = picture ?? runProgress(of: job)?.preview
+        // Its own frame, or the detail carried from its source, whatever the zoom.
+        let detail = refined?.layers != nil ? await history.detailLayers(tensorId: item.tensorId, in: savedInto) : []
+        endSave(of: job, saved: true) { places in
           imageStep = (history.project.name, item.tensorId)
           // The result takes the preview's place: the image beneath it is the run's input, no
           // longer the canvas's (its mask and Select steps went with the step change above).
@@ -3591,15 +3682,17 @@ final class CreateModel {
           canvasIsImported = false
           if let finished { image = finished }
           if let merge = request.merge, let mergedOrigin, let finished {
-            keepRefinePlacement(
-              merge: merge, sourceOrigin: mergedOrigin, resultSize: CGSize(width: finished.width, height: finished.height))
+            if places {
+              keepRefinePlacement(
+                merge: merge, sourceOrigin: mergedOrigin, resultSize: CGSize(width: finished.width, height: finished.height))
+            }
             canvasMask = keptMask
             // The result starts with the mask it was made with hidden: it's there to use again,
             // but the next run doesn't take it unless it's shown.
             layersHidden = keptMask != nil
             // Saved with it just now (`HistoryStore.save`).
             landedLayersHidden = (item.tensorId, layersHidden)
-          } else {
+          } else if places {
             canvas.zoomToFit()
           }
           if finished == nil { canvasImageDidNotLoad("The result couldn't be shown.") }
@@ -3609,16 +3702,14 @@ final class CreateModel {
           // Any paint went into the result.
           landedPaint = (item.tensorId, nil)
           paintPendingTensorId = nil
-          // Its own frame, or the detail carried from its source, whatever the zoom.
-          if refined?.layers != nil {
-            await loadCanvasDetail(tensorId: item.tensorId, project: history.project.name)
-          }
+          setCanvasDetail(detail)
         }
         // Into its own project's timeline, open or not (named as it's called now).
         if var placement = request.placement, item.isVideo {
           placement.project = savedInto.name
           timelines.place(item, at: placement, in: savedInto)
         }
+        await stageHold?(.writingOutput)
         if let failure = await history.writeToOutputFolder(item, image: finished, in: inOpenProject ? nil : savedInto) {
           errorMessage = failure
         }
@@ -3636,6 +3727,7 @@ final class CreateModel {
           if output.isVideo, case .remote(let server) = job.target {
             clientJobs.rememberClip(tensorId: item.tensorId, project: savedInto.name, server: server, job: job.id)
           }
+          await stageHold?(.acknowledging)
           await remote.acknowledge(job: job.id)
         }
       } catch is CancellationError {
@@ -3656,6 +3748,46 @@ final class CreateModel {
       finish(job, status: status, inputTensorId: inputTensorId, tipTensorId: tipTensorId, inOpenProject: inOpenProject)
     }
     track(task, for: job)
+  }
+
+  /// The first frame of `output` as an image, made off the main actor.
+  @concurrent private static func picture(of output: GenerationEngine.Output) async -> CGImage? {
+    output.frames.first.flatMap(ImageTensor.cgImage(from:))
+  }
+
+  /// Shows `job`'s finished picture while it's saved, wherever its previews show: on the canvas when
+  /// that follows the run, and in the status bar and Queue. `endSave` then lands it with its step, or
+  /// takes it off again.
+  private func showUnsaved(_ result: UnsavedResults.Result, of job: JobQueue.Job) {
+    unsavedResults.add(result, job: job.id)
+    remoteRuns[job.id]?.preview = result.image
+    remoteRuns[job.id]?.message = "Saving…"
+    guard job.id == foregroundJobID else { return }
+    if phase != .cancelling { phase = .running("Saving…") }
+    livePreview = result.image
+    if canvasFollowsRun { coverCanvas(with: result.image) }
+  }
+
+  /// What the canvas does if `job`'s save ends now (`UnsavedResults.ending`).
+  private func ending(of job: JobQueue.Job, saved: Bool) -> UnsavedResults.Ending {
+    unsavedResults.ending(
+      of: job.id, saved: saved, offCanvas: isOffCanvas(job), follows: canvasFollowsRun && job.id == foregroundJobID,
+      preview: imageIsPreview ? image : nil)
+  }
+
+  /// The one place `job`'s result stops being unsaved (`showUnsaved`), in a single turn: `land` puts
+  /// it on the canvas with its step (given whether to place it too), or its picture comes off, and
+  /// what waited for it goes on. The run may go on for a while (the output folder, its server), with
+  /// nothing more for the canvas. Does nothing the second time.
+  private func endSave(of job: JobQueue.Job, saved: Bool, land: (_ places: Bool) -> Void = { _ in }) {
+    guard !unsavedResults.hasEnded(job: job.id) else { return }
+    switch ending(of: job, saved: saved) {
+    case .land(let places): land(places)
+    case .takeOff: takeOffUnsavedResult()
+    case .leave: break
+    }
+    unsavedResults.end(job: job.id)
+    for waiter in saveWaiters.removeValue(forKey: job.id) ?? [] { waiter.resume() }
   }
 
   /// Why a job couldn't read from or save into its project (`JobQueue.Job.project`).
@@ -3723,6 +3855,9 @@ final class CreateModel {
     _ job: JobQueue.Job, status: JobQueue.Job.Status, inputTensorId: Int64? = nil, tipTensorId: Int64? = nil,
     inOpenProject: Bool = true
   ) {
+    // A save that ended has said so already (`run`): this one failed, was stopped, or never was.
+    endSave(of: job, saved: false)
+    unsavedResults.forget(job: job.id)
     // Whether it showed on the canvas, asked before it leaves the running jobs.
     let offCanvas = isOffCanvas(job)
     queue.finishRunning(status, id: job.id, inputTensorId: inputTensorId, tipTensorId: tipTensorId, inOpenProject: inOpenProject)
@@ -3740,8 +3875,9 @@ final class CreateModel {
     generationTask = nil
     runStartedAt = nil
     // A detached job, or one of a project that isn't open, never covered the canvas
-    // (`coverCanvas`), so whatever covers it isn't its to clear.
-    if !offCanvas {
+    // (`coverCanvas`), so whatever covers it isn't its to clear. Nor is another run's result still
+    // being saved: what's beneath comes back if that fails.
+    if !offCanvas, !canvasShowsUnsavedResult {
       canvasBeforePreview = nil
       previewCoversCanvas = false
     }
@@ -4748,6 +4884,12 @@ final class CreateModel {
   /// The canvas is about to show something else: the running job's previews and result stop
   /// landing on it.
   private func stopFollowingRun() {
+    // A result still being saved may be another run's than the foreground's: what's beneath it goes
+    // with it.
+    if canvasShowsUnsavedResult {
+      canvasBeforePreview = nil
+      previewCoversCanvas = false
+    }
     // A detached job in the foreground isn't followed in the first place: looking at something
     // else while an agent's edit runs must not keep your own next run off the canvas. Nor is one
     // of another project, which shows here again once its project opens.
@@ -4761,6 +4903,7 @@ final class CreateModel {
   /// stopping following the run (`canvasFollowsRun`): another project is opening, and the run's
   /// previews show again if its own opens again.
   private func uncoverCanvas() {
+    if canvasShowsUnsavedResult, canvasBeforePreview == nil { return takeOffUnsavedResult() }
     let before = canvasBeforePreview
     let covered = previewCoversCanvas && imageIsPreview
     // Whatever was kept beneath a preview is the project going's, shown or not.
@@ -4776,6 +4919,16 @@ final class CreateModel {
     canvas.offset = before.offset
   }
 
+  /// Takes a finished picture that has no step off the canvas: what it covered comes back, or an
+  /// empty canvas.
+  private func takeOffUnsavedResult() {
+    guard canvasBeforePreview == nil else { return uncoverCanvas() }
+    previewCoversCanvas = false
+    image = nil
+    imageIsPreview = false
+    canvas.zoomToFit()
+  }
+
   /// Puts the running job back on the canvas (clicking the live thumbnail); its previews and
   /// result show there again.
   func followRun() {
@@ -4789,14 +4942,28 @@ final class CreateModel {
     // do a detached job's, and one's of a project that isn't open, however this was reached (its
     // progress, a server's run taking the foreground, a click on the live thumbnail: `followRun`).
     guard queue.running?.styleThumbnail == nil, foregroundJob.map(isOffCanvas) != true else { return }
+    // Nor does a run whose result is saved: a preview of it now would stay, with no step to come.
+    if let foregroundJobID, unsavedResults.hasEnded(job: foregroundJobID) { return }
+    // Another run's result still being saved stays until it has its step, which it then keeps, as
+    // does a Generate waiting to take it; this run's next preview, or its result, covers it then.
+    if canvasShowsUnsavedResult, unsavedResults.job(showing: image) != foregroundJobID { return }
     if !previewCoversCanvas {
       canvasBeforePreview = canvasSource
       previewCoversCanvas = true
       // Previews fill the frame; the input's placement no longer applies.
       if !imageIsPreview { canvas.zoomToFit() }
     }
+    let shown = imageIsPreview && image === preview
     image = preview
     imageIsPreview = true
+    // A zoom made since it was first shown stays.
+    guard !shown, let result = unsavedResults.result(showing: preview) else { return }
+    if let refined = result.refined {
+      keepRefinePlacement(
+        merge: refined.merge, sourceOrigin: refined.origin, resultSize: CGSize(width: preview.width, height: preview.height))
+    } else {
+      canvas.zoomToFit()
+    }
   }
 
   /// Stops the running job; the queue goes on with the next.

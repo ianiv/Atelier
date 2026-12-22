@@ -157,6 +157,7 @@
 		0548D687CD3EBC13AB0CF7FB /* AutomationRemote.swift in Sources */ = {isa = PBXBuildFile; fileRef = C89F3EE68C4E038C05EEB3D9 /* AutomationRemote.swift */; };
 		F7D1028BBB8805280B75082E /* AutomationAgentNet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3CB3B8A23FC6C8E35BB82D5 /* AutomationAgentNet.swift */; };
 		E03AA58CB9A74D68677591AB /* AutomationQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = C65576F212CC11B301A189AF /* AutomationQueue.swift */; };
+		3EAB890E04484D24B42D93AC /* AutomationShowFirst.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDDF11AF5E824A62B5B0A217 /* AutomationShowFirst.swift */; };
 		4549FF9554EB66628271351A /* AutomationProject.swift in Sources */ = {isa = PBXBuildFile; fileRef = E750BAC04D4835E5B2477EB2 /* AutomationProject.swift */; };
 		D1E7DE1E0000000000000006 /* AutomationProjectPin.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E7DE1E0000000000000005 /* AutomationProjectPin.swift */; };
 		630B47EDE111FFF08AD8B4DC /* AutomationAgentCanvas.swift in Sources */ = {isa = PBXBuildFile; fileRef = A86459A206E6B9B7A16BF479 /* AutomationAgentCanvas.swift */; };
@@ -208,6 +209,7 @@
 		F37644302DD33DAC7A1E63B0 /* SizePreset.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A3DAA7DA03971183D18CEAA /* SizePreset.swift */; };
 		367D99D75A579BE7CCD45664 /* CanvasTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45342E9A57349CA90D164A4 /* CanvasTools.swift */; };
 		E838320792CDDEE1493BB1B9 /* CanvasMerge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B5CF3B40616D4C363F989DF /* CanvasMerge.swift */; };
+		E45295D8E48547CAAED422ED /* UnsavedResults.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FC9FADD072F472B81A4EB96 /* UnsavedResults.swift */; };
 		C0104A7C11A0000000000001 /* ColorMatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0104A7C11A0000000000002 /* ColorMatch.swift */; };
 		C0104A7C11A0000000000007 /* ColorMatchSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0104A7C11A0000000000008 /* ColorMatchSheet.swift */; };
 		AF7E5B000000000000000006 /* KeepUnchangedSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF7E5B000000000000000005 /* KeepUnchangedSheet.swift */; };
@@ -329,6 +331,7 @@
 		DE97DE97000000000000000A /* DepthMapTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE97DE970000000000000009 /* DepthMapTests.swift */; };
 		D1E7DE1E0000000000000004 /* ProjectDeletionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E7DE1E0000000000000003 /* ProjectDeletionTests.swift */; };
 		D1E7DE1E0000000000000008 /* JobQueueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E7DE1E0000000000000007 /* JobQueueTests.swift */; };
+		B116D0FB78844AD18604A145 /* UnsavedResultsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55968C730E2D4144AD19CE0B /* UnsavedResultsTests.swift */; };
 		D1E2F3A4B5C682C98498EB8C /* MOSSImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1E2F3A4B5C6E527578EEB1D /* MOSSImportTests.swift */; };
 		BF8BCF281E1B9712A4DB22D1 /* ModelMergeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2340B1C297258701BAC3C463 /* ModelMergeTests.swift */; };
 		3F829F82A1E5C82BAD2FC4D1 /* RunDefaultsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9295660C99E15CE01E0E83E1 /* RunDefaultsTests.swift */; };
@@ -648,6 +651,7 @@
 		5A3DAA7DA03971183D18CEAA /* SizePreset.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SizePreset.swift; sourceTree = "<group>"; };
 		C45342E9A57349CA90D164A4 /* CanvasTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasTools.swift; sourceTree = "<group>"; };
 		5B5CF3B40616D4C363F989DF /* CanvasMerge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasMerge.swift; sourceTree = "<group>"; };
+		4FC9FADD072F472B81A4EB96 /* UnsavedResults.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnsavedResults.swift; sourceTree = "<group>"; };
 		C0104A7C11A0000000000002 /* ColorMatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorMatch.swift; sourceTree = "<group>"; };
 		C0104A7C11A0000000000008 /* ColorMatchSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorMatchSheet.swift; sourceTree = "<group>"; };
 		AF7E5B000000000000000005 /* KeepUnchangedSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeepUnchangedSheet.swift; sourceTree = "<group>"; };
@@ -706,6 +710,7 @@
 		C89F3EE68C4E038C05EEB3D9 /* AutomationRemote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationRemote.swift; sourceTree = "<group>"; };
 		A3CB3B8A23FC6C8E35BB82D5 /* AutomationAgentNet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationAgentNet.swift; sourceTree = "<group>"; };
 		C65576F212CC11B301A189AF /* AutomationQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationQueue.swift; sourceTree = "<group>"; };
+		FDDF11AF5E824A62B5B0A217 /* AutomationShowFirst.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationShowFirst.swift; sourceTree = "<group>"; };
 		E750BAC04D4835E5B2477EB2 /* AutomationProject.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationProject.swift; sourceTree = "<group>"; };
 		D1E7DE1E0000000000000005 /* AutomationProjectPin.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationProjectPin.swift; sourceTree = "<group>"; };
 		A86459A206E6B9B7A16BF479 /* AutomationAgentCanvas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationAgentCanvas.swift; sourceTree = "<group>"; };
@@ -795,6 +800,7 @@
 		DE97DE970000000000000009 /* DepthMapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DepthMapTests.swift; sourceTree = "<group>"; };
 		D1E7DE1E0000000000000003 /* ProjectDeletionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectDeletionTests.swift; sourceTree = "<group>"; };
 		D1E7DE1E0000000000000007 /* JobQueueTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JobQueueTests.swift; sourceTree = "<group>"; };
+		55968C730E2D4144AD19CE0B /* UnsavedResultsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UnsavedResultsTests.swift; sourceTree = "<group>"; };
 		D1E2F3A4B5C6E527578EEB1D /* MOSSImportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MOSSImportTests.swift; sourceTree = "<group>"; };
 		2340B1C297258701BAC3C463 /* ModelMergeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelMergeTests.swift; sourceTree = "<group>"; };
 		9295660C99E15CE01E0E83E1 /* RunDefaultsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunDefaultsTests.swift; sourceTree = "<group>"; };
@@ -1051,6 +1057,7 @@
 				7E1C0A0100000000000B0201 /* AutomationReferenceVideo.swift */,
 				7E1C0A0100000000000B0501 /* AutomationMedia.swift */,
 				C65576F212CC11B301A189AF /* AutomationQueue.swift */,
+				FDDF11AF5E824A62B5B0A217 /* AutomationShowFirst.swift */,
 				C89F3EE68C4E038C05EEB3D9 /* AutomationRemote.swift */,
 				A3CB3B8A23FC6C8E35BB82D5 /* AutomationAgentNet.swift */,
 				7E1C0A0100000000000A0004 /* AutomationTestCertificate.swift */,
@@ -1102,6 +1109,7 @@
 				5A3DAA7DA03971183D18CEAA /* SizePreset.swift */,
 				C45342E9A57349CA90D164A4 /* CanvasTools.swift */,
 				5B5CF3B40616D4C363F989DF /* CanvasMerge.swift */,
+				4FC9FADD072F472B81A4EB96 /* UnsavedResults.swift */,
 				C0104A7C11A0000000000002 /* ColorMatch.swift */,
 				C0104A7C11A0000000000008 /* ColorMatchSheet.swift */,
 				AF7E5B000000000000000005 /* KeepUnchangedSheet.swift */,
@@ -1391,6 +1399,7 @@
 				DE97DE970000000000000009 /* DepthMapTests.swift */,
 				D1E7DE1E0000000000000003 /* ProjectDeletionTests.swift */,
 				D1E7DE1E0000000000000007 /* JobQueueTests.swift */,
+				55968C730E2D4144AD19CE0B /* UnsavedResultsTests.swift */,
 				D1E2F3A4B5C6E527578EEB1D /* MOSSImportTests.swift */,
 				2340B1C297258701BAC3C463 /* ModelMergeTests.swift */,
 				9295660C99E15CE01E0E83E1 /* RunDefaultsTests.swift */,
@@ -1882,6 +1891,7 @@
 				CA9420258E514629F01CC732 /* AutomationAutoMask.swift in Sources */,
 				06894D65878AC914FC56A284 /* AutomationPaint.swift in Sources */,
 				E03AA58CB9A74D68677591AB /* AutomationQueue.swift in Sources */,
+				3EAB890E04484D24B42D93AC /* AutomationShowFirst.swift in Sources */,
 				0548D687CD3EBC13AB0CF7FB /* AutomationRemote.swift in Sources */,
 				F7D1028BBB8805280B75082E /* AutomationAgentNet.swift in Sources */,
 				7E1C0A0100000000000A0003 /* AutomationTestCertificate.swift in Sources */,
@@ -2029,6 +2039,7 @@
 				9DC808D389DA848DBB3FF679 /* SAMDownload.swift in Sources */,
 				2A6072AF219230DBEA3909DA /* SAMFiles.swift in Sources */,
 				E838320792CDDEE1493BB1B9 /* CanvasMerge.swift in Sources */,
+				E45295D8E48547CAAED422ED /* UnsavedResults.swift in Sources */,
 				C0104A7C11A0000000000001 /* ColorMatch.swift in Sources */,
 				C0104A7C11A0000000000007 /* ColorMatchSheet.swift in Sources */,
 				AF7E5B000000000000000006 /* KeepUnchangedSheet.swift in Sources */,
@@ -2186,6 +2197,7 @@
 				DE97DE97000000000000000A /* DepthMapTests.swift in Sources */,
 				D1E7DE1E0000000000000004 /* ProjectDeletionTests.swift in Sources */,
 				D1E7DE1E0000000000000008 /* JobQueueTests.swift in Sources */,
+				B116D0FB78844AD18604A145 /* UnsavedResultsTests.swift in Sources */,
 				D1E2F3A4B5C682C98498EB8C /* MOSSImportTests.swift in Sources */,
 				BF8BCF281E1B9712A4DB22D1 /* ModelMergeTests.swift in Sources */,
 				3F829F82A1E5C82BAD2FC4D1 /* RunDefaultsTests.swift in Sources */,

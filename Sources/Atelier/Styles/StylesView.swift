@@ -1106,7 +1106,8 @@ private struct ThumbnailSection: View {
           Button("Use Canvas Image", systemImage: "photo") {
             styles.setThumbnail(create.image, for: style.id, source: create.canvasThumbnailSource)
           }
-          .disabled(create.image == nil)
+          // One still being saved has no prompt or settings to keep with the thumbnail yet.
+          .disabled(create.image == nil || create.canvasShowsUnsavedResult)
           .help("Use the image on Create's canvas")
           Button("Choose Image…", systemImage: "folder") {
             fileDialogs.open = FileDialogs.Open(types: [.image], message: "Choose a thumbnail for “\(style.name)”") { urls in

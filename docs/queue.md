@@ -6,7 +6,7 @@ On each device, Atelier makes one image at a time. Everything you ask for while 
 
 - **Generate while an image is running** adds the next one to the queue instead of waiting. The button shows a "queue" icon while something runs. Each queued image keeps the prompt, settings, seed, canvas (in Edit mode) and moodboard you had when you pressed Generate, so you can go on changing things for the next one.
 - **×N under Generate** makes several images at once. With **Random** checked, each gets its own random seed. With Random unchecked, the seeds count up from the one in the Seed field (seed, seed + 1, …), as Draw Things' batch count does. The Seed field and the Random checkbox stay as they are.
-- In Edit mode, an image queued while another runs starts from the canvas as it was before the running image's previews covered it.
+- In Edit mode, an image queued while another runs starts from the canvas as it was before the running image's previews covered it. Once the finished image shows, it's the one you'd edit: Generate waits the moment it takes to save it, then starts from it.
 
 The status bar under the canvas shows how many images are waiting ("3 waiting"). Click it to open the Queue. The **Queue** item in the sidebar shows the count too.
 
