@@ -11,7 +11,8 @@ nonisolated extension GrainProfile {
   /// What belongs to a picture rather than a look isn't here: the crop and Heal strokes, the grain's
   /// seed, the whole look being off (`EditOptions.lookOff`), and the measurements of a step's own
   /// input, which each picture's own are taken for (`Match.Target.original`). A reference that
-  /// nothing matches to isn't kept, and a match to a reference with no measurements, which renders
+  /// nothing matches to isn't kept; a step's input picked as one is a match to the step's input, on
+  /// whichever step the look goes; and a match to a reference with no measurements, which renders
   /// nothing, has its amounts at 0.
   struct Look: Hashable, Sendable {
     /// The reference photo's measurements and file name, never the photo.
@@ -19,23 +20,33 @@ nonisolated extension GrainProfile {
       var name: String
       var lab: Edit.LabStats?
       var histogram: Edit.HistogramTable?
+
+      /// The name of a step's own input picked as the reference.
+      static let stepsInput = "Step's Input"
     }
 
     /// The layout this version writes. A later one's reads as well as it can: settings it adds are
-    /// skipped, as `EditOptions` decodes.
+    /// skipped, as `EditOptions` decodes, and `isNewer` says so.
     static let currentVersion = 1
+
+    /// The layout of the file it was read from.
+    let version: Int
+    /// Saved by a later version, which may have settings this one doesn't know.
+    var isNewer: Bool { version > Self.currentVersion }
 
     /// Always snapped, with the seed at grain.py's default.
     let options: EditOptions
     let lut: Edit.LUTTable?
     let reference: Reference?
 
-    init(options: EditOptions, lut: Edit.LUTTable? = nil, reference: Reference? = nil) {
+    init(options: EditOptions, lut: Edit.LUTTable? = nil, reference: Reference? = nil, version: Int = Look.currentVersion) {
+      self.version = version
       var options = options.snapped
       options.lookOff = false
       options.grain.seed = EditOptions.identity.grain.seed
       // Named by the table itself, so a digest is never taken from a file.
       options.lut = EditOptions.LUTRef(name: lut?.name, digest: lut?.digest, strength: options.lut.strength)
+      if options.match.target == .reference, reference?.name == Reference.stepsInput { options.match.target = .original }
       var kept: Reference?
       if options.match.target == .reference {
         if reference?.lab == nil {
@@ -92,6 +103,18 @@ nonisolated extension GrainProfile {
     return (applied, context)
   }
 
+  /// What to say when this profile is put on a picture and may not look as it did where it was
+  /// saved; nil when it's all known.
+  var newerNote: String? {
+    guard look?.isNewer == true else { return nil }
+    return "“\(name)” was saved by a newer version of Atelier. Any settings this version doesn't know are left out."
+  }
+
+  /// What to say when this profile matches to the step's input and `step` ("step 12") has none.
+  static func noInputNote(_ step: String) -> String {
+    "The profile matches to the step's input, and \(step) wasn't made from an image, so that match is off."
+  }
+
   /// Why a profile's look can't be used. The whole profile is refused rather than the look applied
   /// without the part, which would pass for the look that was saved.
   enum LookError: LocalizedError, Equatable {
@@ -100,7 +123,10 @@ nonisolated extension GrainProfile {
     case lutSize(Int)
     case lutLength(name: String, size: Int, bytes: Int)
     case lutDomain(String)
+    case lutValues(String)
     case reference
+    /// Any of these in a look a later version saved: it may well be whole there.
+    case newer
 
     var errorDescription: String? {
       switch self {
@@ -111,6 +137,8 @@ nonisolated extension GrainProfile {
       case .lutLength(let name, let size, let bytes):
         "The profile's LUT “\(name)” is damaged: a \(size)³ table is \(Look.bytes(ofSize: size)) bytes, and it has \(bytes)."
       case .lutDomain(let name): "The profile's LUT “\(name)” is damaged: its input range can't be read."
+      case .lutValues(let name): "The profile's LUT “\(name)” is damaged: some of its colors aren't numbers."
+      case .newer: "The profile was saved by a newer version of Atelier, and this one can't read its look."
       case .reference: "The profile's look is damaged: its reference's measurements can't be read."
       }
     }
@@ -162,9 +190,18 @@ nonisolated extension GrainProfile.Look: Codable {
   }
 
   init(from decoder: Decoder) throws {
-    typealias LookError = GrainProfile.LookError
     let c = try decoder.container(keyedBy: CodingKeys.self)
-    guard let options = try? c.decode(EditOptions.self, forKey: .look) else { throw LookError.settings }
+    let version = (try? c.decode(Int.self, forKey: .version)) ?? Self.currentVersion
+    do {
+      try self.init(c, version: version)
+    } catch where version > Self.currentVersion {
+      throw GrainProfile.LookError.newer
+    }
+  }
+
+  private init(_ c: KeyedDecodingContainer<CodingKeys>, version: Int) throws {
+    typealias LookError = GrainProfile.LookError
+    guard let options = try? c.decode(EditOptions.self, forKey: .look), GrainProfile.Settings(options).isInRange else { throw LookError.settings }
     var lut: Edit.LUTTable?
     if c.contains(.lut), (try? c.decodeNil(forKey: .lut)) != true {
       guard let table = try? c.nestedContainer(keyedBy: LUTKeys.self, forKey: .lut) else { throw LookError.lut }
@@ -175,7 +212,7 @@ nonisolated extension GrainProfile.Look: Codable {
       guard let measured = try? c.nestedContainer(keyedBy: ReferenceKeys.self, forKey: .reference) else { throw LookError.reference }
       reference = try Self.reference(measured)
     }
-    self.init(options: options, lut: lut, reference: reference)
+    self.init(options: options, lut: lut, reference: reference, version: version)
   }
 
   /// The table, checked before it's used: `CubeLUT.apply` skips one that's the wrong length, which
@@ -187,17 +224,28 @@ nonisolated extension GrainProfile.Look: Codable {
     let name = (try? c.decode(String.self, forKey: .name)) ?? "LUT"
     guard let data = try? c.decode(Data.self, forKey: .data) else { throw LookError.lut }
     guard data.count == bytes(ofSize: size) else { throw LookError.lutLength(name: name, size: size, bytes: data.count) }
+    guard isFinite(data) else { throw LookError.lutValues(name) }
     var table = Edit.LUTTable(name: name, size: size, values: [])
     table.data = data
     guard let low = try? c.decodeIfPresent([Double].self, forKey: .domainMin) ?? table.domainMin,
           let high = try? c.decodeIfPresent([Double].self, forKey: .domainMax) ?? table.domainMax,
-          low.count == 3, high.count == 3, (low + high).allSatisfy(\.isFinite), zip(low, high).allSatisfy({ $0 < $1 })
+          low.count == 3, high.count == 3, (low + high).allSatisfy({ Float($0).isFinite }), zip(low, high).allSatisfy({ $0 < $1 })
     else { throw LookError.lutDomain(name) }
     table.domainMin = low
     table.domainMax = high
     return table
   }
 
+  /// Whether every little-endian Float16 is a number: one whose exponent bits, in its second byte,
+  /// are all set is infinite or not a number.
+  private static func isFinite(_ data: Data) -> Bool {
+    data.withUnsafeBytes { bytes in
+      !stride(from: 1, to: bytes.count, by: 2).contains { bytes[$0] & 0x7C == 0x7C }
+    }
+  }
+
+  /// The measurements, kept to what a photo can measure (Lab's own ranges, and shares of its
+  /// pixels): a number far past them overflows in the match.
   private static func reference(_ c: KeyedDecodingContainer<ReferenceKeys>) throws -> Reference {
     let lab: Edit.LabStats?
     let histogram: Edit.HistogramTable?
@@ -208,11 +256,11 @@ nonisolated extension GrainProfile.Look: Codable {
       throw GrainProfile.LookError.reference
     }
     if let lab {
-      guard lab.stats != nil, (lab.mean + lab.std).allSatisfy(\.isFinite) else { throw GrainProfile.LookError.reference }
+      guard lab.stats != nil, (lab.mean + lab.std).allSatisfy((-1_000.0...1_000.0).contains) else { throw GrainProfile.LookError.reference }
     }
     if let histogram {
       for channel in [histogram.luma, histogram.red, histogram.green, histogram.blue] {
-        guard channel.count == HistogramMatch.levels, channel.allSatisfy(\.isFinite) else { throw GrainProfile.LookError.reference }
+        guard channel.count == HistogramMatch.levels, channel.allSatisfy((-0.001...1.001).contains) else { throw GrainProfile.LookError.reference }
       }
     }
     return Reference(name: (try? c.decode(String.self, forKey: .name)) ?? "Reference", lab: lab, histogram: histogram)

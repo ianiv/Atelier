@@ -176,8 +176,8 @@ nonisolated struct EditOptions: Codable, Hashable, Sendable {
   /// equal (`Edit.Job.isSameEdit`) and key the same cache entry however their numbers were
   /// arrived at (a slider drag, an agent's JSON, a profile). Amounts with a natural range (0 to 1
   /// blends) are kept to it; the ones a grain.py profile sets (`GrainProfile.Settings`: blur,
-  /// smear, exposure, tint, grain strengths and sizes, real noise, colour) aren't capped, as
-  /// grain.py doesn't cap them, only kept from going below zero where that means nothing. The
+  /// smear, exposure, tint, grain strengths and sizes, real noise, colour) go as far as `largest`, as
+  /// grain.py doesn't cap them, and are kept from going below zero where that means nothing. The
   /// inspector's slider ranges (`exposureRange`, `strengthRange`…) are the sliders' alone.
   var snapped: EditOptions {
     EditOptions(
@@ -220,10 +220,14 @@ nonisolated struct EditOptions: Codable, Hashable, Sendable {
     lookOff = lenient(c, Bool.self, .lookOff) ?? base.lookOff
   }
 
-  /// No bound: grain.py's own settings aren't capped.
-  static let unbounded = -Double.infinity...Double.infinity
+  /// The most any setting goes to. grain.py caps none of its own, and this is far past where they
+  /// stop making a picture; the lengths, cell counts and margins worked out from one within it
+  /// still fit an `Int`.
+  static let largest = 10_000.0
+  /// No bound of its own.
+  static let unbounded = -largest...largest
   /// Zero and up.
-  static let nonNegative = 0...Double.infinity
+  static let nonNegative = 0...largest
 
   /// `value` kept to `range` and rounded to a multiple of `step`; a value that isn't a number is
   /// 0 (kept to `range`).
@@ -618,9 +622,9 @@ nonisolated struct EditOptions: Codable, Hashable, Sendable {
     var snapped: Grain {
       Grain(
         lum: EditOptions.snap(lum, EditOptions.nonNegative, step: 0.1),
-        size: EditOptions.snap(size, Self.smallestSize...Double.infinity),
+        size: EditOptions.snap(size, Self.smallestSize...EditOptions.largest),
         chroma: EditOptions.snap(chroma, EditOptions.nonNegative, step: 0.1),
-        csize: EditOptions.snap(csize, Self.smallestSize...Double.infinity),
+        csize: EditOptions.snap(csize, Self.smallestSize...EditOptions.largest),
         real: EditOptions.snap(real, EditOptions.nonNegative), seed: seed)
     }
 

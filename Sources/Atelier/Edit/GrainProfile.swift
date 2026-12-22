@@ -103,7 +103,10 @@ nonisolated struct GrainProfile: Codable, Hashable, Sendable {
 
     init(from decoder: Decoder) throws {
       let c = try decoder.container(keyedBy: CodingKeys.self)
-      func number(_ key: CodingKeys, _ fallback: Double) throws -> Double { try c.decodeIfPresent(Double.self, forKey: key) ?? fallback }
+      func number(_ key: CodingKeys, _ fallback: Double) throws -> Double {
+        guard let value = try c.decodeIfPresent(Double.self, forKey: key) else { return fallback }
+        return try GrainProfile.checked(value, EditOptions.unbounded, key.stringValue)
+      }
       blur = try number(.blur, 3)
       motion = try number(.motion, 0)
       angle = try number(.angle, 0)
@@ -116,7 +119,14 @@ nonisolated struct GrainProfile: Codable, Hashable, Sendable {
       expo = try number(.expo, 0)
       real = try number(.real, 0)
       // grain.py writes every setting as a float, a seed among them if a tool ever adds one.
-      seed = try c.decodeIfPresent(Double.self, forKey: .seed).map { Int($0) }
+      seed = try c.decodeIfPresent(Double.self, forKey: .seed).map {
+        Int(try GrainProfile.checked($0, -Double(UInt32.max)...Double(UInt32.max), "seed"))
+      }
+    }
+
+    /// Whether every setting is one a file's are read as.
+    var isInRange: Bool {
+      [blur, motion, angle, lum, chroma, size, csize, colour, tint, expo, real].allSatisfy(EditOptions.unbounded.contains)
     }
 
     /// grain.py's keys only: no seed.
@@ -166,10 +176,10 @@ nonisolated struct GrainProfile: Codable, Hashable, Sendable {
 
     init(from decoder: Decoder) throws {
       let c = try decoder.container(keyedBy: CodingKeys.self)
-      patch = try c.decodeIfPresent(Int.self, forKey: .patch) ?? 48
-      count = try c.decode(Int.self, forKey: .count)
-      enc = try c.decodeIfPresent(Double.self, forKey: .enc) ?? 24
-      curve = try c.decode([Double].self, forKey: .curve)
+      patch = try GrainProfile.checked(try c.decodeIfPresent(Int.self, forKey: .patch) ?? 48, 1...1_024, "real.patch")
+      count = try GrainProfile.checked(try c.decode(Int.self, forKey: .count), 0...100_000, "real.count")
+      enc = try GrainProfile.checked(try c.decodeIfPresent(Double.self, forKey: .enc) ?? 24, 0.001...1e6, "real.enc")
+      curve = try GrainProfile.checked(try c.decode([Double].self, forKey: .curve), "real.curve")
       data = try c.decode(Data.self, forKey: .data)
     }
 
@@ -196,12 +206,31 @@ nonisolated struct GrainProfile: Codable, Hashable, Sendable {
     name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
     source = try c.decodeIfPresent(String.self, forKey: .source)
     created = try c.decodeIfPresent(String.self, forKey: .created)
-    refWidth = try c.decodeIfPresent(Double.self, forKey: .refWidth).map { Int($0) } ?? 1440
+    refWidth = try c.decodeIfPresent(Double.self, forKey: .refWidth).map { Int(try Self.checked($0, 1...100_000, "refWidth")) } ?? 1440
     settings = try c.decodeIfPresent(Settings.self, forKey: .settings) ?? Settings()
-    curve = try c.decodeIfPresent([Double].self, forKey: .curve)
+    curve = try c.decodeIfPresent([Double].self, forKey: .curve).map { try Self.checked($0, "curve") }
     refStats = try c.decodeIfPresent(ChannelStats.self, forKey: .refStats)
+    if let refStats { _ = try Self.checked(refStats.m + refStats.s, "refStats") }
     real = try c.decodeIfPresent(RealNoise.self, forKey: .real)
+    // The noise is laid as this many patches across, each one chosen (`Grain.RealNoiseTiles`).
+    if let real { _ = try Self.checked(refWidth / real.patch, 0...4_096, "real.patch") }
     look = try c.decodeIfPresent(Look.self, forKey: .look)
+  }
+
+  /// A number in a file that no profile has, and that rendering with would overflow on: the file
+  /// is refused, by the name of its key.
+  struct NumberError: LocalizedError, Equatable {
+    var key: String
+    var errorDescription: String? { "The profile is damaged: its \(key) is out of range." }
+  }
+
+  static func checked<Number: Comparable>(_ value: Number, _ range: ClosedRange<Number>, _ key: String) throws -> Number {
+    guard range.contains(value) else { throw NumberError(key: key) }
+    return value
+  }
+
+  static func checked(_ values: [Double], _ key: String) throws -> [Double] {
+    try values.map { try checked($0, EditOptions.unbounded, key) }
   }
 
   /// Writes every key grain.py does, a missing one as null, then the look when there is one.
@@ -315,6 +344,48 @@ nonisolated struct GrainProfile: Codable, Hashable, Sendable {
     try encoded().write(to: url, options: .atomic)
   }
 
+  /// `data`, a profile's file, with only its name changed: what this version doesn't know (a later
+  /// Atelier's settings, another tool's keys) stays, byte for byte. Nil when it isn't a JSON object
+  /// in UTF-8.
+  static func renaming(_ data: Data, to name: String) -> Data? {
+    let quote = UInt8(ascii: "\""), backslash = UInt8(ascii: "\\"), nameKey = Array("\"name\"".utf8)
+    let value = Data(PythonJSON.string(name).utf8)
+    let bytes = [UInt8](data)
+    guard let start = bytes.firstIndex(where: { ![0x20, 0x09, 0x0A, 0x0D, 0xEF, 0xBB, 0xBF].contains($0) }), bytes[start] == UInt8(ascii: "{")
+    else { return nil }
+    /// The index after the string that starts at `index`.
+    func end(ofString index: Int) -> Int {
+      var index = index + 1
+      while index < bytes.count, bytes[index] != quote { index += bytes[index] == backslash ? 2 : 1 }
+      return min(index + 1, bytes.count)
+    }
+    var index = start + 1
+    var depth = 1
+    /// The last string that isn't inside another object or array: a key, when a colon comes next.
+    var key: Range<Int>?
+    while index < bytes.count, depth > 0 {
+      switch bytes[index] {
+      case quote:
+        let next = end(ofString: index)
+        if depth == 1 { key = index..<next }
+        index = next
+        continue
+      case UInt8(ascii: "{"), UInt8(ascii: "["): depth += 1
+      case UInt8(ascii: "}"), UInt8(ascii: "]"): depth -= 1
+      case UInt8(ascii: ":") where depth == 1 && key.map { bytes[$0].elementsEqual(nameKey) } == true:
+        var from = index + 1
+        while from < bytes.count, [0x20, 0x09, 0x0A, 0x0D].contains(bytes[from]) { from += 1 }
+        guard from < bytes.count else { return nil }
+        // A string, or a null.
+        let to = bytes[from] == quote ? end(ofString: from) : bytes[from...].firstIndex { !(0x61...0x7A).contains($0) } ?? bytes.count
+        return Data(bytes[..<from]) + value + Data(bytes[to...])
+      default: break
+      }
+      index += 1
+    }
+    return Data(bytes[...start]) + Data("\"name\": ".utf8) + value + Data(", ".utf8) + Data(bytes[(start + 1)...])
+  }
+
   /// The part of a file's name before its first dot, as grain.py names a profile.
   static func baseName(of url: URL) -> String {
     String(url.lastPathComponent.split(separator: ".", omittingEmptySubsequences: false).first ?? "")
@@ -344,6 +415,7 @@ final class GrainProfileStore {
   private(set) var unreadable: [Unreadable] = []
 
   struct Unreadable: Hashable {
+    /// The file's name.
     var file: String
     var reason: String
   }
@@ -359,8 +431,8 @@ final class GrainProfileStore {
     reload()
   }
 
-  /// Reads the folder again (files that can't be read as profiles are skipped, `unreadable`). Of files with the same
-  /// profile name, the one named after it keeps the name, then the first by file name.
+  /// Reads the folder again; files that can't be read as profiles go in `unreadable`. Of files with
+  /// the same profile name, the one named after it keeps the name, then the first by file name.
   func reload() {
     let urls = ((try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? [])
       .filter { $0.lastPathComponent.hasSuffix("." + GrainProfile.fileExtension) }
@@ -401,7 +473,24 @@ final class GrainProfileStore {
 
   /// The listed name of the profile whose file is `url`.
   func name(at url: URL) -> String? {
-    files.first { $0.value.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path }?.key
+    files.first { Self.isSameFile($0.value, url) }?.key
+  }
+
+  /// Whether `file` is, or would be, in the library's folder.
+  func holds(_ file: URL) -> Bool { Self.isSameFile(file.deletingLastPathComponent(), directory) }
+
+  /// Whether two paths are one file or folder, by what's on the disk: they can differ in case, or
+  /// go through a link, and still be.
+  private static func isSameFile(_ a: URL, _ b: URL) -> Bool {
+    func identity(_ url: URL) -> [Int]? {
+      let attributes = try? FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path)
+      guard let volume = attributes?[.systemNumber] as? Int, let file = attributes?[.systemFileNumber] as? Int else { return nil }
+      return [volume, file]
+    }
+    guard let first = identity(a), let second = identity(b) else {
+      return a.resolvingSymlinksInPath().path == b.resolvingSymlinksInPath().path
+    }
+    return first == second
   }
 
   /// Saves `profile` into the library, replacing the listed one of the same name (in its file).
@@ -434,13 +523,16 @@ final class GrainProfileStore {
 
   /// Renames the listed profile `name` to `newName`, a name that isn't listed: its file moves to
   /// one named after the new name (a numbered one when that's another profile's), so a rename
-  /// that changes only case keeps its file on a case-insensitive volume.
+  /// that changes only case keeps its file on a case-insensitive volume. Only the name in the file
+  /// changes (`GrainProfile.renaming(_:to:)`).
   @discardableResult
   func rename(_ name: String, to newName: String) throws -> GrainProfile {
-    guard var renamed = self.profile(named: name), let oldURL = files[name] else { throw RenameError.missing(name) }
-    guard newName != name else { return renamed }
+    guard let listed = self.profile(named: name), let oldURL = files[name] else { throw RenameError.missing(name) }
+    guard newName != name else { return listed }
     guard files[newName] == nil else { throw RenameError.taken(newName) }
-    renamed.name = newName
+    guard let contents = try GrainProfile.renaming(Data(contentsOf: oldURL), to: newName) else { throw RenameError.unreadable(name) }
+    let renamed = try GrainProfile.decoded(from: contents)
+    guard renamed.name == newName else { throw RenameError.unreadable(name) }
     files[name] = nil
     let ownFile = LayoutStore.fileName(newName) + "." + GrainProfile.fileExtension
     // A case-only change of the file name is the same file on a case-insensitive volume, which
@@ -450,7 +542,7 @@ final class GrainProfileStore {
       : newFileURL(for: newName)
     do {
       if newURL != oldURL { try FileManager.default.moveItem(at: oldURL, to: newURL) }
-      try renamed.write(to: newURL)
+      try contents.write(to: newURL, options: .atomic)
     } catch {
       files[name] = FileManager.default.fileExists(atPath: oldURL.path) ? oldURL : newURL
       throw error
@@ -465,11 +557,13 @@ final class GrainProfileStore {
   enum RenameError: LocalizedError {
     case missing(String)
     case taken(String)
+    case unreadable(String)
 
     var errorDescription: String? {
       switch self {
       case .missing(let name): "“\(name)” isn't in your profile library."
       case .taken(let name): "There's already a profile named “\(name)” in your library."
+      case .unreadable(let name): "The file of “\(name)” can't be changed, so it keeps its name."
       }
     }
   }
@@ -573,6 +667,8 @@ nonisolated enum PythonJSON {
 
   /// A string as `json.dumps(ensure_ascii=True)` quotes it.
   static func string(_ text: String) -> String {
+    // A LUT's base64, millions of characters, has nothing to escape.
+    if text.utf8.allSatisfy({ (0x20..<0x7F).contains($0) && $0 != 0x22 && $0 != 0x5C }) { return "\"" + text + "\"" }
     var out = "\""
     for unit in text.utf16 {
       switch unit {

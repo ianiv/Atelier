@@ -442,15 +442,17 @@ nonisolated enum Edit {
     var domainMax: [Double] = [1, 1, 1]
     var data: Data
 
-    /// A table of `size`³ RGB `values` (red fastest).
+    /// A table of `size`³ RGB `values` (red fastest), each kept to a number Float16 holds, as a
+    /// profile with an entry that isn't one is refused (`GrainProfile.Look`).
     init(name: String, size: Int, values: [Float], domainMin: [Double] = [0, 0, 0], domainMax: [Double] = [1, 1, 1]) {
       self.name = name
       self.size = size
       self.domainMin = domainMin
       self.domainMax = domainMax
       var bytes = Data(capacity: values.count * 2)
+      let largest = Float(Float16.greatestFiniteMagnitude)
       for value in values {
-        let bits = Float16(value).bitPattern.littleEndian
+        let bits = Float16(value.isNaN ? 0 : min(max(value, -largest), largest)).bitPattern.littleEndian
         withUnsafeBytes(of: bits) { bytes.append(contentsOf: $0) }
       }
       data = bytes
