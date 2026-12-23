@@ -246,6 +246,7 @@ struct GalleryVideoTests {
     for other in fixture.clips.dropFirst().prefix(5) { #expect(await fixture.video(busy, other).status == 202) }
 
     let hold = DispatchSemaphore(value: 0)
+    defer { hold.signal() }
     nonisolated(unsafe) let picture = try CanvasRefineTests.pattern(width: 256, height: 160)
     let (_, macWrite) = try fixture.history.startVideoFile(
       for: clip, in: fixture.project, codec: .hevc, folder: fixture.videos, embedsSettings: true,
@@ -267,12 +268,15 @@ struct GalleryVideoTests {
 
     // Settings embedding off now: the file with settings in it is stale.
     let service = fixture.service(embeds: false)
+    let old = try FileHandle(forReadingFrom: url)
     let stale = await fixture.video(service, clip)
     #expect(stale.status == 202)
     #expect(FileManager.default.fileExists(atPath: url.path), "the old file stays until the new one replaces it")
     let rewritten = try await Self.poll { await fixture.video(service, clip) }
     #expect(rewritten.status == 200 && rewritten.headers["ETag"] == GalleryAPI.videoETag(image: GalleryAPI.imageID(clip.tensorId), imported: false, embedsSettings: false))
     #expect(await ClipVideo.settings(at: url) == nil && rewritten.body != done.body)
+    #expect(try old.readToEnd() == done.body, "a reader of the old file still reads it whole after the rename")
+    try old.close()
     try await Self.expectHEVC(url)
 
     await gates.open("queue")

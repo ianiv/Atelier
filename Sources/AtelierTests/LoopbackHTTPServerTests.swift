@@ -380,8 +380,10 @@ struct LoopbackHTTPServerTests {
     }
     defer { Darwin.close(fd) }
     let deadline = ContinuousClock.now + .seconds(60)
-    while server.remoteConnectionCount == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    while server.remoteConnectionCount == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }
+    let opened = server.remoteConnectionCount > 0
     while server.remoteConnectionCount > 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(opened, "the connection was seen open")
     #expect(server.remoteConnectionCount == 0, "the stalled connection was ended")
   }
 

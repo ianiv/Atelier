@@ -501,20 +501,18 @@ final nonisolated class LoopbackHTTPServer: Sendable {
       let end = min(offset + Self.chunkSize, length)
       guard let chunk = read(offset..<end), chunk.count == end - offset else { return connection.cancel() }
       let isLast = end == length
-      let taken = Mutex(false)
-      DispatchQueue.global().asyncAfter(deadline: .now() + sendTimeout) { [connection] in
-        if !taken.withLock({ $0 }) { connection.cancel() }
-      }
+      let stalled = DispatchWorkItem { [connection] in connection.cancel() }
+      DispatchQueue.global().asyncAfter(deadline: .now() + sendTimeout, execute: stalled)
       if isLast, next == nil {
         return connection.send(
           content: chunk, contentContext: .finalMessage, isComplete: true,
           completion: .contentProcessed { [connection] _ in
-            taken.withLock { $0 = true }
+            stalled.cancel()
             connection.cancel()
           })
       }
       connection.send(content: chunk, completion: .contentProcessed { [self] error in
-        taken.withLock { $0 = true }
+        stalled.cancel()
         if error != nil { return connection.cancel() }
         if isLast { next?() } else { sendBody(length: length, from: end, read: read, then: next) }
       })
