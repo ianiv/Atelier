@@ -1932,7 +1932,7 @@ final class HistoryStore {
           audioSampleRate: audio?.sampleRate ?? 0, codec: codec, metadata: metadata)
         // Renamed over the old one, so the path is never missing: a player that has the old file
         // open keeps it, and anyone looking finds one or the other whole.
-        guard Darwin.rename(partial.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        guard Darwin.rename(partial.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
       } catch {
         try? FileManager.default.removeItem(at: partial)
         throw error
@@ -2030,7 +2030,8 @@ final class HistoryStore {
     }
   }
 
-  /// Drops what the clip cache can't use at launch: videos cut off by a quit or a crash, videos in
+  /// Drops what the clip cache can't use at launch: videos cut off by a quit or a crash (written
+  /// before this process started: the gallery may already be writing one of its own), videos in
   /// a codec no longer chosen, and videos of projects that are gone or renamed. HEVC ones stay
   /// whatever the codec chosen: the gallery app's videos are always HEVC.
   @concurrent nonisolated static func pruneClipCache(keepingProject current: String) async {
@@ -2038,12 +2039,15 @@ final class HistoryStore {
     pruneClipCache(in: clipCache, projects: projects, codecs: [.current, .hevc])
   }
 
-  nonisolated static func pruneClipCache(in folder: URL, projects: Set<String>, codecs: Set<VideoCodec>) {
+  nonisolated static func pruneClipCache(
+    in folder: URL, projects: Set<String>, codecs: Set<VideoCodec>, partialsBefore started: Date = processStart
+  ) {
     let fileManager = FileManager.default
     for file in (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? [] {
       let url = folder.appendingPathComponent(file)
       if file.hasSuffix("." + partialExtension) {
-        try? fileManager.removeItem(at: url)
+        let written = (try? fileManager.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
+        if let written, written < started { try? fileManager.removeItem(at: url) }
         continue
       }
       guard let (project, fileCodec) = clipFileParts(file) else { continue }
@@ -2052,6 +2056,16 @@ final class HistoryStore {
       }
     }
   }
+
+  /// When this process started, from the kernel's record of it.
+  nonisolated static let processStart: Date = {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.size
+    var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+    guard sysctl(&name, 4, &info, &size, nil, 0) == 0 else { return Date() }
+    let start = info.kp_proc.p_starttime
+    return Date(timeIntervalSince1970: TimeInterval(start.tv_sec) + TimeInterval(start.tv_usec) / 1_000_000)
+  }()
 
   /// What an exported video says about itself, when it carries its settings
   /// (`startVideoFile`'s `embedsSettings`): Draw Things' summary as its description, the sidecar

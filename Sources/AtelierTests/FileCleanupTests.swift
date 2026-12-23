@@ -72,9 +72,21 @@ struct ClipCacheTests {
       ] {
         touch(clips.appending(path: name))
       }
-      HistoryStore.pruneClipCache(in: clips, projects: ["My-Project"], codecs: [.h264])
+      HistoryStore.pruneClipCache(in: clips, projects: ["My-Project"], codecs: [.h264], partialsBefore: Date().addingTimeInterval(60))
       #expect(names(clips) == ["My-Project-1-2-h264.mp4", "notes.txt", "odd-name.mp4"])
     }
+  }
+
+  /// A half-written video from before this launch goes; one being written since (the gallery's,
+  /// started as Atelier opened) stays.
+  @Test func pruningKeepsPartialsWrittenSinceLaunch() {
+    withTestFolder { clips in
+      touch(clips.appending(path: "My-Project-1-2-hevc.partial.mp4"), age: 3600)
+      touch(clips.appending(path: "My-Project-3-4-hevc.partial.mp4"))
+      HistoryStore.pruneClipCache(in: clips, projects: ["My-Project"], codecs: [.hevc], partialsBefore: Date().addingTimeInterval(-60))
+      #expect(names(clips) == ["My-Project-3-4-hevc.partial.mp4"])
+    }
+    #expect(HistoryStore.processStart <= Date() && HistoryStore.processStart > Date().addingTimeInterval(-24 * 3600))
   }
 
   /// HEVC videos are the gallery app's, kept whatever codec the Mac uses.
@@ -83,7 +95,7 @@ struct ClipCacheTests {
       for name in ["My-Project-1-2-h264.mp4", "My-Project-1-2-hevc.mp4", "Gone-1-2-hevc.mp4", "My-Project-3-4-hevc.partial.mp4"] {
         touch(clips.appending(path: name))
       }
-      HistoryStore.pruneClipCache(in: clips, projects: ["My-Project"], codecs: [.h264, .hevc])
+      HistoryStore.pruneClipCache(in: clips, projects: ["My-Project"], codecs: [.h264, .hevc], partialsBefore: Date().addingTimeInterval(60))
       #expect(names(clips) == ["My-Project-1-2-h264.mp4", "My-Project-1-2-hevc.mp4"])
       HistoryStore.pruneClipCache(in: clips, projects: ["My-Project"], codecs: [.hevc])
       #expect(names(clips) == ["My-Project-1-2-hevc.mp4"])
