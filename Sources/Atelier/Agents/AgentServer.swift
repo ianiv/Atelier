@@ -838,7 +838,12 @@ final class AgentServer {
   ) {
     let isHead = request.method == "HEAD"
     func send(_ response: GalleryService.Response) {
-      responder.send(status: response.status, contentType: response.contentType, headers: response.headers, body: response.body, omitBody: isHead)
+      if let file = response.file {
+        responder.send(
+          status: response.status, contentType: response.contentType, headers: response.headers, file: file.handle, length: file.length, omitBody: isHead)
+      } else {
+        responder.send(status: response.status, contentType: response.contentType, headers: response.headers, body: response.body, omitBody: isHead)
+      }
     }
     guard galleryEnabled else { return send(.failure(.notFound)) }
     let isRemote = !AgentAuth.isLoopback(request.peer)
