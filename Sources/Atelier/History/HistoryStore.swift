@@ -463,7 +463,7 @@ final class HistoryStore {
     // into this project then finds it under its new name (`CreateModel.project(for:)`).
     try await (whileNotSaving ?? { try await $0() }) { [self] in
       // Clip videos still being written would land under the old name.
-      for write in videoFiles.values {
+      for write in videoWrites(ofProject: oldName) {
         _ = try? await write.value
       }
       // A switch (yours, an agent's, a delete's) or another rename came meanwhile: renaming now
@@ -485,7 +485,7 @@ final class HistoryStore {
       }
       project = Project(url: target)
       // And any started while the workspace closed.
-      for write in videoFiles.values {
+      for write in videoWrites(ofProject: oldName) {
         _ = try? await write.value
       }
       Self.renameClipFiles(from: oldName, to: name)
@@ -1888,22 +1888,30 @@ final class HistoryStore {
     videoFiles[url]
   }
 
+  /// The writes still going of the videos of the project called `name`, not another's (the
+  /// gallery's, say), which a rename needn't wait for.
+  private func videoWrites(ofProject name: String) -> [Task<URL, Error>] {
+    videoFiles.filter { Self.clipFileParts($0.key.lastPathComponent)?.project == name }.map(\.value)
+  }
+
   /// The clip's video and, unless it's there already, the write making it: one already going, or
   /// one started now and registered before this returns, so callers asking at once (and the player,
   /// `videoFileBeingWritten`) share it. A generated clip only: an imported video has its own file.
   /// `frames`, when given, supplies the clip's images instead of reading them from the project.
   /// `progress` hears the share of frames handed to the encoder (0 up to just under 1) of a write
-  /// started here; one joined doesn't report to it.
+  /// started here; one joined doesn't report to it. `replacing` writes it again even when it's
+  /// there (one whose settings metadata Settings no longer wants), and `embedsSettings` says
+  /// whether it carries them (Settings ▸ Images unless given).
   func startVideoFile(
-    for item: HistoryItem, in project: Project? = nil, codec: VideoCodec = .current, folder: URL = clipCache,
-    frames: (@Sendable (Int) -> CGImage?)?, progress: (@Sendable (Double) -> Void)? = nil
+    for item: HistoryItem, in project: Project? = nil, codec: VideoCodec = .current, folder: URL = clipCache, replacing: Bool = false,
+    embedsSettings: Bool = AppSettings.embedsSettings, frames: (@Sendable (Int) -> CGImage?)?, progress: (@Sendable (Double) -> Void)? = nil
   ) throws -> (url: URL, write: Task<URL, Error>?) {
     guard let clip = item.clip, clip.media == nil else { throw ClipVideoError.noFrames }
     let project = project ?? self.project
     let url = Self.clipVideoURL(of: clip, tensorId: item.tensorId, project: project.name, codec: codec, in: folder)
-    if Self.isCurrent(url, project: project.url) { return (url, nil) }
+    if !replacing, Self.isCurrent(url, project: project.url) { return (url, nil) }
     if let pending = videoFiles[url] { return (url, pending) }
-    let metadata = videoMetadata(item)
+    let metadata = embedsSettings ? videoMetadata(item) : nil
     let audioId = clip.audioId
     let sampleRate = RemoteModelTraits.audioSampleRate(of: item.sidecar.model)
     let count = clip.frames.count
@@ -1922,8 +1930,9 @@ final class HistoryStore {
           },
           framesPerSecond: clip.framesPerSecond, audio: audio?.samples,
           audioSampleRate: audio?.sampleRate ?? 0, codec: codec, metadata: metadata)
-        try? FileManager.default.removeItem(at: url)
-        try FileManager.default.moveItem(at: partial, to: url)
+        // Renamed over the old one, so the path is never missing: a player that has the old file
+        // open keeps it, and anyone looking finds one or the other whole.
+        guard Darwin.rename(partial.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
       } catch {
         try? FileManager.default.removeItem(at: partial)
         throw error
@@ -2022,13 +2031,14 @@ final class HistoryStore {
   }
 
   /// Drops what the clip cache can't use at launch: videos cut off by a quit or a crash, videos in
-  /// a codec no longer chosen, and videos of projects that are gone or renamed.
+  /// a codec no longer chosen, and videos of projects that are gone or renamed. HEVC ones stay
+  /// whatever the codec chosen: the gallery app's videos are always HEVC.
   @concurrent nonisolated static func pruneClipCache(keepingProject current: String) async {
     let projects = Set(scanProjectNames() + [current])
-    pruneClipCache(in: clipCache, projects: projects, codec: .current)
+    pruneClipCache(in: clipCache, projects: projects, codecs: [.current, .hevc])
   }
 
-  nonisolated static func pruneClipCache(in folder: URL, projects: Set<String>, codec: VideoCodec) {
+  nonisolated static func pruneClipCache(in folder: URL, projects: Set<String>, codecs: Set<VideoCodec>) {
     let fileManager = FileManager.default
     for file in (try? fileManager.contentsOfDirectory(atPath: folder.path)) ?? [] {
       let url = folder.appendingPathComponent(file)
@@ -2037,16 +2047,16 @@ final class HistoryStore {
         continue
       }
       guard let (project, fileCodec) = clipFileParts(file) else { continue }
-      if fileCodec != codec || !projects.contains(project) {
+      if !codecs.contains(fileCodec) || !projects.contains(project) {
         try? fileManager.removeItem(at: url)
       }
     }
   }
 
-  /// What an exported video says about itself: Draw Things' summary as its description, the
-  /// sidecar as its comment (unless Settings turns embedding off).
+  /// What an exported video says about itself, when it carries its settings
+  /// (`startVideoFile`'s `embedsSettings`): Draw Things' summary as its description, the sidecar
+  /// as its comment.
   private func videoMetadata(_ item: HistoryItem) -> ClipVideo.Metadata? {
-    guard AppSettings.embedsSettings else { return nil }
     let properties = ImageMetadata.properties(for: item.sidecar)
     let tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
     let description = tiff?[kCGImagePropertyTIFFImageDescription] as? String ?? item.sidecar.prompt

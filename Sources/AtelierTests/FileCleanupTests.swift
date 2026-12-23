@@ -72,8 +72,21 @@ struct ClipCacheTests {
       ] {
         touch(clips.appending(path: name))
       }
-      HistoryStore.pruneClipCache(in: clips, projects: ["My-Project"], codec: .h264)
+      HistoryStore.pruneClipCache(in: clips, projects: ["My-Project"], codecs: [.h264])
       #expect(names(clips) == ["My-Project-1-2-h264.mp4", "notes.txt", "odd-name.mp4"])
+    }
+  }
+
+  /// HEVC videos are the gallery app's, kept whatever codec the Mac uses.
+  @Test func pruningKeepsTheGallerysHEVC() {
+    withTestFolder { clips in
+      for name in ["My-Project-1-2-h264.mp4", "My-Project-1-2-hevc.mp4", "Gone-1-2-hevc.mp4", "My-Project-3-4-hevc.partial.mp4"] {
+        touch(clips.appending(path: name))
+      }
+      HistoryStore.pruneClipCache(in: clips, projects: ["My-Project"], codecs: [.h264, .hevc])
+      #expect(names(clips) == ["My-Project-1-2-h264.mp4", "My-Project-1-2-hevc.mp4"])
+      HistoryStore.pruneClipCache(in: clips, projects: ["My-Project"], codecs: [.hevc])
+      #expect(names(clips) == ["My-Project-1-2-hevc.mp4"])
     }
   }
 
