@@ -516,10 +516,13 @@ extension Automation {
       model.canvasMode = .generate
       await model.flushEntries()
     }
-    /// The last run took the clip's prompt, and follows an entry holding its board.
-    @MainActor func ranWithClip() -> Bool {
-      let made = model.lastSavedStep.flatMap { history.item($0) }
-      return made?.sidecar.prompt == "the clip's prompt" && made?.sidecar.seed == 77 && made?.sidecar.steps == settings.steps + 1
+    /// The image of the last run saved, which a rename or a renumbered step leaves as it is.
+    @MainActor func lastSaved() -> Int64? { model.lastSavedStep.flatMap { history.item($0) }?.tensorId }
+    /// A run was saved since `before` (`lastSaved`) that took the clip's prompt, and follows an
+    /// entry holding its board.
+    @MainActor func ranWithClip(since before: Int64?) -> Bool {
+      let made = lastSaved().flatMap { history.item(tensorId: $0) }
+      return made?.tensorId != before && made?.sidecar.prompt == "the clip's prompt" && made?.sidecar.seed == 77 && made?.sidecar.steps == settings.steps + 1
         && made.flatMap { history.inputEntry(of: $0) }?.entryMoodboard.map(\.weight) == [0.25]
     }
     /// Keeps the project's tensors busy, as saving a run's long clip does, so a moodboard read from
@@ -569,6 +572,7 @@ extension Automation {
 
     // Without its model, while a run is going (held as its result is written out).
     await reset()
+    var before = lastSaved()
     let hold = StageHold(model, at: .writingOutput)
     model.generate()
     let held = await ran { hold.isReached }
@@ -603,11 +607,12 @@ extension Automation {
       "the clip stays on the canvas, Random as it was, and Generate is back")
     hold.release()
     check(await ran { model.queue.isEmpty && !model.isBusy }, "both runs end")
-    check(ranWithClip(), "the run follows a Moodboard entry holding the clip's board")
+    check(ranWithClip(since: before), "the run follows a Moodboard entry holding the clip's board")
 
     // The project renamed while Generate waits.
     let name = history.project.name, otherName = name + "-other"
     await reset()
+    before = lastSaved()
     if let save = await busyProject() {
       model.loadSettings(of: missing, undoManager: nil)
       model.generate()
@@ -616,7 +621,7 @@ extension Automation {
         _ = try await history.renameCurrent(to: name + "-renamed")
         _ = await ran { !model.waitsForEntries && model.queue.isEmpty && !model.isBusy }
         check(
-          waiting && history.project.name == name + "-renamed" && ranWithClip(),
+          waiting && history.project.name == name + "-renamed" && ranWithClip(since: before),
           "Generate waiting for the clip's moodboard through a rename runs with it, in the renamed project (\(model.statusNote ?? "no note"))")
         _ = try await history.renameCurrent(to: name)
       } catch {
@@ -665,6 +670,7 @@ extension Automation {
     let tools = AgentTools(create: model, presets: presets)
     if let save = await busyProject() {
       model.moodboard.add(mood)
+      before = lastSaved()
       let call = Task { _ = try await tools.call("generate", arguments: ["use_app_settings": true, "use_canvas": true, "include_image": false]) { _ in } }
       try? await Task.sleep(for: .milliseconds(500))
       model.loadSettings(of: missing, undoManager: nil)
@@ -672,7 +678,7 @@ extension Automation {
       do {
         try await call.value
         check(
-          waiting && ranWithClip(),
+          waiting && ranWithClip(since: before),
           "an agent's use_canvas run waits for a clip's settings loaded while it writes its entries, and runs with their board (\(model.lastSavedStep.flatMap { history.item($0) }.flatMap { history.inputEntry(of: $0) }?.entryMoodboard.map(\.weight) ?? []))")
       } catch {
         check(false, "the agent's run with a clip's settings loaded meanwhile (\(error.localizedDescription))")
