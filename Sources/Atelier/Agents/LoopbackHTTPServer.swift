@@ -59,6 +59,8 @@ final nonisolated class LoopbackHTTPServer: Sendable {
   /// Open connections from other devices, closed when the server stops: what an old listener let
   /// in mustn't outlive it.
   private let remoteConnections = Mutex<[ObjectIdentifier: NWConnection]>([:])
+  /// Connections from other devices open now.
+  var remoteConnectionCount: Int { remoteConnections.withLock { $0.count } }
   private let queue = DispatchQueue(label: "Atelier.LoopbackHTTPServer")
   private let listeners = Mutex<[NWListener]>([])
   private let isStopped = Mutex(false)
@@ -71,6 +73,9 @@ final nonisolated class LoopbackHTTPServer: Sendable {
   static let maxBodySize = 64 << 20
   /// How long a kept-alive connection may wait for its next request.
   let idleTimeout: TimeInterval
+  /// How long a piece of a large body may wait to be taken before the connection is given up:
+  /// a client that stops reading would otherwise hold its answer (and the file) for good.
+  let sendTimeout: TimeInterval
   /// Requests one connection may make before it's closed, so none is held for good.
   static let maxRequestsPerConnection = 1000
 
@@ -80,10 +85,11 @@ final nonisolated class LoopbackHTTPServer: Sendable {
 
   init(
     port: UInt16, binding: Binding = .loopback, tls: AgentTLSIdentity? = nil, headCheck: HeadCheck? = nil,
-    idleTimeout: TimeInterval = 30, handler: @escaping Handler
+    idleTimeout: TimeInterval = 30, sendTimeout: TimeInterval = 60, handler: @escaping Handler
   ) {
     self.port = port
     self.idleTimeout = idleTimeout
+    self.sendTimeout = sendTimeout
     self.binding = binding
     self.tls = tls
     self.headCheck = headCheck
@@ -286,7 +292,7 @@ final nonisolated class LoopbackHTTPServer: Sendable {
           self.awaitNext(on: connection, peer: peer, buffer: rest, served: served + 1)
         }
       }
-      let responder = Responder(connection: connection, next: next, idleTimeout: idleTimeout)
+      let responder = Responder(connection: connection, next: next, idleTimeout: idleTimeout, sendTimeout: sendTimeout)
       if next == nil { watchForClose(connection, responder: responder) }
       handler(request, responder)
     case .tooLarge:
@@ -413,10 +419,12 @@ final nonisolated class LoopbackHTTPServer: Sendable {
     private let connection: NWConnection
     private let state: Mutex<State>
     private let idleTimeout: TimeInterval
+    private let sendTimeout: TimeInterval
 
-    fileprivate init(connection: NWConnection, next: (@Sendable () -> Void)? = nil, idleTimeout: TimeInterval = 0) {
+    fileprivate init(connection: NWConnection, next: (@Sendable () -> Void)? = nil, idleTimeout: TimeInterval = 0, sendTimeout: TimeInterval = 60) {
       self.connection = connection
       self.idleTimeout = idleTimeout
+      self.sendTimeout = sendTimeout
       state = Mutex(State(next: next))
     }
 
@@ -440,14 +448,74 @@ final nonisolated class LoopbackHTTPServer: Sendable {
       handler?()
     }
 
+    /// Bodies past this go out a piece at a time, each once the one before has been taken, so a
+    /// large one (a memory-mapped video, a file) is never copied whole, and it's read on the
+    /// connection's queue rather than the caller's (the main actor's, for the gallery).
+    static let chunkSize = 1 << 20
+
     /// The whole response. `omitBody` answers a HEAD: the headers `body` would have, without it.
     func send(status: Int, contentType: String? = nil, headers: [String: String] = [:], body: Data, omitBody: Bool = false) {
+      let head = makeHead(status: status, contentType: contentType, headers: headers, length: status == 304 ? nil : body.count)
+      let payload = omitBody || status == 304 ? Data() : body
+      guard payload.count > Self.chunkSize else { return write(head + payload, final: true) }
+      sendLarge(head: head, length: payload.count) { range in
+        payload[(payload.startIndex + range.lowerBound)..<(payload.startIndex + range.upperBound)]
+      }
+    }
+
+    /// The whole response, its body the `length` bytes of `file` from where it stands, read a
+    /// chunk at a time as they're sent (a video on a volume that can't be memory-mapped needn't
+    /// fit in memory). A file shorter than that ends the connection.
+    func send(status: Int, contentType: String? = nil, headers: [String: String] = [:], file: FileHandle, length: Int, omitBody: Bool = false) {
+      let head = makeHead(status: status, contentType: contentType, headers: headers, length: length)
+      guard !omitBody, length > 0 else { return write(head, final: true) }
+      sendLarge(head: head, length: length) { range in try? file.read(upToCount: range.count) }
+    }
+
+    private func makeHead(status: Int, contentType: String?, headers: [String: String], length: Int?) -> Data {
       var all = headers
       if let contentType { all["Content-Type"] = contentType }
       // A 304 has no body, whatever its length would be.
-      if status != 304 { all["Content-Length"] = String(body.count) }
+      if let length { all["Content-Length"] = String(length) }
       let keepAlive = state.withLock { $0.next != nil }
-      write(Self.head(status: status, headers: all, keepAlive: keepAlive ? idleTimeout : nil) + (omitBody || status == 304 ? Data() : body), final: true)
+      return Self.head(status: status, headers: all, keepAlive: keepAlive ? idleTimeout : nil)
+    }
+
+    /// `head`, then `length` bytes of body from `read`, which is asked for each chunk in order.
+    private func sendLarge(head: Data, length: Int, read: @escaping @Sendable (Range<Int>) -> Data?) {
+      let (proceed, next) = state.withLock { state -> (Bool, (@Sendable () -> Void)?) in
+        guard !state.isClosed else { return (false, nil) }
+        state.isClosed = true
+        return (true, state.next)
+      }
+      guard proceed else { return }
+      connection.send(content: head, completion: .contentProcessed { [self] error in
+        if error != nil { return connection.cancel() }
+        sendBody(length: length, from: 0, read: read, then: next)
+      })
+    }
+
+    /// The body from `offset` on, a chunk at a time; then the connection's next request (`next`),
+    /// or its end. A chunk not taken within `sendTimeout` ends the connection.
+    private func sendBody(length: Int, from offset: Int, read: @escaping @Sendable (Range<Int>) -> Data?, then next: (@Sendable () -> Void)?) {
+      let end = min(offset + Self.chunkSize, length)
+      guard let chunk = read(offset..<end), chunk.count == end - offset else { return connection.cancel() }
+      let isLast = end == length
+      let stalled = DispatchWorkItem { [connection] in connection.cancel() }
+      DispatchQueue.global().asyncAfter(deadline: .now() + sendTimeout, execute: stalled)
+      if isLast, next == nil {
+        return connection.send(
+          content: chunk, contentContext: .finalMessage, isComplete: true,
+          completion: .contentProcessed { [connection] _ in
+            stalled.cancel()
+            connection.cancel()
+          })
+      }
+      connection.send(content: chunk, completion: .contentProcessed { [self] error in
+        stalled.cancel()
+        if error != nil { return connection.cancel() }
+        if isLast { next?() } else { sendBody(length: length, from: end, read: read, then: next) }
+      })
     }
 
     /// An event stream has no length, so its end is the connection's.

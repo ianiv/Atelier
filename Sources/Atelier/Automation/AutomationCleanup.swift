@@ -83,7 +83,7 @@ extension Automation {
       ] {
         touch(clips.appending(path: name))
       }
-      HistoryStore.pruneClipCache(in: clips, projects: ["Kept-Name"], codec: .h264)
+      HistoryStore.pruneClipCache(in: clips, projects: ["Kept-Name"], codecs: [.h264], partialsBefore: Date().addingTimeInterval(60))
       check(
         names(clips) == ["Kept-Name-1-2-h264.mp4", "notes.txt"],
         "the clip cache keeps the current codec of existing projects (\(names(clips).sorted()))")

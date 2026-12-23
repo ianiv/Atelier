@@ -1,8 +1,10 @@
 #if os(macOS)
 import Foundation
+import Synchronization
 
-/// Answers the gallery API's routes (`GalleryAPI`) from the projects on this Mac: reads, and star
-/// ratings, written through `HistoryStore.setRating(_:tensorId:in:)` like the Mac's own.
+/// Answers the gallery API's routes (`GalleryAPI`) from the projects on this Mac: reads, videos
+/// (`video`), and star ratings, written through `HistoryStore.setRating(_:tensorId:in:)` like the
+/// Mac's own.
 ///
 /// Every project is opened through `HistoryStore.project(named:)`, never `Project(url:)`: that's the
 /// instance a rename, a delete or Compact Project closes, so a project held here can't outlive its
@@ -18,6 +20,26 @@ import Foundation
 final class GalleryService {
   private let history: HistoryStore
   private let renders = GalleryRenderLimiter(maxRunning: 2, maxWaiting: 8)
+  private let videos = GalleryVideoEncodes(maxRunning: 1, maxWaiting: 4)
+  /// Where generated clips' videos are cached: the Mac's own folder, so the player, exports and
+  /// the gallery share one HEVC file.
+  private let videoFolder: URL
+  private let encodeVideo: VideoEncoder
+  private let embedsSettings: () -> Bool
+
+  /// What a gallery encode is asked for: a file there already is `replacing`'s to write over
+  /// (it carries settings Settings no longer wants, or lacks them), and whether it carries the
+  /// clip's settings.
+  nonisolated struct VideoEncode: Sendable {
+    var replacing: Bool
+    var embedsSettings: Bool
+  }
+
+  /// Writes a generated clip's HEVC video into `videoFolder`, reporting the share done (nil: it
+  /// can't tell).
+  typealias VideoEncoder = @MainActor (
+    _ item: HistoryItem, _ project: Project, _ encode: VideoEncode, _ progress: @escaping @Sendable (Double?) -> Void
+  ) async throws -> Void
 
   static let heldLimit = 3
   static let idleRelease: Duration = .seconds(120)
@@ -40,8 +62,29 @@ final class GalleryService {
   private var scanned: (names: [String], at: ContinuousClock.Instant)?
   static let namesLifetime: Duration = .seconds(1)
 
-  init(history: HistoryStore) {
+  /// `videoFolder`, `encodeVideo` and `embedsSettings` are for the tests: by default the Mac's
+  /// clip cache, `HistoryStore.startVideoFile` and Settings ▸ Images.
+  init(
+    history: HistoryStore, videoFolder: URL = HistoryStore.clipCache, embedsSettings: @escaping () -> Bool = { AppSettings.embedsSettings },
+    encodeVideo: VideoEncoder? = nil
+  ) {
     self.history = history
+    self.videoFolder = videoFolder
+    self.embedsSettings = embedsSettings
+    self.encodeVideo = encodeVideo ?? { item, project, encode, progress in
+      // One the Mac started while this waited its turn is joined, though it can't be followed.
+      if let clip = item.clip,
+         let pending = history.videoFileWrite(at: HistoryStore.clipVideoURL(of: clip, tensorId: item.tensorId, project: project.name, codec: .hevc, in: videoFolder))
+      {
+        progress(nil)
+        _ = try await pending.value
+        return
+      }
+      let (_, write) = try history.startVideoFile(
+        for: item, in: project, codec: .hevc, folder: videoFolder, replacing: encode.replacing, embedsSettings: encode.embedsSettings, frames: nil,
+        progress: { progress($0) })
+      _ = try await write?.value
+    }
   }
 
   isolated deinit {
@@ -82,6 +125,9 @@ final class GalleryService {
     var contentType: String?
     var headers: [String: String] = [:]
     var body = Data()
+    /// A body read from a file as it's sent, in place of `body`: an imported video, which may be
+    /// on a volume that can't be memory-mapped. Its `length` bytes from where it stands.
+    var file: (handle: FileHandle, length: Int)?
 
     static func json(_ value: some Encodable, status: Int = 200) -> Response {
       encoded(GalleryAPI.json(value), status: status)
@@ -153,6 +199,8 @@ final class GalleryService {
         guard let data else { throw GalleryAPI.Failure.internalError }
         headers["Content-Disposition"] = GalleryAPI.contentDisposition(fileName: "\(project.name) \(item.id.logicalTime)-\(item.sidecar.seed).png")
         return Response(contentType: "image/png", headers: headers, body: data)
+      case .video(let projectID, let imageID):
+        return try await video(projectID, imageID, ifNoneMatch: ifNoneMatch)
       }
     } catch let failure as GalleryAPI.Failure {
       return .failure(failure)
@@ -269,6 +317,83 @@ final class GalleryService {
     list.stamp == listed && list.newest == newest ? written : nil
   }
 
+  // MARK: - Videos
+
+  /// A clip's video, whole: an imported video's own file, a generated clip's HEVC MP4 from the
+  /// clip cache. One not there yet is encoded in the background (`videos`) while the app polls:
+  /// each request answers at once, 202 with the encode's progress until the file is there, so
+  /// nothing waits here and no request is held open for the length of an encode. One the Mac is
+  /// writing already is joined at once, without waiting its turn. The first request after a
+  /// failed encode hears of it (500); the next starts another.
+  private func video(_ projectID: String, _ imageID: String, ifNoneMatch: String?) async throws(GalleryAPI.Failure) -> Response {
+    let project = try await project(id: projectID)
+    // The encode would read the project while it's still loading for History.
+    if project === history.project, !history.isLoaded { throw .loading }
+    let (item, _) = try await image(imageID, in: project)
+    guard let clip = item.clip else { throw .notAVideo }
+    let embeds = embedsSettings()
+    let etag = GalleryAPI.videoETag(image: imageID, imported: clip.media != nil, embedsSettings: embeds)
+    var headers = ["ETag": etag, "Cache-Control": GalleryAPI.immutable]
+    if GalleryAPI.matches(ifNoneMatch: ifNoneMatch, etag: etag) { return Response(status: 304, headers: headers) }
+    headers["Content-Disposition"] = GalleryAPI.contentDisposition(
+      fileName: "\(project.name) \(item.id.logicalTime)-\(item.sidecar.seed).\(item.videoExtension)")
+    let contentType = GalleryAPI.videoContentType(fileExtension: item.videoExtension)
+
+    if let media = clip.media {
+      guard let url = project.mediaURL(media), let file = await Self.open(url) else { throw .videoFailed("The imported file is missing.") }
+      return Response(contentType: contentType, headers: headers, file: file)
+    }
+    let url = HistoryStore.clipVideoURL(of: clip, tensorId: item.tensorId, project: project.name, codec: .hevc, in: videoFolder)
+    let key = url.path
+    if let progress = videos.progress(of: key) { return Self.preparing(progress) }
+    if let reason = videos.takeFailure(of: key) { throw .videoFailed(reason) }
+    let started: GalleryVideoEncodes.Start
+    if let pending = history.videoFileWrite(at: url) {
+      started = videos.start(key, waitsItsTurn: false) { _ in _ = try await pending.value }
+    } else {
+      let cached = await Self.cachedVideo(at: url, project: project.url, embedsSettings: embeds)
+      if case .ready(let data) = cached { return Response(contentType: contentType, headers: headers, body: data) }
+      let encode = encodeVideo
+      let options = VideoEncode(replacing: cached == .stale, embedsSettings: embeds)
+      started = videos.start(key) { progress in
+        try await encode(item, project, options) { progress.set($0) }
+      }
+    }
+    switch started {
+    case .preparing(let progress): return Self.preparing(progress)
+    case .failed(let reason): throw .videoFailed(reason)
+    case .busy: throw .videosBusy
+    }
+  }
+
+  private static func preparing(_ progress: GalleryVideoEncodes.Progress) -> Response {
+    var response = Response.json(GalleryAPI.Preparing(progress: progress.value), status: 202)
+    response.headers["Retry-After"] = String(GalleryAPI.videoRetryAfter)
+    return response
+  }
+
+  nonisolated enum CachedVideo: Sendable, Equatable {
+    /// The file, memory-mapped: it's sent whole without being read into memory first.
+    case ready(Data)
+    /// There, but carrying settings when Settings ▸ Images now says not to, or the other way.
+    case stale
+    case missing
+  }
+
+  /// The clip's cached video, if it's there, newer than its project file (`HistoryStore.isCurrent`)
+  /// and carries its settings as `embedsSettings` says; checked off the main actor.
+  @concurrent nonisolated static func cachedVideo(at url: URL, project: URL, embedsSettings: Bool) async -> CachedVideo {
+    guard HistoryStore.isCurrent(url, project: project) else { return .missing }
+    guard (await ClipVideo.settings(at: url) != nil) == embedsSettings else { return .stale }
+    return (try? Data(contentsOf: url, options: .mappedIfSafe)).map(CachedVideo.ready) ?? .missing
+  }
+
+  /// The file at `url`, open at its start, and its length.
+  @concurrent private nonisolated static func open(_ url: URL) async -> (handle: FileHandle, length: Int)? {
+    guard let handle = try? FileHandle(forReadingFrom: url), let end = try? handle.seekToEnd(), (try? handle.seek(toOffset: 0)) != nil else { return nil }
+    return (handle, Int(end))
+  }
+
   /// The project folder's names, listed again once they're `namesLifetime` old.
   private func projectNames() async -> [String] {
     let now = ContinuousClock.now
@@ -369,6 +494,109 @@ final class GalleryService {
       self.held = self.held.filter { $0.value.project.isOpen && now - $0.value.lastUsed < Self.idleRelease }
       if !self.held.isEmpty { self.scheduleRelease() }
     }
+  }
+}
+
+/// The gallery's clip encodes, which run in the background while the app polls (`GalleryService.video`):
+/// `maxRunning` at once, in the order asked, with `maxWaiting` more queued; past that a new one is
+/// refused (503) rather than queued without end. Asking for a clip already being encoded joins
+/// that encode. A failed encode is remembered until it's been reported once, or `failureLifetime`
+/// has passed.
+final class GalleryVideoEncodes {
+  /// How far an encode is: 0 while it waits its turn, then the share of frames encoded; nil when
+  /// it joined a write it can't follow.
+  final nonisolated class Progress: Sendable {
+    private let state: Mutex<Double?>
+    init(_ value: Double?) { state = Mutex(value) }
+    var value: Double? { state.withLock { $0 } }
+    func set(_ value: Double?) { state.withLock { $0 = value } }
+  }
+
+  enum Start {
+    case preparing(Progress)
+    /// The last encode failed, and hadn't been reported yet: reported now, and forgotten.
+    case failed(String)
+    case busy
+  }
+
+  static let failureLifetime: Duration = .seconds(300)
+
+  private let maxRunning: Int
+  private let maxWaiting: Int
+  private var encodes: [String: Progress] = [:]
+  /// Encodes that take a turn (running or waiting), which `maxRunning + maxWaiting` limits.
+  private var queued = 0
+  private var failures: [String: (reason: String, at: ContinuousClock.Instant)] = [:]
+  private var running = 0
+  private var waiting: [CheckedContinuation<Void, Never>] = []
+
+  init(maxRunning: Int, maxWaiting: Int) {
+    self.maxRunning = maxRunning
+    self.maxWaiting = maxWaiting
+  }
+
+  /// Encodes running or waiting.
+  var count: Int { encodes.count }
+
+  /// Failures not yet reported.
+  var failureCount: Int { failures.count }
+
+  /// The encode of `key` running or waiting, if there is one.
+  func progress(of key: String) -> Progress? {
+    encodes[key]
+  }
+
+  /// Why the last encode of `key` failed, once: asking again starts another.
+  func takeFailure(of key: String) -> String? {
+    forgetOldFailures()
+    return failures.removeValue(forKey: key)?.reason
+  }
+
+  /// Starts encoding `key` with `work`, or joins the encode of it already going. A failure since
+  /// the caller last asked (an encode that failed while it looked at the cache) is reported
+  /// rather than started over. `waitsItsTurn` false runs it at once, outside the limits, with no
+  /// progress to tell: for joining a write that's going already.
+  func start(_ key: String, waitsItsTurn: Bool = true, _ work: @escaping @MainActor (Progress) async throws -> Void) -> Start {
+    if let progress = encodes[key] { return .preparing(progress) }
+    if let reason = takeFailure(of: key) { return .failed(reason) }
+    if waitsItsTurn {
+      guard queued < maxRunning + maxWaiting else { return .busy }
+      queued += 1
+    }
+    let progress = Progress(waitsItsTurn ? 0 : nil)
+    encodes[key] = progress
+    Task {
+      if waitsItsTurn { await acquire() }
+      do {
+        try await work(progress)
+      } catch {
+        failures[key] = (error.localizedDescription, ContinuousClock.now)
+      }
+      if waitsItsTurn {
+        release()
+        queued -= 1
+      }
+      encodes[key] = nil
+    }
+    return .preparing(progress)
+  }
+
+  private func forgetOldFailures() {
+    let now = ContinuousClock.now
+    failures = failures.filter { now - $0.value.at < Self.failureLifetime }
+  }
+
+  private func acquire() async {
+    if running < maxRunning {
+      running += 1
+    } else {
+      // The slot is handed over as one finishes, so `running` stays as it is.
+      await withCheckedContinuation { waiting.append($0) }
+    }
+  }
+
+  private func release() {
+    if waiting.isEmpty { running -= 1 } else { waiting.removeFirst().resume() }
   }
 }
 

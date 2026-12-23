@@ -1,4 +1,5 @@
 #if os(macOS)
+import AVFoundation
 import Foundation
 
 /// Settings kept in memory only, for a check's own server. A scratch suite would do, but removing
@@ -444,7 +445,11 @@ extension Automation {
   /// seen in the image and its page), cleared and refused when it's wrong (400, 405, 413, 404),
   /// then a rating in a second project, made for the check beside it and deleted after: one that
   /// isn't current, whose page shows the rating and whose /projects entry still counts its image.
-  /// The image's rating is put back, and Gallery App is off again, afterwards.
+  /// Then videos, in a third project made beside it with a short clip and a still, deleted after:
+  /// the clip's /video answers 202 (preparing) until its encode is done, then 200 video/mp4 that
+  /// AVFoundation plays as HEVC, 304 for its ETag, and a HEAD of the same length; the still is
+  /// 404 not_a_video and a PUT 405. The image's rating is put back, and Gallery App is off again,
+  /// afterwards.
   @MainActor
   static func galleryChecks(
     _ server: AgentServer, history: HistoryStore, lan: String, port: Int, mcpToken: String, project: String?, check: (Bool, String) -> Void
@@ -552,6 +557,84 @@ extension Automation {
         "gallery: /projects still counts its 1 image after the rating (got \(summary?["image_count"].map { "\($0)" } ?? "none"))")
     }
 
+    /// A clip's video from a project made beside `current`, deleted after with its cached videos.
+    func videoChecks(besides current: String, token: String) async {
+      let name = history.availableName("\(current) gallery video")
+      await Project(url: HistoryStore.url(for: name)).close()
+      defer {
+        HistoryStore.removeClipFiles(in: HistoryStore.clipCache, project: name)
+      }
+      if let other = history.project(named: name), other !== history.project, let picture = testImage(width: 256, height: 160),
+         let frame = ImageTensor.tensor(from: picture),
+         let clip = try? await other.appendClip(
+           frames: Array(repeating: frame, count: 12), clip: Project.ClipContent(framesPerSecond: 24), model: "", prompt: "gallery video check",
+           negativePrompt: "", seed: 1, settings: [:], createdAt: Date(), duration: 0),
+         let still = try? await other.append(
+           tensor: frame, model: "", prompt: "gallery video check still", negativePrompt: "", seed: 2, settings: [:], createdAt: Date(), duration: 0,
+           after: clip.clip?.frames.last)
+      {
+        await clipVideoChecks(project: GalleryAPI.projectID(name: name), clip: GalleryAPI.imageID(clip.tensorId), still: GalleryAPI.imageID(still.tensorId), token: token)
+      } else {
+        check(false, "gallery: made a project, \(name), with a clip and a still")
+      }
+      if let trashed = try? await history.delete(name) {
+        let inTrash = trashed.deletingLastPathComponent().appending(path: HistoryStore.url(for: name).lastPathComponent)
+        let sidecars = trashed.standardizedFileURL == inTrash.standardizedFileURL ? ProjectFiles.sidecars(of: inTrash) : []
+        for file in Set([trashed] + sidecars) {
+          try? FileManager.default.removeItem(at: file)
+        }
+      }
+      check(history.project(named: name) == nil, "gallery: \(name) deleted after the check")
+    }
+    func clipVideoChecks(project id: String, clip: String, still: String, token: String) async {
+      let path = "/projects/\(id)/images/\(clip)/video"
+      // The gallery lists the projects folder at most once in `GalleryService.namesLifetime`.
+      var answer = await get("127.0.0.1", path, token: token)
+      let listedBy = ContinuousClock.now + .seconds(3)
+      while answer.status == 404, ContinuousClock.now < listedBy {
+        try? await Task.sleep(for: .milliseconds(100))
+        answer = await get("127.0.0.1", path, token: token)
+      }
+      check(
+        answer.status == 202 && json(answer.body)["status"] as? String == "preparing" && answer.headers["retry-after"] == "1"
+          && answer.headers["cache-control"] == "no-store",
+        "gallery: the clip's first /video 202 preparing, Retry-After 1 (got \(answer.status) \(String(decoding: answer.body, as: UTF8.self)))")
+      var polls = 0
+      let readyBy = ContinuousClock.now + .seconds(180)
+      while answer.status == 202, ContinuousClock.now < readyBy {
+        try? await Task.sleep(for: .seconds(Int(answer.headers["retry-after"] ?? "1") ?? 1))
+        answer = await get("127.0.0.1", path, token: token)
+        polls += 1
+      }
+      check(
+        answer.status == 200 && answer.headers["content-type"] == "video/mp4" && answer.headers["content-length"] == String(answer.body.count)
+          && answer.headers["cache-control"] == GalleryAPI.immutable && answer.headers["content-disposition"]?.hasPrefix("attachment;") == true,
+        "gallery: /video 200 video/mp4 after \(polls) polls, \(answer.body.count) bytes (got \(answer.status))")
+      let file = FileManager.default.temporaryDirectory.appending(path: "atelier-gallery-video-\(UUID()).mp4")
+      defer { try? FileManager.default.removeItem(at: file) }
+      try? answer.body.write(to: file)
+      let asset = AVURLAsset(url: file)
+      let playable = (try? await asset.load(.isPlayable)) ?? false
+      let track = try? await asset.loadTracks(withMediaType: .video).first
+      let formats = (try? await track?.load(.formatDescriptions)) ?? []
+      let codec = formats.first.map { CMFormatDescriptionGetMediaSubType($0) }
+      check(playable && codec == kCMVideoCodecType_HEVC, "gallery: AVFoundation opens the video, HEVC (playable \(playable), codec \(codec.map { String($0) } ?? "none"))")
+      if let etag = answer.headers["etag"] {
+        let again = await get("127.0.0.1", path, token: token, headers: ["If-None-Match": etag])
+        check(again.status == 304 && again.body.isEmpty, "gallery: /video with its ETag \(etag) 304 (got \(again.status))")
+      } else {
+        check(false, "gallery: /video has an ETag")
+      }
+      let head = await get("127.0.0.1", path, token: token, method: "HEAD")
+      check(
+        head.status == 200 && head.body.isEmpty && head.headers["content-length"] == String(answer.body.count),
+        "gallery: HEAD /video 200, Content-Length \(head.headers["content-length"] ?? "-") (got \(head.status))")
+      let notVideo = await get("127.0.0.1", "/projects/\(id)/images/\(still)/video", token: token)
+      check(notVideo.status == 404 && code(notVideo.body) == "not_a_video", "gallery: a still's /video 404 not_a_video (got \(notVideo.status))")
+      let put = await get("127.0.0.1", path, token: token, method: "PUT")
+      check(put.status == 405 && put.headers["allow"] == "GET, HEAD", "gallery: PUT /video 405 Allow: GET, HEAD (got \(put.status))")
+    }
+
     server.galleryEnabled = false
     let off = await get("127.0.0.1", "/info", token: server.ensureGalleryToken())
     check(off.status == 404, "gallery off: /gallery/v1/info 404 (got \(off.status))")
@@ -562,6 +645,7 @@ extension Automation {
     let info = await get("127.0.0.1", "/info", token: token)
     check(info.status == 200 && json(info.body)["api"] as? String == "atelier-gallery", "gallery: 127.0.0.1 /info with its token 200 (got \(info.status))")
     check((json(info.body)["capabilities"] as? [String])?.contains("rating") == true, "gallery: /info capabilities include rating")
+    check((json(info.body)["capabilities"] as? [String])?.contains("video") == true, "gallery: /info capabilities include video")
     let bare = await get("127.0.0.1", "/info", token: nil)
     check(bare.status == 401, "gallery: 127.0.0.1 without a token 401 (got \(bare.status))")
     let mcp = await get("127.0.0.1", "/info", token: mcpToken)
@@ -613,6 +697,7 @@ extension Automation {
       check(goneRating.status == 404 && code(goneRating.body) == "project_not_found", "gallery: rating in an unknown project 404 project_not_found")
       check(gone.status == 404 && (json(gone.body)["error"] as? [String: Any])?["code"] as? String == "project_not_found", "gallery: unknown project 404 project_not_found")
       await otherProjectRatingChecks(besides: project, token: token)
+      await videoChecks(besides: project, token: token)
     }
     server.galleryEnabled = false
   }
