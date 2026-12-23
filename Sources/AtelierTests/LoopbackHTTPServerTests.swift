@@ -10,9 +10,11 @@ import Testing
 struct LoopbackHTTPServerTests {
   /// A server on a free loopback port (the bridge binding takes port 0) running `handler`.
   private static func start(
-    idleTimeout: TimeInterval = 30, headCheck: LoopbackHTTPServer.HeadCheck? = nil, _ handler: @escaping LoopbackHTTPServer.Handler
+    idleTimeout: TimeInterval = 30, sendTimeout: TimeInterval = 60, headCheck: LoopbackHTTPServer.HeadCheck? = nil,
+    _ handler: @escaping LoopbackHTTPServer.Handler
   ) async throws -> (LoopbackHTTPServer, UInt16) {
-    let server = LoopbackHTTPServer(port: 0, binding: .tailnetBridge, headCheck: headCheck, idleTimeout: idleTimeout, handler: handler)
+    let server = LoopbackHTTPServer(
+      port: 0, binding: .tailnetBridge, headCheck: headCheck, idleTimeout: idleTimeout, sendTimeout: sendTimeout, handler: handler)
     let failure = await withCheckedContinuation { continuation in
       let once = Mutex(false)
       server.start { failure in
@@ -327,6 +329,60 @@ struct LoopbackHTTPServerTests {
     #expect(replies.2?.hasSuffix("/next") == true, "the connection is kept after a large answer")
     #expect(replies.3.head.contains("Connection: close") && replies.3.body == body)
     #expect(replies.4, "closed after a large answer that asked to")
+  }
+
+  /// A body read from a file as it's sent (an imported video), whole and in order, then a HEAD of
+  /// it and the next request on the same connection; a file shorter than its stated length ends
+  /// the connection rather than send a short body.
+  @Test func fileBodiesAreReadAsTheyreSent() async throws {
+    let size = LoopbackHTTPServer.Responder.chunkSize * 2 + 777
+    let file = FileManager.default.temporaryDirectory.appending(path: "LoopbackHTTPServerTests-\(UUID().uuidString)")
+    let bytes = Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 13) })
+    try bytes.write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let (server, port) = try await Self.start { request, responder in
+      guard let handle = try? FileHandle(forReadingFrom: file) else { return responder.send(status: 500, body: Data()) }
+      let length = request.path == "/short" ? size + 10 : size
+      responder.send(status: 200, contentType: "video/quicktime", file: handle, length: length, omitBody: request.method == "HEAD")
+    }
+    defer { server.stop() }
+    let replies = await Self.onThread {
+      let fd = Self.connect(port: port)
+      defer { Darwin.close(fd) }
+      Self.send(fd, "GET /file HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      let whole = Self.readLargeResponse(fd, bodyLength: size)
+      Self.send(fd, "HEAD /file HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      let head = Self.readResponse(fd, bodyless: true)
+      Self.send(fd, "GET /short HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      let short = Self.readLargeResponse(fd, bodyLength: size + 10)
+      return (whole, head, short, Self.isClosed(fd))
+    }
+    #expect(replies.0.head.contains("Content-Length: \(size)") && replies.0.head.contains("Content-Type: video/quicktime"))
+    #expect(replies.0.body == bytes)
+    #expect(replies.1?.contains("Content-Length: \(size)") == true && replies.1?.hasSuffix("\r\n\r\n") == true, "a HEAD has the length but no body")
+    #expect(replies.2.body.count < size + 10 && replies.3, "a short file ends the connection")
+  }
+
+  /// A client that stops reading part way through a large body is given up after `sendTimeout`,
+  /// rather than holding its answer for good. (The bridge's connections count as another
+  /// device's, so the server keeps track of them.)
+  @Test func aStalledClientIsGivenUp() async throws {
+    let body = Data(count: 64 << 20)
+    let (server, port) = try await Self.start(sendTimeout: 0.3) { _, responder in
+      responder.send(status: 200, contentType: "video/mp4", body: body)
+    }
+    defer { server.stop() }
+    // Never reads: the server's writes back up until a chunk waits past the timeout.
+    let fd = await Self.onThread {
+      let fd = Self.connect(port: port)
+      Self.send(fd, "GET /big HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+      return fd
+    }
+    defer { Darwin.close(fd) }
+    let deadline = ContinuousClock.now + .seconds(60)
+    while server.remoteConnectionCount == 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    while server.remoteConnectionCount > 0, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
+    #expect(server.remoteConnectionCount == 0, "the stalled connection was ended")
   }
 
   /// One response's head, read a byte at a time, then its `bodyLength`-byte body in bulk.
