@@ -1,5 +1,6 @@
 #if os(macOS)
 import AVFoundation
+@preconcurrency import Diffusion
 @preconcurrency import NNC
 import SwiftUI
 
@@ -14,18 +15,19 @@ extension Automation {
   /// images with their weights, with nothing new recorded; Using the first run brings back the same
   /// state; Clear is a Cleared entry, and a second Clear repeats it, so it isn't recorded; deleting
   /// the entries leaves both runs with their images and tensors; and without Show Inputs only the
-  /// runs are listed; Load Settings from Video on a clip whose model isn't here, while a run is
-  /// going, brings back its settings and moodboard, says its audio can't come back, and Generate
-  /// pressed straight after waits for them; Paste in the moodboard column adds two copied images as one Moodboard entry,
+  /// runs are listed; Paste in the moodboard column adds two copied images as one Moodboard entry,
   /// leaves out a copied WAV file with an image model, and, when a model that takes audio is
-  /// downloaded, puts it in the Audio box with that model selected (no run). Copies go to the
-  /// private pasteboard of scripted runs (`Clipboard.pasteboard`). Prints PASS/FAIL (and SKIP) lines.
+  /// downloaded, puts it in the Audio box with that model selected (no run), where Load Settings
+  /// from Video leaves it when the clip's own can't come back. Then Load Settings from Video on the
+  /// canvas and Generate straight after it (`loadSettingsFromVideo`), which renames the project and
+  /// back, and opens and deletes one of its own (`NAME-other`). Copies go to the private pasteboard
+  /// of scripted runs (`Clipboard.pasteboard`). Prints PASS/FAIL (and SKIP) lines.
   ///
   ///   Atelier --input-entries-check --project NAME --model M [--steps N] [--size S] [--quit]
   ///
   /// `--size` is the frame's side (default 512), `--steps` the run's (default 4). Always pass a
   /// scratch `--project`: it adds steps to it.
-  static func inputEntriesCheck(_ model: CreateModel) {
+  static func inputEntriesCheck(_ model: CreateModel, presets: PresetStore) {
     let args = CommandLine.arguments
     func value(_ name: String) -> String? {
       guard let index = args.firstIndex(of: name), index + 1 < args.count else { return nil }
@@ -340,74 +342,6 @@ extension Automation {
         check(false, "the Generate-mode run saved nothing")
       }
 
-      // Load Settings from Video while a run is going (held as its result is written out), the
-      // clip's model not downloaded, and Generate pressed before its board can be back.
-      if let frame = ImageTensor.tensor(from: first).map({ ImageTensor.rgb($0) }), let mood = ImageTensor.tensor(from: second) {
-        /// Waits up to two minutes, for runs.
-        @MainActor func ran(_ condition: () -> Bool) async -> Bool {
-          let deadline = Date().addingTimeInterval(120)
-          while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(50)) }
-          return condition()
-        }
-        var clipSettings = settings
-        clipSettings.steps = settings.steps + 1
-        let appended = try? await history.project.appendClip(
-          frames: [frame, frame],
-          clip: Project.ClipContent(
-            framesPerSecond: 8, audioInput: Tensor<Float>([Float](repeating: 0, count: 800), .CPU, .WC(1, 800))),
-          model: "input-entries-check-missing.ckpt", prompt: "the clip's prompt", negativePrompt: "", seed: 77,
-          settings: JSONValue.fields(of: clipSettings), createdAt: Date(), duration: 1,
-          moodboard: [Project.MoodboardTensor(tensor: mood, weight: 0.25)], after: history.currentTensorId)
-        await history.reload()
-        let hold = StageHold(model, at: .writingOutput)
-        model.generate()
-        let held = await ran { hold.isReached }
-        if held, let clip = appended.flatMap({ history.item(tensorId: $0.tensorId) }) {
-          model.show(clip)
-          _ = await settled { model.canvasClip?.tensorId == clip.tensorId && !model.isLoadingCanvasImage }
-          check(
-            model.isRunning && !model.canUse(clip) && model.canLoadCanvasSettings,
-            "Load Settings from Video is there while a run is going and without the clip's model")
-          model.loadCanvasSettings(undoManager: nil)
-          model.generate()
-          check(
-            model.waitsForEntries && !model.canPressGenerate && model.queue.waiting.isEmpty,
-            "Generate pressed straight after waits for the clip's moodboard")
-          let back = await settled { !model.waitsForEntries }
-          let request = model.queue.waiting.last?.request
-          check(
-            back && request?.model == file && request?.prompt == "the clip's prompt" && request?.seed == 77
-              && request?.configuration.steps == clipSettings.steps,
-            "it's then queued with the clip's prompt, seed and settings, on the current model (\(model.statusNote ?? "no note"))")
-          check(
-            model.moodboard.items.map(\.weight) == [0.25] && same(model.moodboard.items.first?.image, second),
-            "with the clip's moodboard on the board")
-          let note = model.statusNote ?? ""
-          check(
-            note.contains("isn't downloaded") && note.contains("audio file wasn't brought back") && model.audio.url == nil,
-            "the note says the model is missing and the audio couldn't come back (\(note))")
-          check(
-            model.canvasClip?.tensorId == clip.tensorId && model.selectedModel == file && model.seedLocked && model.canPressGenerate,
-            "the clip stays on the canvas, Random as it was, and Generate is back")
-          hold.release()
-          check(await ran { model.queue.isEmpty && !model.isBusy }, "both runs end")
-          let made = model.lastSavedStep.flatMap { history.item($0) }
-          check(
-            made?.sidecar.prompt == "the clip's prompt"
-              && made.flatMap { history.inputEntry(of: $0) }?.entryMoodboard.map(\.weight) == [0.25],
-            "the run follows a Moodboard entry holding the clip's board")
-          try? await history.delete([clip])
-        } else {
-          hold.release()
-          check(false, "a clip to load and a run to load it during (\(held ? "no clip" : "the run didn't get to its end"))")
-          _ = await ran { model.queue.isEmpty && !model.isBusy }
-        }
-        model.settings = settings
-        model.prompt = "a watercolor painting"
-        model.seed = 42
-      } else {
-        check(false, "the clip's frames couldn't be made")
-      }
       model.canvasMode = .edit
 
       // Clear: a Cleared entry; clearing again repeats it.
@@ -512,6 +446,16 @@ extension Automation {
         check(
           model.audio.url != nil && model.audio.name == "paste check.wav" && model.audio.duration > 0.09,
           "with \(audioModel.file), pasting a WAV file fills the Audio box (\(model.audio.name))")
+        if let clip = await clipToLoad(model, mood: second, settings: settings, model: "input-entries-check-missing.ckpt") {
+          model.loadSettings(of: clip, undoManager: nil)
+          let back = await model.inputsBroughtBack()
+          check(
+            back && model.audio.name == "paste check.wav" && model.statusNote?.contains("already in the Audio box still goes") == true,
+            "Load Settings from Video leaves the Audio box alone when the clip's audio can't come back, and says so (\(model.statusNote ?? "no note"))")
+          try? await history.delete([clip])
+        } else {
+          check(false, "a clip to load with \(audioModel.file) couldn't be made")
+        }
         model.audio.clear()
         model.selectedModel = file
         await idle()
@@ -519,8 +463,225 @@ extension Automation {
         print("SKIP no downloaded model takes audio, so pasting audio into the Audio box wasn't checked")
       }
       Clipboard.copy("")
+      await loadSettingsFromVideo(model, presets: presets, settings: settings, canvas: original, mood: second, check: check)
       finish()
     }
+  }
+
+  /// A two-frame clip added to the project after its newest image run, so it has no input entry and
+  /// its own moodboard is what loads: `mood` at weight 0.25. Its settings are `settings` with one
+  /// step more, its prompt “the clip's prompt”, its seed 77, and with `audio` it took an audio file.
+  private static func clipToLoad(
+    _ model: CreateModel, mood: CGImage, settings: PipelineConfiguration, model file: String, audio: Bool = true
+  ) async -> HistoryItem? {
+    guard let tensor = ImageTensor.tensor(from: mood) else { return nil }
+    let frame = ImageTensor.rgb(tensor)
+    var settings = settings
+    settings.steps += 1
+    let sound = Tensor<Float>([Float](repeating: 0, count: 800), .CPU, .WC(1, 800))
+    let clip = try? await model.history.project.appendClip(
+      frames: [frame, frame], clip: Project.ClipContent(framesPerSecond: 8, audioInput: audio ? sound : nil),
+      model: file, prompt: "the clip's prompt", negativePrompt: "", seed: 77, settings: JSONValue.fields(of: settings),
+      createdAt: Date(), duration: 1, moodboard: [Project.MoodboardTensor(tensor: tensor, weight: 0.25)],
+      after: model.history.items.first { !$0.isEntry && !$0.isVideo }?.tensorId)
+    await model.history.reload()
+    return clip.flatMap { model.history.item(tensorId: $0.tensorId) }
+  }
+
+  /// Load Settings from Video (⌥⌘L's action) for `inputEntriesCheck`: with the clip's model here,
+  /// and its undo; during a run and without its model, Generate pressed straight after; and pressed
+  /// while the project is renamed, while another opens, and while an agent's run of the screen is
+  /// already writing its entries.
+  private static func loadSettingsFromVideo(
+    _ model: CreateModel, presets: PresetStore, settings: PipelineConfiguration, canvas: CGImage, mood: CGImage,
+    check: (Bool, String) -> Void
+  ) async {
+    let history = model.history
+    /// Waits up to two minutes, for runs.
+    @MainActor func ran(_ condition: () -> Bool) async -> Bool {
+      let deadline = Date().addingTimeInterval(120)
+      while !condition(), Date() < deadline { try? await Task.sleep(for: .milliseconds(20)) }
+      return condition()
+    }
+    guard let file = model.selectedModel, let present = await clipToLoad(model, mood: mood, settings: settings, model: file, audio: false),
+          let missing = await clipToLoad(model, mood: mood, settings: settings, model: "input-entries-check-missing.ckpt")
+    else { return check(false, "the clips to load couldn't be made") }
+    /// The screen as it is before each part: other settings, an empty board, Generate mode.
+    @MainActor func reset() async {
+      model.settings = settings
+      model.prompt = "a watercolor painting"
+      model.seed = 42
+      model.statusNote = nil
+      model.moodboard.removeAll()
+      model.canvasMode = .generate
+      await model.flushEntries()
+    }
+    /// The last run took the clip's prompt, and follows an entry holding its board.
+    @MainActor func ranWithClip() -> Bool {
+      let made = model.lastSavedStep.flatMap { history.item($0) }
+      return made?.sidecar.prompt == "the clip's prompt" && made?.sidecar.seed == 77 && made?.sidecar.steps == settings.steps + 1
+        && made.flatMap { history.inputEntry(of: $0) }?.entryMoodboard.map(\.weight) == [0.25]
+    }
+    /// Keeps the project's tensors busy, as saving a run's long clip does, so a moodboard read from
+    /// it waits: returns the save once a read is seen waiting, nil when none was.
+    @MainActor func busyProject() async -> Task<Void, Never>? {
+      guard let still = ImageTensor.tensor(from: canvas) else { return nil }
+      nonisolated(unsafe) let frames = [Tensor<FloatType>](repeating: ImageTensor.rgb(still), count: 400)
+      let project = history.project
+      let save = Task {
+        _ = try? await project.appendClip(
+          frames: frames, clip: Project.ClipContent(framesPerSecond: 8), model: file, prompt: "a long clip", negativePrompt: "",
+          seed: 1, settings: [:], createdAt: Date(), duration: 1)
+      }
+      let deadline = Date().addingTimeInterval(30)
+      while Date() < deadline {
+        var read = false
+        let reading = Task {
+          _ = await history.audioInput(of: missing)
+          read = true
+        }
+        try? await Task.sleep(for: .milliseconds(150))
+        if !read { return save }
+        await reading.value
+      }
+      await save.value
+      return nil
+    }
+
+    // The clip's model is here: its settings go in with nothing to say, and Undo takes back them alone.
+    await reset()
+    let undoManager = UndoManager()
+    model.show(present)
+    _ = await ran { model.canvasClip?.tensorId == present.tensorId && !model.isLoadingCanvasImage }
+    let offered = model.canUse(present) && model.canLoadCanvasSettings
+    model.loadCanvasSettings(undoManager: undoManager)
+    var back = await model.inputsBroughtBack()
+    check(
+      offered && back && model.settings?.steps == settings.steps + 1 && model.prompt == "the clip's prompt" && model.seed == 77
+        && model.moodboard.items.map(\.weight) == [0.25] && model.canvasClip?.tensorId == present.tensorId
+        && model.statusNote == nil && model.canPressGenerate,
+      "Load Settings from Video with the clip's model here brings back its settings and moodboard (\(model.statusNote ?? "no note"))")
+    undoManager.undo()
+    check(
+      model.settings?.steps == settings.steps && model.prompt == "the clip's prompt" && model.seed == 77
+        && model.moodboard.items.map(\.weight) == [0.25],
+      "Undo takes back the settings, not the prompt, seed or moodboard")
+
+    // Without its model, while a run is going (held as its result is written out).
+    await reset()
+    let hold = StageHold(model, at: .writingOutput)
+    model.generate()
+    let held = await ran { hold.isReached }
+    check(held, "a run gets to its end")
+    model.show(missing)
+    _ = await ran { model.canvasClip?.tensorId == missing.tensorId && !model.isLoadingCanvasImage }
+    check(
+      model.isRunning && !model.canUse(missing) && model.canLoadCanvasSettings,
+      "Load Settings from Video is there while a run is going and without the clip's model")
+    model.loadCanvasSettings(undoManager: nil)
+    model.generate()
+    check(
+      model.waitsForEntries && !model.canPressGenerate && model.queue.waiting.isEmpty,
+      "Generate pressed straight after waits for the clip's moodboard")
+    back = await ran { !model.waitsForEntries }
+    let request = model.queue.waiting.last?.request
+    check(
+      back && request?.model == file && request?.prompt == "the clip's prompt" && request?.seed == 77
+        && request?.configuration.steps == settings.steps + 1,
+      "it's then queued with the clip's prompt, seed and settings, on the current model")
+    check(
+      model.moodboard.items.map(\.weight) == [0.25]
+        && model.moodboard.items.first.flatMap { pixelDifference($0.image, mood) }?.maxDelta == 0,
+      "with the clip's moodboard on the board")
+    let note = model.statusNote ?? ""
+    check(
+      note.contains("isn't downloaded") && note.contains("audio file wasn't brought back") && !note.contains("Audio box")
+        && model.audio.url == nil,
+      "the note says the model is missing and the audio couldn't come back (\(note))")
+    check(
+      model.canvasClip?.tensorId == missing.tensorId && model.selectedModel == file && model.seedLocked && model.canPressGenerate,
+      "the clip stays on the canvas, Random as it was, and Generate is back")
+    hold.release()
+    check(await ran { model.queue.isEmpty && !model.isBusy }, "both runs end")
+    check(ranWithClip(), "the run follows a Moodboard entry holding the clip's board")
+
+    // The project renamed while Generate waits.
+    let name = history.project.name, otherName = name + "-other"
+    await reset()
+    if let save = await busyProject() {
+      model.loadSettings(of: missing, undoManager: nil)
+      model.generate()
+      let waiting = model.waitsForEntries && model.inputsComing != nil
+      do {
+        _ = try await history.renameCurrent(to: name + "-renamed")
+        _ = await ran { !model.waitsForEntries && model.queue.isEmpty && !model.isBusy }
+        check(
+          waiting && history.project.name == name + "-renamed" && ranWithClip(),
+          "Generate waiting for the clip's moodboard through a rename runs with it, in the renamed project (\(model.statusNote ?? "no note"))")
+        _ = try await history.renameCurrent(to: name)
+      } catch {
+        check(false, "a rename while Generate waits (\(error.localizedDescription))")
+      }
+      await save.value
+    } else {
+      check(false, "a save to hold the moodboard's read up before a rename")
+    }
+
+    // Another project opened while it waits.
+    await reset()
+    let runs = model.queue.recent.count
+    if let save = await busyProject() {
+      model.loadSettings(of: missing, undoManager: nil)
+      model.generate()
+      let waiting = model.waitsForEntries && model.inputsComing != nil
+      await history.open(otherName)
+      check(
+        waiting && history.project.name == otherName && model.inputsComing == nil,
+        "another project opens while Generate waits for the clip's moodboard")
+      let ended = await ran { !model.waitsForEntries }
+      check(
+        ended && model.statusNote == CreateModel.inputsLostNote && model.queue.isEmpty && model.queue.recent.count == runs
+          && model.moodboard.items.isEmpty && model.canPressGenerate,
+        "the run isn't queued, its board stays out of the other project, and Generate is back (\(model.statusNote ?? "no note"), \(model.queue.recent.count - runs) runs, \(model.moodboard.items.count) on the board)")
+      await save.value
+      await history.open(name)
+      _ = await ran { history.isLoaded }
+      do {
+        try await history.delete(otherName)
+      } catch {
+        check(false, "the other project couldn't be deleted (\(error.localizedDescription))")
+      }
+    } else {
+      check(false, "a save to hold the moodboard's read up before another project opens")
+    }
+
+    // An agent's run of the screen, the settings loaded once it's past its first wait: writing the
+    // entry for a moodboard change.
+    await reset()
+    model.setCanvasImage(canvas)
+    model.canvasMode = .edit
+    await model.flushEntries()
+    _ = await ran { model.canvasShowsImage && !model.isLoadingCanvasImage }
+    let tools = AgentTools(create: model, presets: presets)
+    if let save = await busyProject() {
+      model.moodboard.add(mood)
+      let call = Task { _ = try await tools.call("generate", arguments: ["use_app_settings": true, "use_canvas": true, "include_image": false]) { _ in } }
+      try? await Task.sleep(for: .milliseconds(500))
+      model.loadSettings(of: missing, undoManager: nil)
+      let waiting = model.inputsComing != nil && !model.isRunning && model.queue.isEmpty
+      do {
+        try await call.value
+        check(
+          waiting && ranWithClip(),
+          "an agent's use_canvas run waits for a clip's settings loaded while it writes its entries, and runs with their board (\(model.lastSavedStep.flatMap { history.item($0) }.flatMap { history.inputEntry(of: $0) }?.entryMoodboard.map(\.weight) ?? []))")
+      } catch {
+        check(false, "the agent's run with a clip's settings loaded meanwhile (\(error.localizedDescription))")
+      }
+      await save.value
+    } else {
+      check(false, "a save to hold the agent's entries up")
+    }
+    await reset()
   }
 }
 

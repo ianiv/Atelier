@@ -449,7 +449,7 @@ enum Automation {
       return
     }
     if args.contains("--input-entries-check") {
-      inputEntriesCheck(model)
+      inputEntriesCheck(model, presets: presets)
       return
     }
     if args.contains("--reuse") {
