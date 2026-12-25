@@ -257,8 +257,9 @@ struct KeepUnchangedPane: View {
       .clipShape(.rect(cornerRadius: 6))
       .contentShape(.rect)
       .gesture(
-        // From the first point with the brush, so a click erases a spot.
-        DragGesture(minimumDistance: erases ? 0 : 1)
+        // From the first point with the brush, so a click erases a spot. By the tool, not `erases`:
+        // Space pressed during a stroke mustn't make another gesture of it.
+        DragGesture(minimumDistance: model.tool == .erase && content != .edit ? 0 : 1)
           .onChanged { dragged($0, viewport: viewport, size: size) }
           .onEnded { _ in dragEnded(viewport) }
           .simultaneously(
