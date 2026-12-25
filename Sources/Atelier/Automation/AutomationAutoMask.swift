@@ -27,6 +27,14 @@ extension Automation {
   ///     Replace makes a rectangle the whole mask; Fill paints exactly a lasso's pixels, leaving
   ///     the mask alone (“Fill Selection”); Generate's auto-add commits a shape preview; with SAM
   ///     installed a click afterwards drops the shape.
+  ///   Grow and Shrink (always; no model): the step picked is remembered; Shrink takes exactly 8 px
+  ///     off each side of a rectangle (“Shrink Selection”) and Grow gives back exactly the
+  ///     rectangle (“Grow Selection”); undo and redo go one click at a time; clicks made faster than
+  ///     they're worked out end at their total; Add and Fill take the grown selection and undoing
+  ///     either brings it back grown; shrunk to nothing it can't be added, and Grow brings it back;
+  ///     Generate waits for a grow and adds the result; a new shape starts unadjusted. With SAM
+  ///     installed another point keeps the amount, and its undo too. Prints how long a grow of a
+  ///     6000×4000 selection takes.
   /// Points and box are in the input's pixels. `--snapshot-dir` saves the mask over the image
   /// after each part. Prints PASS/FAIL lines.
   ///
@@ -588,6 +596,7 @@ extension Automation {
         }
       }
       await shapesCheck(model, input: input, check: check, painted: painted, paintedPixels: paintedPixels, snapshot: snapshot)
+      await growCheck(model, input: input, check: check, note: note, paintedPixels: paintedPixels, snapshot: snapshot)
       model.clearMask(undoManager: nil)
       // The Select tool as it looks with a preview, for the eye.
       if let snapshots {
@@ -730,6 +739,154 @@ extension Automation {
       await settle()
     }
     model.autoMask.clearPoints(model: model, undoManager: nil)
+    model.clearMask(undoManager: nil)
+    model.clearPaint(undoManager: nil)
+  }
+
+  /// The Grow and Shrink part of `autoMaskCheck` (see there).
+  private static func growCheck(
+    _ model: CreateModel, input: CGImage, check: (Bool, String) -> Void, note: (String) -> Void, paintedPixels: () -> Int,
+    snapshot: (String) -> Void
+  ) async {
+    let session = model.autoMask
+    model.clearMask(undoManager: nil)
+    model.clearPaint(undoManager: nil)
+    session.clearPoints(model: model, undoManager: nil)
+    session.growStep = 16
+    check(
+      UserDefaults.standard.object(forKey: AutoMaskSession.growStepKey) as? Int == 16, "grow: the amount picked is remembered")
+    let history = UndoManager()
+    history.groupsByEvent = false
+    func settle() async {
+      while session.isBusy { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+    /// One user action: its own undo group, as an event gives it.
+    func act(_ body: () -> Void) {
+      history.beginUndoGrouping()
+      body()
+      history.endUndoGrouping()
+    }
+    func adjust(_ pixels: Int) {
+      act { session.adjust(by: pixels, model: model, undoManager: history) }
+    }
+    func nextUndo() -> String { history.canUndo ? history.undoActionName : "nothing" }
+    let width = input.width, height = input.height
+    let rect = CGRect(x: width / 4, y: height / 4, width: width / 2, height: height / 4)
+    guard rect.width >= 128, rect.height >= 128 else {
+      return check(false, "grow: the input must be at least 512 pixels a side")
+    }
+    act { session.setShape(.rect(rect), model: model, undoManager: history) }
+    await settle()
+    guard let original = session.preview?.coverage else { return check(false, "grow: the rectangle is selected (\(session.failure ?? "no preview"))") }
+    func moved(_ pixels: Int) -> [UInt8] { MaskMorphology.grown(original, width: width, height: height, by: pixels) }
+
+    adjust(-8)
+    await settle()
+    let shrunkArea = Int((rect.width - 16) * (rect.height - 16))
+    check(
+      session.preview?.selectedPixels == shrunkArea && session.preview?.stroke != nil && nextUndo() == "Shrink Selection" && model.canvasMask == nil,
+      "grow: Shrink takes 8 px off each side (\(session.preview?.selectedPixels ?? 0) px of \(shrunkArea)), one “Shrink Selection” step (next to undo “\(nextUndo())”)")
+    adjust(8)
+    await settle()
+    check(session.preview?.coverage == original && nextUndo() == "Grow Selection", "grow: Grow by as much gives back exactly the rectangle, one “Grow Selection” step")
+    history.undo()
+    await settle()
+    let undone = session.grow == -8 && session.preview?.coverage == moved(-8)
+    history.undo()
+    await settle()
+    let undoneTwice = session.grow == 0 && session.preview?.coverage == original && nextUndo() == "Select Rectangle"
+    history.redo()
+    await settle()
+    check(
+      undone && undoneTwice && session.grow == -8 && session.preview?.coverage == moved(-8),
+      "grow: ⌘Z takes back one click at a time, and redo makes it again")
+
+    // Faster than they can be worked out: -8 already there, then 40 px of clicks.
+    for pixels in [16, 16, -8, 32, -16] { adjust(pixels) }
+    let wasBusy = session.isBusy, commits = model.commitAutoMaskPreview(mode: .add, undoManager: nil)
+    if commits { model.clearMask(undoManager: nil) }
+    await settle()
+    check(
+      wasBusy && session.grow == 32 && session.preview?.grow == 32 && session.preview?.coverage == moved(32),
+      "grow: quick clicks end at their total (32 px, now \(session.grow))")
+
+    let grownPixels = session.preview?.selectedPixels ?? 0
+    act { _ = model.commitAutoMaskPreview(mode: .add, undoManager: history) }
+    let addedPixels = paintedPixels()
+    snapshot("grow-added")
+    history.undo()
+    await settle()
+    check(
+      addedPixels == grownPixels && model.canvasMask == nil && session.grow == 32 && session.preview?.coverage == moved(32),
+      "grow: Add puts the grown selection into the mask (\(addedPixels) px), and undo brings it back grown")
+    act { _ = model.fillAutoMaskPreview(undoManager: history) }
+    let layer = model.canvasPaint?.layer(width: width, height: height)
+    let covered = layer.flatMap { CanvasMask.alpha(of: $0, width: width, height: height) }?.map { $0 != 0 ? UInt8(255) : 0 }
+    history.undo()
+    await settle()
+    check(
+      covered == moved(32) && model.canvasPaint == nil && session.grow == 32 && session.preview?.coverage == moved(32),
+      "grow: Fill paints exactly the grown selection, and undo brings it back grown")
+
+    // Generate's own way in: waits for the grow, then adds it.
+    adjust(8)
+    let settled = await model.settlePendingSelection()
+    let pendingNote = model.addPendingSelection(undoManager: history)
+    check(
+      settled && pendingNote == nil && paintedPixels() == moved(40).count(where: { $0 != 0 }) && session.preview == nil,
+      "grow: Generate waits for a grow and adds it (\(paintedPixels()) px\(pendingNote.map { ", \($0)" } ?? ""))")
+    model.clearMask(undoManager: nil)
+
+    let small = CGRect(x: rect.minX, y: rect.minY, width: 40, height: 24)
+    act { session.setShape(.rect(small), model: model, undoManager: history) }
+    await settle()
+    check(session.grow == 0 && session.preview?.selectedPixels == 40 * 24, "grow: a new shape starts unadjusted")
+    adjust(-16)
+    await settle()
+    check(
+      session.shrunkAwayBy == 16 && !session.canAdjust(by: -1) && session.canAdjust(by: 1)
+        && !model.commitAutoMaskPreview(mode: .add, undoManager: history) && model.canvasMask == nil && session.shape == .rect(small),
+      "grow: shrunk to nothing, the selection is kept but can't be shrunk more or added")
+    adjust(8)
+    await settle()
+    check(session.preview?.selectedPixels == 24 * 8 && session.shrunkAwayBy == nil, "grow: Grow brings it back (\(session.preview?.selectedPixels ?? 0) px)")
+
+    if SAMDownload.shared.isInstalled(session.size) {
+      let center = CGPoint(x: Double(width) / 2, y: Double(height) / 2)
+      act { session.addPoint(center, positive: true, model: model, undoManager: history) }
+      await settle()
+      let started = session.grow == 0
+      adjust(8)
+      await settle()
+      act { session.addPoint(CGPoint(x: center.x + 6, y: center.y + 6), positive: true, model: model, undoManager: history) }
+      await settle()
+      let kept = session.grow == 8 && session.preview?.grow == 8 && session.preview?.coverage == session.unadjusted.map {
+        MaskMorphology.grown($0.coverage, width: width, height: height, by: 8)
+      }
+      history.undo()
+      await settle()
+      check(
+        started && kept && session.grow == 8 && session.points.count == 1 && session.preview?.grow == 8,
+        "grow: a first Smart point starts unadjusted, and another keeps the 8 px, as does undoing it")
+    }
+
+    if let large = Self.gray(width: 6000, height: 4000) {
+      model.placeOnCanvas(large)
+      session.follow(model.image)
+      session.setShape(.rect(CGRect(x: 500, y: 300, width: 5000, height: 3400)), model: model)
+      await settle()
+      for pixels in [8, 56, -128] {
+        let start = ContinuousClock.now
+        session.adjust(by: pixels, model: model)
+        while session.isBusy, session.preview?.grow != session.grow { try? await Task.sleep(for: .milliseconds(5)) }
+        let shown = ContinuousClock.now - start
+        await settle()
+        note("grow timing, 24 megapixels, to \(session.grow) px: shown in \(shown), ready to add in \(ContinuousClock.now - start)")
+      }
+      if let copy = input.copy() { model.placeOnCanvas(copy) }
+      session.follow(model.image)
+    }
+    session.clearPoints(model: model, undoManager: nil)
     model.clearMask(undoManager: nil)
     model.clearPaint(undoManager: nil)
   }

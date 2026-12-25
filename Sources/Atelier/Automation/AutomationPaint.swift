@@ -3,14 +3,14 @@ import SwiftUI
 
 extension Automation {
   /// The canvas tools' remembered settings as they are now (the layer, the paint colour and recent
-  /// colours, both brush sizes, Mask Opacity), and a closure that puts them back: a check changes
+  /// colours, both brush sizes, Mask Opacity, Select's mode and grow step), and a closure that puts them back: a check changes
   /// them while it runs, and the user's own must be there afterwards.
   static func keepCanvasSettings(_ model: CreateModel) -> @MainActor () -> Void {
     let layer = model.canvasLayer, color = model.paintColor, recent = model.recentPaintColors
     let paintSize = model.paintBrushSize, maskSize = model.brushSize, opacity = model.maskOpacity
-    let selectMode = model.autoMask.selectMode
+    let selectMode = model.autoMask.selectMode, growStep = model.autoMask.growStep
     let defaults = UserDefaults.standard
-    let stored = ["canvasLayer", "paintColor", "recentPaintColors", "paintBrushSize", "brushSize", "maskOpacity", AutoMaskSession.selectModeKey]
+    let stored = ["canvasLayer", "paintColor", "recentPaintColors", "paintBrushSize", "brushSize", "maskOpacity", AutoMaskSession.selectModeKey, AutoMaskSession.growStepKey]
       .map { ($0, defaults.object(forKey: $0)) }
     return {
       model.canvasLayer = layer
@@ -20,6 +20,7 @@ extension Automation {
       model.brushSize = maskSize
       model.maskOpacity = opacity
       model.autoMask.selectMode = selectMode
+      model.autoMask.growStep = growStep
       // Exactly as they were: a key that wasn't set stays unset (the app's default).
       for (key, value) in stored { RunDefaults.set(value, forKey: key) }
     }
