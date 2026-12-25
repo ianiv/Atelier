@@ -803,12 +803,11 @@ extension Automation {
 
     // Faster than they can be worked out: -8 already there, then 40 px of clicks.
     for pixels in [16, 16, -8, 32, -16] { adjust(pixels) }
-    let wasBusy = session.isBusy, commits = model.commitAutoMaskPreview(mode: .add, undoManager: nil)
-    if commits { model.clearMask(undoManager: nil) }
+    let wasBusy = session.isBusy, committed = model.commitAutoMaskPreview(mode: .add, undoManager: nil)
     await settle()
     check(
-      wasBusy && session.grow == 32 && session.preview?.grow == 32 && session.preview?.coverage == moved(32),
-      "grow: quick clicks end at their total (32 px, now \(session.grow))")
+      wasBusy && !committed && session.grow == 32 && session.preview?.grow == 32 && session.preview?.coverage == moved(32),
+      "grow: quick clicks end at their total (32 px, now \(session.grow)), and nothing can be added until it's worked out")
 
     let grownPixels = session.preview?.selectedPixels ?? 0
     act { _ = model.commitAutoMaskPreview(mode: .add, undoManager: history) }

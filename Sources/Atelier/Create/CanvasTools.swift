@@ -292,10 +292,10 @@ extension CreateModel {
 
   /// Select's Fill: the preview filled with the paint colour and the points cleared, as one undo
   /// step, “Fill Selection”, which puts both back (as Add does for the mask,
-  /// `commitAutoMaskPreview`).
+  /// `commitAutoMaskPreview`). False while the selection is being worked out, as for Add.
   @discardableResult
   func fillAutoMaskPreview(undoManager: UndoManager?) -> Bool {
-    guard canPaintColor, let preview = autoMask.preview, let image, image === preview.image, let stroke = preview.stroke,
+    guard canPaintColor, !autoMask.isBusy, let preview = autoMask.preview, let image, image === preview.image, let stroke = preview.stroke,
           let fill = CanvasPaint.Stroke.fill(stroke, color: paintColor)
     else { return false }
     undoManager?.beginUndoGrouping()

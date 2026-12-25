@@ -598,10 +598,11 @@ extension CreateModel {
 
   /// The Select tool's Add / Subtract / Replace: commits the preview and clears the points, as one
   /// undo step (“Add Selection”, “Subtract Selection”, “Replace Mask”). Undoing it puts back both
-  /// the mask and the clicks and box it was selected with, to go on refining the selection.
+  /// the mask and the clicks and box it was selected with, to go on refining the selection. False
+  /// while the selection is being worked out: the preview is still the one before.
   @discardableResult
   func commitAutoMaskPreview(mode: AutoMaskMode, undoManager: UndoManager?) -> Bool {
-    guard let preview = autoMask.preview else { return false }
+    guard !autoMask.isBusy, let preview = autoMask.preview else { return false }
     undoManager?.beginUndoGrouping()
     defer { undoManager?.endUndoGrouping() }
     guard commitAutoMask(preview, mode: mode, actionName: mode.actionName, undoManager: undoManager) else { return false }

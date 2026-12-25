@@ -417,8 +417,10 @@ struct AutoMaskTests {
     let canvas = try await Canvas(width: 200, height: 160), session = canvas.session, model = canvas.model
     try await canvas.select(CGRect(x: 60, y: 50, width: 60, height: 40))
     canvas.adjust(8)
-    // Still being worked out: nothing to add yet.
+    // Still being worked out: the preview is the one before, so nothing is added yet.
     #expect(session.isBusy)
+    #expect(!model.commitAutoMaskPreview(mode: .add, undoManager: nil) && !model.fillAutoMaskPreview(undoManager: nil))
+    #expect(model.canvasMask == nil && model.canvasPaint == nil)
     try await canvas.settle()
     let grown = try canvas.selected()
     canvas.act { _ = model.commitAutoMaskPreview(mode: .add, undoManager: canvas.history) }
