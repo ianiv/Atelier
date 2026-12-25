@@ -274,7 +274,7 @@ To do it to an image that's already made, Control-click the edited image on the 
 
 The row under the pictures works in both views, and switching between them keeps the zoom, the tool and what you erased:
 
-- **Zoom**: pinch, turn a mouse's scroll wheel, use **−** and **+** (⌘− and ⌘+) or pick a level from the menu between them; double-click for actual size, and again to fit. **Move** drags the picture. In Side by Side both pictures move together.
+- **Zoom**: pinch, turn a mouse's scroll wheel, use **−** and **+** (⌘− and ⌘+) or pick a level from the menu between them; with **Move**, drag the picture, or double-click it for actual size and again to fit. In Side by Side both pictures move together.
 - **Erase Changes** is a brush that takes out changed areas you don't want: wherever you paint on the result, the original's pixels come back exactly, whatever the four settings say, and what's kept beside them fades out over a few pixels. It turns on Show Changed Areas, so you can see what there is to erase. In Slider you can paint on either side of the divider; in Side by Side, on the result. Erasing a changed area whole takes the blend around it too, and Match shading then goes by the changes that are left. The size menu sets the brush's width on screen, the same at any zoom, so zoom in for finer work. Hold Space (on iPad, use two fingers) to drag the picture while erasing.
 - **Undo** (⌘Z) takes back the last stroke, or a Clear; **Clear** takes back everything you erased.
 

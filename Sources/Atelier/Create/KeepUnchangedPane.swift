@@ -218,6 +218,9 @@ struct KeepUnchangedPane: View {
   @State private var drag = HealDrag()
   /// What the drag under way does, decided where it began.
   @State private var role: Geometry.DragRole?
+  /// The radius of the stroke under way, in image pixels: as wide as the brush was where it began,
+  /// whatever the zoom or the size menu does before it ends. Nil with none.
+  @State private var strokeRadius: Double?
   @State private var dividerStart = 0.5
   @State private var viewStart: (scale: Double, offset: CGSize)?
   @State private var isOverDivider = false
@@ -249,7 +252,7 @@ struct KeepUnchangedPane: View {
         if content != .result { edit(viewport, size: size) }
         if content != .edit {
           KeepUnchangedOverlay(
-            model: model, drag: drag, viewport: viewport, brushSize: brushSize, showsOutline: erases && !isOverDivider && preview != nil)
+            model: model, drag: drag, viewport: viewport, radius: strokeRadius ?? brushRadius(viewport), showsOutline: erases && !isOverDivider && preview != nil)
         }
         if content == .split { KeepUnchangedDivider(model: model, size: size) }
       }
@@ -286,6 +289,8 @@ struct KeepUnchangedPane: View {
       // A Space let go after focus moved elsewhere never arrives here.
       .onChange(of: focused) { if !focused { spaceDown = false } }
       .onChange(of: model.tool) { if model.tool == .erase, content != .edit { focused = true } }
+      // Switching views with the brush makes a new pane, which Space must reach too.
+      .onAppear { if model.tool == .erase, content != .edit { focused = true } }
       #endif
       .toolPointer(isOverDivider ? .columnResize : erases && preview != nil ? .hidden : .standard)
       .onContinuousHover { phase in
@@ -299,9 +304,10 @@ struct KeepUnchangedPane: View {
           if isOverDivider { isOverDivider = false }
         }
       }
-      .onTapGesture(count: 2) {
-        // With the brush each click is a spot erased: a double-click is two, not a zoom.
-        guard preview != nil, !erases, !isOverDivider else { return }
+      .onTapGesture(count: 2) { location in
+        // With the brush each click is a spot erased: a double-click is two, not a zoom. On the
+        // divider it's meant for that, and a finger has no hover to say so.
+        guard preview != nil, !erases, content != .split || !Geometry.isOnDivider(location, divider: model.divider, size: size) else { return }
         if model.canvas.scale == nil { model.canvas.zoom(to: 1) } else { model.canvas.zoomToFit() }
       }
       .onChange(of: viewport.fitScale, initial: true) { if preview != nil, content != .edit { model.canvas.fitScale = viewport.fitScale } }
@@ -396,10 +402,12 @@ struct KeepUnchangedPane: View {
       if began { dividerStart = model.divider }
       model.divider = Geometry.divider(from: dividerStart, translation: value.translation.width, width: size.width)
     case .erase:
-      if began { drag.begin(.paint) }
-      drag.move(
-        to: viewport.imagePoint(value.location),
-        spacing: Geometry.brushRadius(points: brushSize, pointsPerPixel: viewport.pointsPerPixel) / 8)
+      let radius = strokeRadius ?? brushRadius(viewport)
+      if began {
+        strokeRadius = radius
+        drag.begin(.paint)
+      }
+      drag.move(to: viewport.imagePoint(value.location), spacing: radius / 8)
     case .pan:
       let start = viewStart ?? (model.canvas.effectiveScale, model.canvas.offset)
       viewStart = start
@@ -413,10 +421,10 @@ struct KeepUnchangedPane: View {
   private func dragEnded(_ viewport: EditViewport) {
     if let done = drag.dragEnded() {
       model.erase(
-        done.points, radius: Geometry.brushRadius(points: brushSize, pointsPerPixel: viewport.pointsPerPixel),
-        width: viewport.imageWidth, height: viewport.imageHeight)
+        done.points, radius: strokeRadius ?? brushRadius(viewport), width: viewport.imageWidth, height: viewport.imageHeight)
     }
     role = nil
+    strokeRadius = nil
     // A pinch still going keeps the view it started from.
     if !drag.pinchActive { viewStart = nil }
   }
@@ -440,9 +448,15 @@ struct KeepUnchangedPane: View {
     canvas.offset = CGSize(width: canvas.offset.width + drag.pinchPan.width, height: canvas.offset.height + drag.pinchPan.height)
   }
 
+  /// The brush's radius now, in image pixels.
+  private func brushRadius(_ viewport: EditViewport) -> Double {
+    Geometry.brushRadius(points: brushSize, pointsPerPixel: viewport.pointsPerPixel)
+  }
+
   private func letGo() {
     drag.reset()
     role = nil
+    strokeRadius = nil
     viewStart = nil
   }
 }
@@ -453,7 +467,8 @@ private struct KeepUnchangedOverlay: View {
   let model: KeepUnchangedModel
   let drag: HealDrag
   let viewport: EditViewport
-  let brushSize: Double
+  /// The brush's radius, in image pixels.
+  let radius: Double
   let showsOutline: Bool
 
   var body: some View {
@@ -462,11 +477,10 @@ private struct KeepUnchangedOverlay: View {
       ForEach(Array(model.unapplied.enumerated()), id: \.offset) { _, stroke in
         band(stroke.points, width: stroke.radius * 2 * viewport.pointsPerPixel)
       }
-      band(painting, width: brushSize)
+      band(painting, width: radius * 2 * viewport.pointsPerPixel)
       BrushOutline(
         center: painting.last.map(viewport.viewPoint) ?? (showsOutline ? drag.hover : nil),
-        radius: KeepUnchangedGeometry.brushRadius(points: brushSize, pointsPerPixel: viewport.pointsPerPixel),
-        pointsPerPixel: viewport.pointsPerPixel, erases: true)
+        radius: radius, pointsPerPixel: viewport.pointsPerPixel, erases: true)
     }
     .allowsHitTesting(false)
     .accessibilityHidden(true)
@@ -530,6 +544,8 @@ struct KeepUnchangedControls: View {
   /// The images are read, so there's something to zoom and erase.
   let isReady: Bool
 
+  private static let zoomHelp = "Zoom level. Pinch or use ⌘+ and ⌘− to zoom. With Move, drag to move the picture, and double-click for actual size or to fit."
+
   var body: some View {
     FlowLayout(spacing: 12, lineSpacing: 6) {
       ToolPicker("Tool", selection: $model.tool, help: KeepUnchangedTool.help)
@@ -543,7 +559,7 @@ struct KeepUnchangedControls: View {
       Button("Clear") { model.clear() }
         .disabled(!isReady || model.strokes.isEmpty)
         .help("Bring back every change you erased")
-      EditZoomControls(canvas: model.canvas)
+      EditZoomControls(canvas: model.canvas, levelHelp: Self.zoomHelp)
         .disabled(!isReady)
         .flowTrailing()
     }

@@ -186,6 +186,8 @@ struct KeepUnchangedSheet: View {
         Button("Cancel", role: .cancel) { dismiss() }
           .keyboardShortcut(.cancelAction)
         Button("Apply") {
+          // Return pressed part way through a stroke would leave that stroke out.
+          guard !model.isMoving else { return }
           if create.keepUnchanged(item, options: options) { Self.remember(options) }
           dismiss()
         }
@@ -208,8 +210,8 @@ struct KeepUnchangedSheet: View {
     }
     // Erasing goes by what's marked as changed.
     .onChange(of: model.tool) { if model.tool == .erase { showsChanges = true } }
-    // Cancel and Apply close it; a swipe or a click away would lose the strokes.
-    .interactiveDismissDisabled(!model.strokes.isEmpty)
+    // Cancel and Apply close it: a drag down on a picture must never swipe it away.
+    .interactiveDismissDisabled()
     #if os(macOS)
     .onAppear { if Automation.isRequested { KeepUnchangedModel.current = model } }
     #endif

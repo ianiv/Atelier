@@ -264,6 +264,7 @@ private struct EditCompareControl: View {
 /// − / zoom level / +, as the Create screen's status bar has them. Keep Unchanged Pixels…'s too.
 struct EditZoomControls: View {
   let canvas: CanvasState
+  var levelHelp = "Zoom level. Pinch or use ⌘+ and ⌘− to zoom, drag to move, double-click for actual size or to fit."
 
   var body: some View {
     HStack(spacing: 2) {
@@ -284,7 +285,7 @@ struct EditZoomControls: View {
       }
       .menuIndicator(.hidden)
       .fixedSize()
-      .help("Zoom level. Pinch or use ⌘+ and ⌘− to zoom, drag to move, double-click for actual size or to fit.")
+      .help(levelHelp)
       Button { canvas.zoomIn() } label: { Label("Zoom In", systemImage: "plus").touchTarget() }
         .help("Zoom In (⌘+)")
     }

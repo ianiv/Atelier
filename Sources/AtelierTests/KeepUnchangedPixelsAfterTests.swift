@@ -180,8 +180,8 @@ struct KeepUnchangedPixelsAfterTests {
     }
   }
 
-  /// Erased changes go into the profile and come back the same; settings without any are written
-  /// as they were before there were some to write, and read as having none.
+  /// Erased changes go into the profile and come back the same. Settings without any are written
+  /// with no key for them, and settings with no key are read as having none.
   @Test func erasedChangesRoundTrip() throws {
     let stroke = CanvasMask.Stroke(kind: .brush, points: [CGPoint(x: 10.5, y: 20), CGPoint(x: 40.2, y: 22.1)], radius: 12.5)
     let options = Snapback.Options(changeThreshold: 20, blur: 4, feather: 30, shadeMatch: false, erased: CanvasMask(strokes: [stroke]))
