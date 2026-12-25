@@ -42,17 +42,50 @@ nonisolated enum AutoMaskMode: String, CaseIterable, Sendable, Codable {
 }
 
 /// What the Select tool selects from: SAM's clicks and box, Vision's subject (under a point, or
-/// all of them), or a Rectangle or Lasso shape. Each change is an undo step
-/// (`AutoMaskSession.change`).
-struct AutoMaskPrompt: Equatable {
+/// all of them), or a Rectangle or Lasso shape, and how far Grow and Shrink have moved its edge. Each
+/// change is an undo step (`AutoMaskSession.change`).
+nonisolated struct AutoMaskPrompt: Equatable {
+  /// The farthest an edge goes either way, as for the agents' `grow_canvas_mask`.
+  static let maxGrow = 512
+
   var points: [SAMSegmenter.Point] = []
   var box: CGRect?
   var subject = false
   var subjectPoint: CGPoint?
   /// A Rectangle or Lasso selection; it stands alone (a click or box afterwards drops it).
   var shape: SelectionShape?
+  /// Image pixels the selection's edge is moved out by (in when negative): every Grow and Shrink
+  /// added up, applied once to what the rest selects. Moving the edge step by step from the last
+  /// result would lose detail for good: shrinking drops what's thin, growing closes holes.
+  var grow = 0
 
   var isEmpty: Bool { points.isEmpty && box == nil && !subject && shape == nil }
+
+  /// The same clicks, box, subject or shape, with the edge where they put it.
+  var unadjusted: AutoMaskPrompt {
+    var prompt = self
+    prompt.grow = 0
+    return prompt
+  }
+
+  /// With `pixels` more of Grow (Shrink when negative), at most `maxGrow` in all.
+  func grown(by pixels: Int) -> AutoMaskPrompt {
+    var prompt = self
+    prompt.grow = min(max(grow + min(max(pixels, -2 * Self.maxGrow), 2 * Self.maxGrow), -Self.maxGrow), Self.maxGrow)
+    return prompt
+  }
+
+  /// With one more click: SAM's, so a subject or shape goes. Among other clicks or in a box it
+  /// refines the selection, which keeps its Grow and Shrink; the first one starts a new selection.
+  func adding(_ point: SAMSegmenter.Point) -> AutoMaskPrompt {
+    AutoMaskPrompt(points: points + [point], box: box, grow: points.isEmpty && box == nil ? 0 : grow).trimmed()
+  }
+
+  /// With `box` as SAM's box. Around clicks it refines the selection, which keeps its Grow and
+  /// Shrink; alone, or in place of another box, it starts a new one.
+  func boxed(_ box: CGRect) -> AutoMaskPrompt {
+    AutoMaskPrompt(points: points, box: box.standardized, grow: points.isEmpty ? 0 : grow).trimmed()
+  }
 
   /// The clicks the decoder can take beside the box (`SAMGeometry.promptInputs`), so the dots on
   /// the canvas are the ones used: the earliest go.
@@ -81,6 +114,8 @@ struct AutoMaskSelection {
   /// The selection as a mask stroke (`CanvasMask.Stroke.bitmap`), made with the rest off the main
   /// actor (encoding a 4K mask as PNG takes a while); nil when nothing is selected.
   var stroke: CanvasMask.Stroke?
+  /// How far Grow and Shrink moved its edge (`AutoMaskPrompt.grow`).
+  var grow = 0
 }
 
 /// What an auto mask did, for callers without the view (scripted checks, agents).
@@ -116,17 +151,32 @@ enum AutoMaskError: LocalizedError {
 /// whether SAM or Vision is working on it. Points and box are in the image's pixels; a new canvas
 /// image starts over (`follow`). Every change to them is an undo step in the window's history,
 /// among the mask's and the settings' own: undoing one puts the clicks and box back and selects
-/// again (the image's encoding is cached, so only the decoder runs).
+/// again (the image's encoding is cached, so only the decoder runs). Grow and Shrink are steps of the
+/// same kind; those only move the edge of what's selected already (`show`).
 @MainActor
 @Observable
 final class AutoMaskSession {
   static let sizeKey = "autoMaskModelSize"
   static let selectModeKey = "selectToolMode"
+  static let growStepKey = "selectionGrowStep"
+  /// What one Grow or Shrink can move the edge by, in image pixels.
+  nonisolated static let growSteps = [1, 2, 4, 8, 16, 32, 64]
 
   /// Smart, Rectangle or Lasso: what a drag on the canvas makes. Remembered; not an undo step, and
   /// it leaves the selection there is (a shape made in one mode commits the same in another).
   var selectMode = SelectMode.stored(UserDefaults.standard.string(forKey: AutoMaskSession.selectModeKey)) {
     didSet { RunDefaults.set(selectMode.rawValue, forKey: Self.selectModeKey) }
+  }
+
+  /// How many image pixels one Grow or Shrink moves the selection's edge. Remembered; not an undo
+  /// step.
+  var growStep = AutoMaskSession.growStep(stored: UserDefaults.standard.object(forKey: AutoMaskSession.growStepKey)) {
+    didSet { RunDefaults.set(growStep, forKey: Self.growStepKey) }
+  }
+
+  /// The step stored, 8 when there's none or it isn't one the menu has.
+  nonisolated static func growStep(stored: Any?) -> Int {
+    (stored as? Int).flatMap { growSteps.contains($0) ? $0 : nil } ?? 8
   }
 
   /// Which SAM 2.1 to use (Small unless picked otherwise). Changing it starts over: a selection
@@ -145,6 +195,11 @@ final class AutoMaskSession {
   private var subjectPoint: CGPoint?
   /// The Rectangle or Lasso selection, when that's what the preview is of.
   private(set) var shape: SelectionShape?
+  /// How far Grow and Shrink have moved the selection's edge (`AutoMaskPrompt.grow`).
+  private(set) var grow = 0
+  /// What the clicks, box, subject or shape select, before Grow and Shrink; nil while that's being
+  /// worked out, or when there's nothing. The preview is always made from this.
+  private(set) var unadjusted: AutoMaskSelection?
   /// The points came back (an undo) while a run's preview covered their image: selecting waits
   /// until the image shows again (`resumeSelecting`).
   private(set) var selectionWaits = false
@@ -156,12 +211,15 @@ final class AutoMaskSession {
   /// The canvas image the points are on, held so its identity can't pass to another image.
   private(set) var image: CGImage?
   private var task: Task<Void, Never>?
+  /// The last Grow or Shrink started: the next waits for it to stop, so quick clicks on a large
+  /// image never have two running, each with its own buffers.
+  @ObservationIgnored private var adjusting: Task<Void, Never>?
 
   var hasPrompt: Bool { !points.isEmpty || box != nil || shape != nil }
 
   /// What the preview is selected from now.
   var prompt: AutoMaskPrompt {
-    AutoMaskPrompt(points: points, box: box, subject: subject, subjectPoint: subjectPoint, shape: shape)
+    AutoMaskPrompt(points: points, box: box, subject: subject, subjectPoint: subjectPoint, shape: shape, grow: grow)
   }
 
   /// Starts over when the canvas shows another image. Not an undo step: the steps on the old
@@ -181,6 +239,8 @@ final class AutoMaskSession {
     subject = false
     subjectPoint = nil
     shape = nil
+    grow = 0
+    unadjusted = nil
     selectionWaits = false
     preview = nil
     failure = nil
@@ -201,9 +261,8 @@ final class AutoMaskSession {
     // Not while another image is loading in: the points would be on the one going.
     guard SAMDownload.shared.isInstalled(size), model.canPaintMask else { return }
     follow(model.image)
-    var next = AutoMaskPrompt(points: points, box: box)
-    next.points.append(SAMSegmenter.Point(location: location, positive: positive))
-    change(to: next.trimmed(), actionName: positive ? "Add Point" : "Exclude Point", model: model, undoManager: undoManager)
+    let next = prompt.adding(SAMSegmenter.Point(location: location, positive: positive))
+    change(to: next, actionName: positive ? "Add Point" : "Exclude Point", model: model, undoManager: undoManager)
   }
 
   /// Sets the box (image pixels) and selects again: one undo step, “Select Box”. Ignored until
@@ -211,8 +270,7 @@ final class AutoMaskSession {
   func setBox(_ rect: CGRect, model: CreateModel, undoManager: UndoManager? = nil) {
     guard SAMDownload.shared.isInstalled(size), model.canPaintMask else { return }
     follow(model.image)
-    let next = AutoMaskPrompt(points: points, box: rect.standardized)
-    change(to: next.trimmed(), actionName: "Select Box", model: model, undoManager: undoManager)
+    change(to: prompt.boxed(rect), actionName: "Select Box", model: model, undoManager: undoManager)
   }
 
   /// Selects a Rectangle or Lasso shape (image pixels): one undo step, “Select Rectangle” or
@@ -232,6 +290,29 @@ final class AutoMaskSession {
     change(
       to: AutoMaskPrompt(subject: true, subjectPoint: point), actionName: "Select Subject", model: model,
       undoManager: undoManager)
+  }
+
+  /// Grow (or Shrink, when negative): moves the selection's edge `pixels` further, with a round
+  /// element (`MaskMorphology`), one undo step. Allowed while an earlier one is still being worked
+  /// out: the amounts add up, and only the total is shown.
+  func adjust(by pixels: Int, model: CreateModel, undoManager: UndoManager? = nil) {
+    guard canAdjust(by: pixels), model.canEditMask, model.image === unadjusted?.image else { return }
+    change(
+      to: prompt.grown(by: pixels), actionName: pixels > 0 ? "Grow Selection" : "Shrink Selection", model: model,
+      undoManager: undoManager)
+  }
+
+  /// Whether Grow (or Shrink) has a selection to change: not once shrinking has left nothing, nor
+  /// at the limit.
+  func canAdjust(by pixels: Int) -> Bool {
+    guard let unadjusted, unadjusted.selectedPixels > 0, prompt.grown(by: pixels) != prompt else { return false }
+    return pixels > 0 || shrunkAwayBy == nil
+  }
+
+  /// How far the selection was shrunk when that left nothing of it; nil while there's something.
+  var shrunkAwayBy: Int? {
+    guard let preview, preview.selectedPixels == 0, preview.grow < 0 else { return nil }
+    return -preview.grow
   }
 
   /// Picks SAM's size. With a selection under way that starts it over, so it's an undo step that
@@ -280,15 +361,17 @@ final class AutoMaskSession {
   }
 
   /// Shows `prompt`'s selection: SAM's or Vision's, run again (the newest run wins, `run`), or
-  /// none.
+  /// none. When only the grow amount differs, what's selected stands and just its edge moves.
   private func select(_ prompt: AutoMaskPrompt, model: CreateModel) {
     task?.cancel()
     task = nil
+    if prompt.unadjusted != self.prompt.unadjusted { unadjusted = nil }
     points = prompt.points
     box = prompt.box
     subject = prompt.subject
     subjectPoint = prompt.subjectPoint
     shape = prompt.shape
+    grow = prompt.grow
     failure = nil
     selectionWaits = false
     // Under a run's preview the image can't be selected on; its points wait for it.
@@ -298,7 +381,9 @@ final class AutoMaskSession {
       selectionWaits = true
       return
     }
-    if let shape = prompt.shape {
+    if let unadjusted {
+      show(unadjusted)
+    } else if let shape = prompt.shape {
       run(model) { model in try await model.shapeSelection(shape) }
     } else if prompt.subject {
       let point = prompt.subjectPoint
@@ -325,7 +410,8 @@ final class AutoMaskSession {
       do {
         let selection = try await work(model)
         try Task.checkCancellation()
-        preview = selection
+        show(selection)
+        return
       } catch is CancellationError {
         return
       } catch {
@@ -336,6 +422,61 @@ final class AutoMaskSession {
       }
       isBusy = false
     }
+  }
+
+  /// Makes `selection` (as selected, before Grow and Shrink) the preview, its edge moved by `grow`
+  /// off the main actor. The tint shows as soon as the edge has moved; the mask stroke, slower to
+  /// encode, follows, and `isBusy` keeps the selection from being committed until it's there.
+  private func show(_ selection: AutoMaskSelection) {
+    unadjusted = selection
+    guard grow != 0, selection.selectedPixels > 0 else {
+      preview = selection
+      isBusy = false
+      return
+    }
+    isBusy = true
+    let grow = grow, previous = adjusting
+    previous?.cancel()
+    let next = Task {
+      await previous?.value
+      do {
+        try Task.checkCancellation()
+        var moved = try await Self.moved(selection, by: grow)
+        try Task.checkCancellation()
+        preview = moved
+        if moved.selectedPixels > 0 {
+          moved.stroke = await Self.stroke(moved.coverage, width: moved.width, height: moved.height)
+          try Task.checkCancellation()
+          preview = moved
+        }
+        isBusy = false
+      } catch {
+        // Cancelled: a newer selection or amount took over, and the preview is its to set.
+      }
+    }
+    task = next
+    adjusting = next
+  }
+
+  /// `selection` with its edge moved by `pixels`, without its mask stroke yet.
+  private static func moved(_ selection: AutoMaskSelection, by pixels: Int) async throws -> AutoMaskSelection {
+    let (coverage, tint, count) = try await moved(selection.coverage, width: selection.width, height: selection.height, by: pixels)
+    return AutoMaskSelection(
+      coverage: coverage, width: selection.width, height: selection.height, image: selection.image, tint: tint,
+      selectedPixels: count, stroke: nil, grow: pixels)
+  }
+
+  @concurrent private static func moved(
+    _ coverage: [UInt8], width: Int, height: Int, by pixels: Int
+  ) async throws -> (coverage: [UInt8], tint: CGImage?, count: Int) {
+    let moved = MaskMorphology.grown(coverage, width: width, height: height, by: pixels)
+    try Task.checkCancellation()
+    return (moved, tint(moved, width: width, height: height), moved.reduce(0) { $0 + ($1 != 0 ? 1 : 0) })
+  }
+
+  /// `coverage` (0 or 255) as a mask stroke, as `CanvasMask.grown` makes one.
+  @concurrent private static func stroke(_ coverage: [UInt8], width: Int, height: Int) async -> CanvasMask.Stroke? {
+    CanvasMask.grayPNG(coverage, width: width, height: height).map { CanvasMask.Stroke(kind: .bitmap, points: [.zero], bitmap: $0) }
   }
 
   /// The preview tint: blue, so it reads apart from the mask's red.

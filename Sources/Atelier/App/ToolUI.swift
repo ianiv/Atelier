@@ -127,8 +127,8 @@ private struct OptionalHelp: ViewModifier {
   }
 }
 
-/// A brush size, for the status bar: a menu of `sizes` showing "64 px", with a chevron so the plain
-/// text reads as a control.
+/// A size in pixels, for the status bar and tool bars (a brush's, or how far Select's Grow and Shrink
+/// go): a menu of `sizes` showing "64 px", with a chevron so the plain text reads as a control.
 struct BrushSizeMenu: View {
   static let sizes: [Double] = [8, 16, 32, 64, 128, 256]
 

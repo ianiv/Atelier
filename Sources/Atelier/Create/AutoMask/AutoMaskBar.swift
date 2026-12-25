@@ -2,9 +2,9 @@ import SwiftUI
 
 /// The Select tool's controls, over the bottom of the canvas while Select is the tool: Smart |
 /// Rectangle | Lasso (what a drag makes), Select Subject (Vision, nothing to download), SAM 2.1's
-/// size and download, then Add / Subtract / Replace to put the preview into the mask, Fill to
-/// paint it with the paint color, and Clear Points. Every control stays; ones that can't act are
-/// disabled.
+/// size and download, then Shrink and Grow to move the preview's edge, Add / Subtract / Replace to
+/// put it into the mask, Fill to paint it with the paint color, and Clear Points. Every control
+/// stays; ones that can't act are disabled.
 struct AutoMaskBar: View {
   @Environment(CreateModel.self) private var model
   @Environment(\.undoManager) private var undoManager
@@ -22,6 +22,8 @@ struct AutoMaskBar: View {
     } footer: {
       if let failure = model.autoMask.failure ?? download.failure {
         Text(failure).font(.caption).foregroundStyle(.red).lineLimit(2)
+      } else if let pixels = model.autoMask.shrunkAwayBy {
+        Text("Shrinking by \(pixels) px leaves nothing.").font(.caption).foregroundStyle(.secondary)
       }
     }
     .onAppear { download.refresh() }
@@ -108,24 +110,44 @@ struct AutoMaskBar: View {
     #endif
   }
 
-  /// Add / Subtract / Replace, Fill and Clear Points.
+  /// Shrink and Grow, Add / Subtract / Replace, Fill and Clear Points.
   @ViewBuilder private var committing: some View {
-    let session = model.autoMask
-    let paints = model.canPaintMask
+    @Bindable var session = model.autoMask
+    let paints = model.canPaintMask, edits = model.canEditMask
     let hasPreview = session.preview != nil
+    // Nothing to commit when nothing is selected, or shrinking left nothing.
+    let hasSelection = session.preview?.stroke != nil
     ProgressView().controlSize(.small).opacity(session.isBusy ? 1 : 0)
+    Button("Shrink") {
+      session.adjust(by: -session.growStep, model: model, undoManager: undoManager)
+    }
+    .disabled(!edits || !session.canAdjust(by: -session.growStep))
+    .help("Move the selection's edge in by \(session.growStep) px. \(Self.growState(session.grow))")
+    BrushSizeMenu(
+      "Grow and Shrink Amount",
+      size: Binding(get: { Double(session.growStep) }, set: { session.growStep = Int($0) }),
+      sizes: AutoMaskSession.growSteps.map(Double.init),
+      help: "How far Shrink and Grow move the selection's edge, in image pixels"
+    )
+    .disabled(!edits)
+    Button("Grow") {
+      session.adjust(by: session.growStep, model: model, undoManager: undoManager)
+    }
+    .disabled(!edits || !session.canAdjust(by: session.growStep))
+    .help("Move the selection's edge out by \(session.growStep) px. \(Self.growState(session.grow))")
+    Divider().frame(height: 18)
     ForEach(AutoMaskMode.allCases, id: \.self) { mode in
       Button(mode.title) {
         model.commitAutoMaskPreview(mode: mode, undoManager: undoManager)
       }
-      .disabled(!hasPreview || session.isBusy || (mode == .subtract ? model.canvasMask == nil : !paints))
+      .disabled(!hasSelection || session.isBusy || (mode == .subtract ? model.canvasMask == nil : !paints))
       .help(Self.help(mode))
     }
     // Into the paint layer instead of the mask.
     Button("Fill") {
       model.fillAutoMaskPreview(undoManager: undoManager)
     }
-    .disabled(!hasPreview || session.isBusy || !model.canPaintColor)
+    .disabled(!hasSelection || session.isBusy || !model.canPaintColor)
     .help("Fill the selection with the paint color (the Color layer's), leaving the mask as it is")
     Button("Clear Points", systemImage: "xmark.circle") {
       model.autoMask.clearPoints(model: model, undoManager: undoManager)
@@ -133,6 +155,12 @@ struct AutoMaskBar: View {
     .labelStyle(.iconOnly)
     .help("Clear Points (Esc)")
     .disabled(!session.hasPrompt && !hasPreview)
+  }
+
+  /// What Grow and Shrink come to so far, for their tooltips.
+  static func growState(_ pixels: Int) -> String {
+    if pixels == 0 { return "Now as it was selected." }
+    return "Now \(abs(pixels)) px \(pixels > 0 ? "out from" : "in from") where it was selected."
   }
 
   private static func help(_ mode: AutoMaskMode) -> String {

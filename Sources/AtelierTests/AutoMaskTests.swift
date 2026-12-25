@@ -227,6 +227,229 @@ struct AutoMaskTests {
     #expect(coverage[90 * 1000 + 210] == 0)
   }
 
+  // MARK: Grow and Shrink
+
+  @Test func smartRefinementsKeepTheGrowAndNewSelectionsDrop() {
+    func point(_ x: Double) -> SAMSegmenter.Point { .init(location: CGPoint(x: x, y: 5), positive: true) }
+    let box = CGRect(x: 10, y: 10, width: 20, height: 20)
+    // Another point, or a box around the points: the same selection, refined.
+    let clicked = AutoMaskPrompt(points: [point(1)], grow: 8)
+    #expect(clicked.adding(point(2)) == AutoMaskPrompt(points: [point(1), point(2)], grow: 8))
+    #expect(clicked.boxed(box) == AutoMaskPrompt(points: [point(1)], box: box, grow: 8))
+    #expect(AutoMaskPrompt(box: box, grow: -8).adding(point(2)).grow == -8)
+    // A first point or a box of its own starts over.
+    #expect(AutoMaskPrompt(shape: .rect(box), grow: 8).adding(point(1)) == AutoMaskPrompt(points: [point(1)]))
+    #expect(AutoMaskPrompt(subject: true, grow: 8).adding(point(1)) == AutoMaskPrompt(points: [point(1)]))
+    #expect(AutoMaskPrompt(box: box, grow: 8).boxed(box.offsetBy(dx: 5, dy: 0)).grow == 0)
+    #expect(AutoMaskPrompt(subject: true, grow: 8).boxed(box) == AutoMaskPrompt(box: box))
+  }
+
+  @Test func growAmountsAddUpWithinTheLimit() {
+    let prompt = AutoMaskPrompt(subject: true)
+    #expect(prompt.grown(by: -8).grown(by: 8) == prompt)
+    #expect(prompt.grown(by: 8).grown(by: 16).grow == 24)
+    #expect(prompt.grown(by: 24).unadjusted == prompt)
+    #expect(prompt.grown(by: 500).grown(by: 64).grow == AutoMaskPrompt.maxGrow)
+    #expect(prompt.grown(by: Int.min).grow == -AutoMaskPrompt.maxGrow && prompt.grown(by: Int.max).grow == AutoMaskPrompt.maxGrow)
+    // An amount alone selects nothing.
+    #expect(AutoMaskPrompt(grow: 8).isEmpty)
+  }
+
+  @Test func growStepIsOneTheMenuHas() {
+    #expect(AutoMaskSession.growSteps == [1, 2, 4, 8, 16, 32, 64])
+    #expect(AutoMaskSession.growStep(stored: nil) == 8)
+    #expect(AutoMaskSession.growStep(stored: 32) == 32)
+    #expect(AutoMaskSession.growStep(stored: 7) == 8 && AutoMaskSession.growStep(stored: "x") == 8)
+  }
+
+  /// The Select tool on a `size` canvas image, with a window's undo history, in a
+  /// project of its own in a temporary folder (`close` deletes it). Nothing is generated.
+  @MainActor
+  private struct Canvas {
+    let model: CreateModel
+    let project: Project
+    let folder: URL
+    let history = UndoManager()
+    var session: AutoMaskSession { model.autoMask }
+
+    init(width: Int, height: Int) async throws {
+      folder = FileManager.default.temporaryDirectory.appending(path: "AutoMaskTests-\(UUID().uuidString)")
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      project = Project(url: folder.appending(path: "Select.sqlite3"))
+      let store = HistoryStore(project: project)
+      await store.reload()
+      model = CreateModel(history: store)
+      model.placeOnCanvas(try CanvasRefineTests.pattern(width: width, height: height))
+      // The image's Imported entry, so nothing is still being written while the test runs.
+      await model.flushEntries()
+      history.groupsByEvent = false
+      try #require(model.canPaintMask)
+    }
+
+    func close() async {
+      await model.flushEntries()
+      await project.close()
+      try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// One user action: its own undo group, as an event gives it.
+    func act(_ body: () -> Void) {
+      history.beginUndoGrouping()
+      body()
+      history.endUndoGrouping()
+    }
+
+    func select(_ rect: CGRect) async throws {
+      act { session.setShape(.rect(rect), model: model, undoManager: history) }
+      try await settle()
+    }
+
+    func adjust(_ pixels: Int) {
+      act { session.adjust(by: pixels, model: model, undoManager: history) }
+    }
+
+    /// Until the preview is the newest selection's. The session is this test's alone, so once it
+    /// isn't busy nothing starts it again.
+    func settle() async throws {
+      let deadline = ContinuousClock.now + .seconds(20)
+      while session.isBusy {
+        try #require(ContinuousClock.now < deadline)
+        try await Task.sleep(for: .milliseconds(2))
+      }
+    }
+
+    /// What the preview covers, and what its mask stroke paints: the same pixels.
+    func selected() throws -> [UInt8] {
+      let preview = try #require(session.preview)
+      let painted = preview.stroke.map { CanvasMask(strokes: [$0]).coverage(width: preview.width, height: preview.height) }
+      #expect(painted ?? [UInt8](repeating: 0, count: preview.coverage.count) == preview.coverage)
+      #expect(preview.selectedPixels == preview.coverage.count(where: { $0 != 0 }))
+      return preview.coverage
+    }
+  }
+
+  @MainActor @Test func growAndShrinkMoveTheSelectionsEdgeOneUndoStepEach() async throws {
+    let canvas = try await Canvas(width: 200, height: 160), session = canvas.session, history = canvas.history
+    #expect(!session.canAdjust(by: 8) && !session.canAdjust(by: -8))
+    let rect = CGRect(x: 60, y: 50, width: 60, height: 40)
+    try await canvas.select(rect)
+    let original = try canvas.selected()
+    func moved(_ pixels: Int) -> [UInt8] { MaskMorphology.grown(original, width: 200, height: 160, by: pixels) }
+
+    canvas.adjust(-8)
+    try await canvas.settle()
+    #expect(try canvas.selected() == moved(-8))
+    #expect(session.preview?.selectedPixels == 44 * 24)
+    #expect(history.undoActionName == "Shrink Selection" && canvas.model.canvasMask == nil)
+    canvas.adjust(8)
+    try await canvas.settle()
+    #expect(try canvas.selected() == original)
+    #expect(session.grow == 0 && history.undoActionName == "Grow Selection")
+    canvas.adjust(16)
+    try await canvas.settle()
+    #expect(try canvas.selected() == moved(16))
+
+    // One click at a time, back to the selection as made, then forward again.
+    for expected in [0, -8, 0] {
+      history.undo()
+      try await canvas.settle()
+      #expect(try session.grow == expected && canvas.selected() == moved(expected))
+    }
+    #expect(history.undoActionName == "Select Rectangle" && session.shape == .rect(rect))
+    for expected in [-8, 0, 16] {
+      history.redo()
+      try await canvas.settle()
+      #expect(try session.grow == expected && canvas.selected() == moved(expected))
+    }
+    #expect(!history.canRedo)
+    await canvas.close()
+  }
+
+  @MainActor @Test func quickClicksEndAtTheNetAmount() async throws {
+    let canvas = try await Canvas(width: 900, height: 700), session = canvas.session
+    try await canvas.select(CGRect(x: 300, y: 250, width: 300, height: 200))
+    let original = try canvas.selected()
+    for pixels in [8, 8, -16, 32, 1, -2, 8] { canvas.adjust(pixels) }
+    #expect(session.isBusy && session.grow == 39)
+    try await canvas.settle()
+    #expect(try canvas.selected() == MaskMorphology.grown(original, width: 900, height: 700, by: 39))
+    #expect(session.preview?.grow == 39)
+    // Back to the selection as made while one is still being worked out: that one never lands.
+    canvas.adjust(8)
+    canvas.adjust(-47)
+    #expect(!session.isBusy)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(try canvas.selected() == original)
+    // A new selection made while one is being worked out wins, too.
+    canvas.adjust(64)
+    let other = CGRect(x: 10, y: 10, width: 50, height: 50)
+    try await canvas.select(other)
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(session.preview?.selectedPixels == 2500 && session.grow == 0)
+    await canvas.close()
+  }
+
+  @MainActor @Test func shrunkToNothingCannotBeCommittedAndGrowBringsItBack() async throws {
+    let canvas = try await Canvas(width: 200, height: 160), session = canvas.session, model = canvas.model
+    try await canvas.select(CGRect(x: 60, y: 50, width: 60, height: 20))
+    let original = try canvas.selected()
+    canvas.adjust(-16)
+    try await canvas.settle()
+    #expect(session.preview?.selectedPixels == 0 && session.preview?.stroke == nil && session.shrunkAwayBy == 16)
+    #expect(!session.canAdjust(by: -8) && session.canAdjust(by: 8))
+    #expect(!model.commitAutoMaskPreview(mode: .add, undoManager: nil) && !model.fillAutoMaskPreview(undoManager: nil))
+    #expect(model.canvasMask == nil && model.canvasPaint == nil && session.shape != nil)
+    // Grow counts from what was selected, not from nothing.
+    canvas.adjust(8)
+    try await canvas.settle()
+    #expect(try canvas.selected() == MaskMorphology.grown(original, width: 200, height: 160, by: -8))
+    #expect(session.shrunkAwayBy == nil && session.canAdjust(by: -8))
+    canvas.history.undo()
+    try await canvas.settle()
+    #expect(session.shrunkAwayBy == 16)
+    canvas.history.undo()
+    try await canvas.settle()
+    #expect(try canvas.selected() == original)
+    await canvas.close()
+  }
+
+  @MainActor @Test func committingTakesTheAdjustedSelectionAndUndoBringsItBack() async throws {
+    let canvas = try await Canvas(width: 200, height: 160), session = canvas.session, model = canvas.model
+    try await canvas.select(CGRect(x: 60, y: 50, width: 60, height: 40))
+    canvas.adjust(8)
+    // Still being worked out: nothing to add yet.
+    #expect(session.isBusy)
+    try await canvas.settle()
+    let grown = try canvas.selected()
+    canvas.act { _ = model.commitAutoMaskPreview(mode: .add, undoManager: canvas.history) }
+    #expect(model.canvasMask?.coverage(width: 200, height: 160) == grown)
+    #expect(session.preview == nil && session.grow == 0 && !session.canAdjust(by: 8))
+    canvas.history.undo()
+    try await canvas.settle()
+    #expect(try model.canvasMask == nil && session.grow == 8 && canvas.selected() == grown)
+    // Fill paints the same pixels.
+    canvas.act { _ = model.fillAutoMaskPreview(undoManager: canvas.history) }
+    let layer = try #require(model.canvasPaint?.layer(width: 200, height: 160))
+    #expect(CanvasMask.alpha(of: layer, width: 200, height: 160)?.map { $0 != 0 ? 255 : 0 } == grown)
+    canvas.history.undo()
+    try await canvas.settle()
+    #expect(try model.canvasPaint == nil && session.grow == 8 && canvas.selected() == grown)
+    // The next selection starts as it's drawn, and so does one after Clear.
+    try await canvas.select(CGRect(x: 10, y: 10, width: 20, height: 20))
+    #expect(session.grow == 0 && session.preview?.selectedPixels == 400)
+    canvas.history.undo()
+    try await canvas.settle()
+    #expect(try session.grow == 8 && canvas.selected() == grown)
+    canvas.act { session.clearPoints(model: model, undoManager: canvas.history) }
+    #expect(session.grow == 0 && session.preview == nil)
+    // Another image on the canvas starts over.
+    canvas.history.undo()
+    try await canvas.settle()
+    session.follow(nil)
+    #expect(session.grow == 0 && session.unadjusted == nil && session.preview == nil)
+    await canvas.close()
+  }
+
   // MARK: iPad touches for Rectangle and Lasso
 
   typealias Tracker = ShapeTouchTracker<Int>
