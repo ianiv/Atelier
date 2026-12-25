@@ -18,12 +18,25 @@ extension Automation {
   /// were; a job left waiting while another project opens saves into its own. The agent tool
   /// (`keep_unchanged_pixels`) answers with the new step, what it compared and put back, joins a
   /// job already waiting, and refuses bad numbers, a video and an original that's the step itself.
-  /// `--snapshot-dir DIR` saves the Keep Unchanged Pixels… sheet in each comparison mode
-  /// (keep-unchanged-sheet-side.png, keep-unchanged-sheet-slider.png) and for the result with its
-  /// changed areas marked (keep-unchanged-sheet-result.png, which starts from the result's
-  /// settings). The sheet's remembered values and size are set for the run only (`RunDefaults`).
   ///
-  ///   Atelier --keep-unchanged-check --project NAME [--snapshot-dir DIR] [--quit]
+  /// Changes erased with the brush: the saved step has the original's pixels exactly under the
+  /// strokes and records them, the same strokes again are refused and others aren't, and they're
+  /// never remembered for another image. In the open sheet, on that step, its strokes are there;
+  /// zoomed in, the part in view is drawn from the full images; a stroke puts the original back in
+  /// it, Undo takes it back and brings back what Clear took; and switching between Side by Side and
+  /// Slider keeps the zoom, the tool and the strokes.
+  ///
+  /// `--snapshot-dir DIR` saves the Keep Unchanged Pixels… sheet in each comparison mode
+  /// (keep-unchanged-sheet-side.png, keep-unchanged-sheet-slider.png), for the result with its
+  /// changed areas marked (keep-unchanged-sheet-result.png, which starts from the result's
+  /// settings), and for the step with erased changes, fitted and zoomed in, in each mode
+  /// (keep-unchanged-erased-fit-side.png and so on). The sheet's remembered values and size are set
+  /// for the run only (`RunDefaults`).
+  ///
+  /// `--render-times` also prints how long the sheet's renders take on a 24-megapixel pair (time a
+  /// Release build).
+  ///
+  ///   Atelier --keep-unchanged-check --project NAME [--snapshot-dir DIR] [--render-times] [--quit]
   ///
   /// Always pass a scratch `--project`: it adds steps to it, and opens (creating it) the project
   /// "NAME other" for the other-project case.
@@ -283,6 +296,44 @@ extension Automation {
       }
       check(await model.originalImage(for: result)?.tensorId == originalTensorId, "Match Colors on the result matches to the same original")
 
+      // Changes erased with the brush: a stroke down the block's left side.
+      let stroke = CanvasMask.Stroke(
+        kind: .brush, points: [CGPoint(x: block.x.lowerBound + 20, y: block.y.lowerBound - 40), CGPoint(x: block.x.lowerBound + 20, y: block.y.upperBound + 40)],
+        radius: 24)
+      let erased = Snapback.Options(changeThreshold: 15, blur: 8, feather: 60, shadeMatch: true, erased: CanvasMask(strokes: [stroke]))
+      var erasedStep: HistoryItem?
+      do {
+        let step = try await model.keepUnchanged(forAgent: edit, options: erased) { _, _ in }.item
+        let listed = history.item(tensorId: step.tensorId) ?? step
+        erasedStep = listed
+        check(listed.sidecar.snapback?.options == erased, "a step with erased changes records the strokes")
+        if let image = await history.image(tensorId: step.tensorId, in: projectName), let pixels = Snapback.rgb8(image)?.rgb {
+          let covered = CanvasMask(strokes: [stroke]).coverage(width: width, height: height)
+          let under = covered.indices.filter { covered[$0] != 0 }
+          let same = under.count { pixels[$0 * 3..<$0 * 3 + 3] == originalPixels[$0 * 3..<$0 * 3 + 3] }
+          check(!under.isEmpty && same == under.count, "under the stroke every pixel is the original's exactly (\(same) of \(under.count))")
+          let right = (256 * width + block.x.upperBound - 20) * 3
+          check(
+            zip(pixels[right..<right + 3], blockColor).allSatisfy { abs(Int($0) - Int($1)) <= 16 },
+            "the rest of the block is kept (\(Array(pixels[right..<right + 3])))")
+        } else {
+          check(false, "the step with erased changes can be read back")
+        }
+        check(
+          model.keepUnchangedProblem(for: listed, options: erased) == .sameSettings,
+          "the same settings and strokes are refused")
+        var others = erased
+        others.erased.strokes[0].radius = 30
+        check(
+          model.keepUnchangedProblem(for: listed, options: others) == nil && model.keepUnchangedProblem(for: listed, options: Snapback.Options()) == nil,
+          "other strokes, or none, aren't")
+      } catch {
+        check(false, "Keep Unchanged Pixels with erased changes: \(error.localizedDescription)")
+      }
+      KeepUnchangedSheet.remember(erased)
+      check(KeepUnchangedSheet.remembered == Snapback.Options(), "erased changes aren't remembered with the settings")
+      KeepUnchangedSheet.remember(rememberedOptions)
+
       // On a Match Colors step: the match is kept and compared with its original.
       do {
         let matched = try await model.matchColors(forAgent: edit, options: ColorMatch.Options()) { _, _ in }.item
@@ -378,7 +429,9 @@ extension Automation {
         try? await Task.sleep(for: .seconds(2))
         model.keepUnchangedSheetItem = nil
       }
+      if let erasedStep { await checkKeepUnchangedBrush(model, step: erasedStep, folder: value("--snapshot-dir"), check: check) }
       check(KeepUnchangedSheet.remembered == rememberedOptions, "opening the sheet leaves its remembered settings as they were")
+      if args.contains("--render-times") { await timeKeepUnchangedRenders() }
 
       // Left waiting while another project opens: it saves into its own.
       model.setQueuePaused(true)
@@ -410,6 +463,119 @@ extension Automation {
       await history.open(projectName)
       while !history.isLoaded { try? await Task.sleep(for: .milliseconds(50)) }
       finish()
+    }
+  }
+
+  /// The open sheet on `step`, made with one stroke: zooming, erasing, Undo and Clear, and the two
+  /// comparisons sharing it all (`KeepUnchangedModel`).
+  private static func checkKeepUnchangedBrush(
+    _ model: CreateModel, step: HistoryItem, folder: String?, check: (Bool, String) -> Void
+  ) async {
+    @MainActor func snapshot(_ name: String) {
+      guard let folder else { return }
+      let url = URL(fileURLWithPath: folder).appendingPathComponent("keep-unchanged-erased-\(name).png")
+      print("\(AutomationWindows.snapshotSheet(to: url) ? "saved" : "couldn't save") \(url.path)")
+    }
+    /// Waits (up to 10 s) for `condition`.
+    @MainActor func reached(_ condition: () -> Bool) async -> Bool {
+      for _ in 0..<200 {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(50))
+      }
+      return false
+    }
+    let modeKey = "keepUnchangedCompareMode"
+    RunDefaults.set(ColorMatchSheet.CompareMode.sideBySide.rawValue, forKey: modeKey)
+    RunDefaults.set(false, forKey: "keepUnchangedShowsChanges")
+    KeepUnchangedModel.current = nil
+    model.keepUnchangedSheetItem = step
+    guard await reached({ KeepUnchangedModel.current?.shown != nil }), let sheet = KeepUnchangedModel.current else {
+      return check(false, "the sheet opens on the step with erased changes")
+    }
+    check(sheet.strokes == step.sidecar.snapback?.options.erased.strokes && sheet.unapplied.isEmpty, "the sheet starts with the step's strokes")
+    sheet.tool = .erase
+    check(
+      await reached { RunDefaults.store.bool(forKey: "keepUnchangedShowsChanges") }, "Erase Changes turns on Show Changed Areas")
+    try? await Task.sleep(for: .seconds(1))
+    snapshot("fit-side")
+
+    // The check's images are small enough to be previewed whole, so nothing is rendered apart.
+    sheet.canvas.zoom(to: 3)
+    try? await Task.sleep(for: .milliseconds(500))
+    check(sheet.window != nil && sheet.canvas.scale == 3, "zoomed in, the sheet knows the part in view (\(sheet.window.map { "\($0)" } ?? "none"))")
+    let kept = sheet.shown?.fitted.changed ?? 0
+    sheet.erase([CGPoint(x: 400, y: 200), CGPoint(x: 430, y: 240)], radius: 14, width: 768, height: 512)
+    check(await reached { sheet.unapplied.isEmpty && sheet.shown?.options.erased.strokes.count == 2 }, "a stroke is drawn into the result")
+    check((sheet.shown?.fitted.changed ?? 1) < kept, "less counts as changed after it")
+    try? await Task.sleep(for: .milliseconds(500))
+    snapshot("zoomed-side")
+    let strokes = sheet.strokes
+    RunDefaults.set(ColorMatchSheet.CompareMode.slider.rawValue, forKey: modeKey)
+    try? await Task.sleep(for: .seconds(1))
+    check(
+      KeepUnchangedModel.current === sheet && sheet.canvas.scale == 3 && sheet.tool == .erase && sheet.strokes == strokes,
+      "switching to Slider keeps the zoom, the tool and the strokes")
+    snapshot("zoomed-slider")
+    sheet.canvas.zoomToFit()
+    try? await Task.sleep(for: .seconds(1))
+    snapshot("fit-slider")
+    sheet.clear()
+    check(await reached { sheet.shown?.options.erased.strokes.isEmpty == true }, "Clear brings every change back")
+    sheet.undo()
+    check(sheet.strokes == strokes, "Undo brings back what Clear took")
+    sheet.undo()
+    check(sheet.strokes.count == 1 && !sheet.canUndo, "and then takes back the stroke")
+    model.keepUnchangedSheetItem = nil
+    RunDefaults.set(ColorMatchSheet.CompareMode.sideBySide.rawValue, forKey: modeKey)
+    RunDefaults.set(false, forKey: "keepUnchangedShowsChanges")
+    try? await Task.sleep(for: .seconds(1))
+  }
+
+  /// Prints how long the sheet's renders take on a 6000 × 4000 edit with one large change and a
+  /// stroke through it: the best and the median of five.
+  @concurrent private static func timeKeepUnchangedRenders() async {
+    let width = 6000, height = 4000
+    var original = [UInt8](repeating: 0, count: width * height * 3), edited = original
+    for y in 0..<height {
+      for x in 0..<width {
+        let i = (y * width + x) * 3
+        let changed = (2000..<3500).contains(x) && (1200..<2600).contains(y)
+        for c in 0..<3 {
+          let value = UInt8(30 + x * 100 / width + y * 60 / height + (x &* 31 ^ y &* 17) % 8 + c * 10)
+          original[i + c] = value
+          edited[i + c] = changed ? UInt8(200 - c * 60) : value + 4
+        }
+      }
+    }
+    guard let editedImage = Snapback.cgImage(rgb: edited, width: width, height: height),
+          let originalImage = Snapback.cgImage(rgb: original, width: width, height: height),
+          let preview = try? await Snapback.Preview.make(edited: editedImage, original: originalImage)
+    else { return print("render times: the images couldn't be made") }
+    let plain = Snapback.Options()
+    var erased = plain
+    erased.erased = CanvasMask(strokes: [.init(kind: .brush, points: [CGPoint(x: 1900, y: 1500), CGPoint(x: 3000, y: 2000)], radius: 150)])
+    func time(_ name: String, _ work: () async throws -> Bool) async {
+      var times: [Double] = []
+      for _ in 0..<5 {
+        let start = ContinuousClock.now
+        guard (try? await work()) == true else { return print("render times: \(name) failed") }
+        times.append(start.duration(to: .now) / .milliseconds(1))
+      }
+      times.sort()
+      print(String(format: "render times: %@ best %.0f ms, median %.0f ms", name, times[0], times[2]))
+    }
+    await time("fitted \(preview.width)×\(preview.height)") { try await preview.rendering(plain) != nil }
+    await time("fitted with a stroke") { try await preview.rendering(erased) != nil }
+    let shift = (try? await preview.rendering(erased))??.shift
+    // What a pane of 480 × 420 points (Side by Side) or 968 × 420 (Slider) shows on a 2× display.
+    for (name, size) in [("Side by Side", CGSize(width: 480, height: 420)), ("Slider", CGSize(width: 968, height: 420))] {
+      for zoom in [0.25, 0.5, 1] {
+        let viewport = EditViewport(imageWidth: width, imageHeight: height, viewSize: size, displayScale: 2, scale: zoom)
+        guard let window = viewport.window else { continue }
+        await time("\(name) at \(Int(zoom * 100))% (\(window.outputWidth)×\(window.outputHeight))") {
+          try await preview.renderingWindow(window, options: erased, shift: shift) != nil
+        }
+      }
     }
   }
 }
