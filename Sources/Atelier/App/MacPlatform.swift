@@ -655,6 +655,7 @@ extension ToolPointer {
     case .standard: nil
     case .hidden: Self.blank
     case .crosshair: .rectSelection
+    case .columnResize: .columnResize
     }
   }
 

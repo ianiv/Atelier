@@ -193,10 +193,10 @@ extension View {
 }
 
 /// The pointer a tool shows over the image: the arrow; none, where a brush's `BrushOutline`
-/// stands in for it; or the crosshair, for tools that drag out a shape (Rectangle and Lasso select,
-/// Crop, Heal's source).
+/// stands in for it; the crosshair, for tools that drag out a shape (Rectangle and Lasso select,
+/// Crop, Heal's source); or the left-right resize pointer, over a comparison's divider.
 enum ToolPointer {
-  case standard, hidden, crosshair
+  case standard, hidden, crosshair, columnResize
 }
 
 extension View {

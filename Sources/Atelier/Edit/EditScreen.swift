@@ -261,8 +261,8 @@ private struct EditCompareControl: View {
   #endif
 }
 
-/// − / zoom level / +, as the Create screen's status bar has them.
-private struct EditZoomControls: View {
+/// − / zoom level / +, as the Create screen's status bar has them. Keep Unchanged Pixels…'s too.
+struct EditZoomControls: View {
   let canvas: CanvasState
 
   var body: some View {
