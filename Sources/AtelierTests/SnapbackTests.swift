@@ -1,4 +1,5 @@
 @testable import Atelier
+import CoreGraphics
 import Testing
 
 /// Snapback (`Snapback`, Ideogram 4.6's snapback.py) against values worked out by hand in plain
@@ -168,6 +169,116 @@ struct SnapbackTests {
     #expect(weighed.alpha?.count == width * height && weighed.pixels == full.pixels)
   }
 
+  // MARK: Erased changes
+
+  /// `run` with Keep Unchanged Pixels…'s extras.
+  func erasing(
+    _ strokes: [CanvasMask.Stroke], _ edited: [UInt8], _ original: [UInt8], width: Int, height: Int, options: Snapback.Options
+  ) throws -> Snapback.Outcome {
+    try Snapback.run(
+      output: edited, reference: original, width: width, height: height, changeThreshold: Float(options.changeThreshold),
+      blur: Double(options.blur), feather: Double(options.feather), shadeMatch: options.shadeMatch,
+      erased: Snapback.coverage(of: CanvasMask(strokes: strokes), width: width, height: height), erasedFade: options.erasedFade,
+      keepsAlpha: true
+    ) { _ in }
+  }
+
+  /// With nothing erased (no strokes, or none that reach the image) the result is the script's to
+  /// the byte.
+  @Test func nothingErasedChangesNothing() throws {
+    let width = 160, height = 120
+    let original = SnapbackPair.gradient(width: width, height: height)
+    let edited = SnapbackPair.edited(original, width: width, height: height, blocks: [CGRect(x: 60, y: 40, width: 30, height: 30)])
+    let options = Snapback.Options(changeThreshold: 15, blur: 2, feather: 20, shadeMatch: true)
+    let plain = Snapback.run(output: edited, reference: original, width: width, height: height, blur: 2, feather: 20)
+    #expect(plain.shift != nil)
+    for strokes in [[], [CanvasMask.Stroke(kind: .brush, points: [CGPoint(x: -90, y: 10)], radius: 20)]] {
+      let same = try erasing(strokes, edited, original, width: width, height: height, options: options)
+      #expect(same.pixels == plain.pixels && same.shift == plain.shift && same.restored == plain.restored && same.changed == plain.changed)
+    }
+  }
+
+  /// Under a stroke the original is back exactly, also one narrower than Blend through the middle
+  /// of a change; the change stays either side of it, fading in over the short fade alone.
+  @Test func aStrokeBringsTheOriginalBack() throws {
+    let width = 200, height = 160
+    let original = SnapbackPair.gradient(width: width, height: height)
+    let edited = SnapbackPair.edited(original, width: width, height: height, blocks: [CGRect(x: 40, y: 40, width: 120, height: 80)])
+    let options = Snapback.Options(changeThreshold: 15, blur: 2, feather: 60, shadeMatch: false)
+    let stroke = CanvasMask.Stroke(kind: .brush, points: [CGPoint(x: 100, y: 20), CGPoint(x: 100, y: 140)], radius: 6)
+    let outcome = try erasing([stroke], edited, original, width: width, height: height, options: options)
+    let covered = CanvasMask(strokes: [stroke]).coverage(width: width, height: height)
+    #expect(covered.contains(255))
+    for i in covered.indices where covered[i] != 0 {
+      #expect(outcome.pixels[i * 3..<i * 3 + 3] == original[i * 3..<i * 3 + 3])
+    }
+    for x in [80, 120] {
+      let i = (80 * width + x) * 3
+      #expect(Array(outcome.pixels[i..<i + 3]) == SnapbackPair.block, "20 px off the stroke the change is whole")
+    }
+    let alpha = try #require(outcome.alpha)
+    let next = alpha[80 * width + 107], further = alpha[80 * width + 112]
+    #expect(next > 0 && next < further && further < 1, "it fades in")
+  }
+
+  /// A change erased whole goes with the blend around it: the original everywhere.
+  @Test func aChangeErasedWholeLeavesNoHalo() throws {
+    let width = 200, height = 160
+    let original = SnapbackPair.gradient(width: width, height: height)
+    let edited = SnapbackPair.edited(original, width: width, height: height, blocks: [CGRect(x: 90, y: 70, width: 20, height: 20)])
+    let stroke = CanvasMask.Stroke(kind: .brush, points: [CGPoint(x: 100, y: 80)], radius: 24)
+    let outcome = try erasing([stroke], edited, original, width: width, height: height, options: Snapback.Options())
+    #expect(outcome.pixels == original && outcome.restored == 1 && outcome.changed == 0 && outcome.shift == nil)
+  }
+
+  /// Match Shading measures around what's kept without the erased changes in it: erasing one of
+  /// two leaves the other shaded as if the first had never been made.
+  @Test func shadingLeavesErasedChangesOut() throws {
+    let width = 200, height = 120
+    let original = SnapbackPair.gradient(width: width, height: height)
+    let kept = CGRect(x: 60, y: 40, width: 30, height: 30), erased = CGRect(x: 110, y: 40, width: 30, height: 30)
+    let both = SnapbackPair.edited(original, width: width, height: height, blocks: [kept, erased])
+    let options = Snapback.Options(changeThreshold: 15, blur: 1, feather: 40, shadeMatch: true)
+    let stroke = CanvasMask.Stroke(kind: .brush, points: [CGPoint(x: 125, y: 45), CGPoint(x: 125, y: 65)], radius: 24)
+    let shift = try #require(try erasing([stroke], both, original, width: width, height: height, options: options).shift)
+    let alone = SnapbackPair.edited(original, width: width, height: height, blocks: [kept])
+    let expected = try #require(try erasing([], alone, original, width: width, height: height, options: options).shift)
+    let uncorrected = try #require(try erasing([], both, original, width: width, height: height, options: options).shift)
+    #expect(abs(shift.x - expected.x) < 0.5 && abs(shift.y - expected.y) < 0.5 && abs(shift.z - expected.z) < 0.5, "\(shift) \(expected)")
+    #expect(uncorrected != shift)
+  }
+
+  /// The part in view at 100% is that part of what the job makes, pixel for pixel, wherever it is
+  /// in the image, with strokes and with the whole image's shade shift; and a scaled one covers
+  /// the window to a pixel.
+  @Test func aWindowIsACropOfTheWhole() async throws {
+    let width = 520, height = 300
+    let original = SnapbackPair.gradient(width: width, height: height)
+    let edited = SnapbackPair.edited(
+      original, width: width, height: height, blocks: [CGRect(x: 150, y: 100, width: 100, height: 80), CGRect(x: 470, y: 260, width: 50, height: 40)])
+    let editedImage = try #require(Snapback.cgImage(rgb: edited, width: width, height: height))
+    let originalImage = try #require(Snapback.cgImage(rgb: original, width: width, height: height))
+    let stroke = CanvasMask.Stroke(kind: .brush, points: [CGPoint(x: 140, y: 150), CGPoint(x: 210.5, y: 130.3)], radius: 12)
+    let options = Snapback.Options(changeThreshold: 15, blur: 2, feather: 20, shadeMatch: true, erased: CanvasMask(strokes: [stroke]))
+    let (whole, outcome) = try await Snapback.keepingUnchanged(editedImage, original: originalImage, options: options)
+    let pixels = try #require(Snapback.rgb8(whole)).rgb
+    let preview = try await Snapback.Preview.make(edited: editedImage, original: originalImage)
+    for window in [
+      EditPipeline.Window(x: 160, y: 96, width: 128, height: 96), .init(x: 0, y: 0, width: 192, height: 128),
+      .init(x: 448, y: 224, width: 72, height: 76),
+    ] {
+      let part = try #require(try await preview.renderingWindow(window, options: options, shift: outcome.shift))
+      #expect(part.rect == CGRect(x: window.x, y: window.y, width: window.width, height: window.height))
+      let made = try #require(Snapback.rgb8(part.image)).rgb
+      let crop = (window.y..<window.y + window.height).flatMap { pixels[($0 * width + window.x) * 3..<($0 * width + window.x + window.width) * 3] }
+      #expect(made == crop, "\(window)")
+    }
+    let window = EditPipeline.Window(x: 128, y: 64, width: 256, height: 192, scale: EditViewport.renderScale(zoom: 0.55))
+    let part = try #require(try await preview.renderingWindow(window, options: options, shift: outcome.shift))
+    #expect(part.rect.minX >= 128 && part.rect.minX < 130 && part.rect.maxX <= 384 && part.rect.maxX > 382)
+    #expect(part.rect.minY >= 64 && part.rect.minY < 66 && part.rect.maxY <= 256 && part.rect.maxY > 254)
+  }
+
   @Test func scriptDefaults() {
     let width = 160, height = 160
     let reference = (0..<width * height * 3).map { UInt8(($0 / 3 % width + $0 / 3 / width + $0 % 3 * 50) % 200 + 20) }
@@ -184,5 +295,34 @@ struct SnapbackTests {
     for index in [0, 159 * 3 + 1, 159 * width * 3 + 2] { #expect(result[index] == reference[index]) }
     let centre = (80 * width + 80) * 3
     #expect(result[centre] > 200 && result[centre + 1] < 40 && result[centre + 2] < 40)
+  }
+}
+
+/// An original and its edit for the Keep Unchanged Pixels tests: a gradient, and the same nudged by
+/// less than the threshold with blocks painted in.
+enum SnapbackPair {
+  static let block: [UInt8] = [250, 20, 20]
+
+  static func gradient(width: Int, height: Int) -> [UInt8] {
+    var pixels = [UInt8]()
+    pixels.reserveCapacity(width * height * 3)
+    for y in 0..<height {
+      for x in 0..<width {
+        for c in 0..<3 { pixels.append(UInt8((x * 100 / width + y * 60 / height + c * 30) % 230 + 10)) }
+      }
+    }
+    return pixels
+  }
+
+  static func edited(_ original: [UInt8], width: Int, height: Int, blocks: [CGRect]) -> [UInt8] {
+    var pixels = original.map { $0 + 3 }
+    for rect in blocks {
+      for y in max(Int(rect.minY), 0)..<min(Int(rect.maxY), height) {
+        for x in max(Int(rect.minX), 0)..<min(Int(rect.maxX), width) {
+          for c in 0..<3 { pixels[(y * width + x) * 3 + c] = block[c] }
+        }
+      }
+    }
+    return pixels
   }
 }

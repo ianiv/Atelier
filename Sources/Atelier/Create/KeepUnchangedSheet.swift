@@ -8,7 +8,9 @@ import SwiftUI
 ///
 /// The preview compares both images fit to `Snapback.Preview.side`, with the smoothing and blend
 /// scaled as far as the images were, so it comes close to the full-size job without matching it
-/// to the pixel; the sheet says so. Laid out as Match Colors… is.
+/// to the pixel; the sheet says so. Zoomed in, the part in view is compared from the full-size
+/// images. Changes can be erased with a brush, so the original comes back there
+/// (`KeepUnchangedModel`, `Snapback.Options.erased`). Laid out as Match Colors… is.
 struct KeepUnchangedSheet: View {
   @Environment(CreateModel.self) private var create
   @Environment(\.dismiss) private var dismiss
@@ -26,7 +28,9 @@ struct KeepUnchangedSheet: View {
   private let blurRange: ClosedRange<Int>
   private let featherRange: ClosedRange<Int>
   @State private var preview: Result<Snapback.Preview, Snapback.Failure>?
-  @State private var rendered: Snapback.Preview.Rendered?
+  /// The zoom, the erased changes and the result as drawn.
+  @State private var model: KeepUnchangedModel
+  @AppStorage("keepUnchangedBrushSize", store: RunDefaults.store) private var brushSize = 32.0
   /// The height the controls take when all of them show, which is as tall as their scroll view
   /// may grow: the pictures get the rest.
   @State private var controlsHeight: CGFloat = 280
@@ -52,6 +56,7 @@ struct KeepUnchangedSheet: View {
     _blur = State(initialValue: Double(start.blur))
     _feather = State(initialValue: Double(start.feather))
     _shadeMatch = State(initialValue: start.shadeMatch)
+    _model = State(initialValue: KeepUnchangedModel(strokes: start.erased.strokes))
   }
 
   /// The settings last applied here, or the defaults.
@@ -73,7 +78,8 @@ struct KeepUnchangedSheet: View {
     range.lowerBound...max(range.upperBound, value)
   }
 
-  /// Keeps `options` for the next time the sheet opens on an image without settings of its own.
+  /// Keeps `options` for the next time the sheet opens on an image without settings of its own:
+  /// not the erased changes, which are where they are in this image.
   static func remember(_ options: Snapback.Options) {
     RunDefaults.set(options.changeThreshold, forKey: thresholdKey)
     RunDefaults.set(options.blur, forKey: blurKey)
@@ -83,9 +89,12 @@ struct KeepUnchangedSheet: View {
 
   private var options: Snapback.Options {
     Snapback.Options(
-      changeThreshold: Int(threshold.rounded()), blur: Int(blur.rounded()), feather: Int(feather.rounded()), shadeMatch: shadeMatch
+      changeThreshold: Int(threshold.rounded()), blur: Int(blur.rounded()), feather: Int(feather.rounded()), shadeMatch: shadeMatch,
+      erased: CanvasMask(strokes: model.strokes)
     ).snapped
   }
+
+  private var rendered: Snapback.Preview.Rendered? { model.shown?.fitted }
 
   /// The step whose image is compared: the edit a step this made was made from.
   private var source: HistoryItem? { create.keepUnchangedTarget(for: item)?.source }
@@ -110,8 +119,9 @@ struct KeepUnchangedSheet: View {
   }
 
   /// What's worth knowing about the image before running: that it's run again from the edit, or
-  /// that the edit was made with the setting on.
+  /// that the edit was made with the setting on. Or that the last stroke wasn't kept.
   private var imageNote: String {
+    if model.isFull { return "That's as much as can be erased in one image. A larger brush covers more with each stroke." }
     if item.sidecar.snapback != nil { return "Runs again on the image this one was made from." }
     if let source, Snapback.ranDuringGeneration(Snapback.facts(of: source)) { return Snapback.ranDuringGenerationNote }
     return " "
@@ -130,6 +140,7 @@ struct KeepUnchangedSheet: View {
       .frame(maxWidth: .infinity)
       pictures
         .frame(maxWidth: .infinity, minHeight: Self.minPicturesHeight, maxHeight: .infinity)
+      KeepUnchangedControls(model: model, brushSize: $brushSize, isReady: readyPreview != nil)
       // As Match Colors… lays it out: ahead of the pictures for room, then scrolling.
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
@@ -175,6 +186,8 @@ struct KeepUnchangedSheet: View {
         Button("Cancel", role: .cancel) { dismiss() }
           .keyboardShortcut(.cancelAction)
         Button("Apply") {
+          // Return pressed part way through a stroke would leave that stroke out.
+          guard !model.isMoving else { return }
           if create.keepUnchanged(item, options: options) { Self.remember(options) }
           dismiss()
         }
@@ -187,12 +200,21 @@ struct KeepUnchangedSheet: View {
       minWidth: Self.minSize.width, minHeight: Self.minSize.height, idealSize: Self.defaultSize, rememberedAs: Self.sizeKey)
     // Once: the images don't change under the sheet.
     .task { preview = await create.keepUnchangedPreview(for: item) }
-    // Again whenever a setting changes (or the preview arrives), away from the main actor; a
-    // newer one cancels this one.
-    .task(id: Rendering(options: options, ready: readyPreview != nil)) {
-      guard let readyPreview, let made = try? await readyPreview.rendering(options), !Task.isCancelled else { return }
-      rendered = made
+    // Again whenever a setting, the erased changes or the part in view changes (or the preview
+    // arrives), away from the main actor; a newer one cancels this one.
+    .task(id: Rendering(options: options, window: model.window, ready: readyPreview != nil)) {
+      if let readyPreview { await model.render(options, window: model.window, of: readyPreview) }
     }
+    .task(id: Reading(window: model.window, ready: readyPreview != nil)) {
+      if let readyPreview { await model.readEdit(model.window, of: readyPreview) }
+    }
+    // Erasing goes by what's marked as changed.
+    .onChange(of: model.tool) { if model.tool == .erase { showsChanges = true } }
+    // Cancel and Apply close it: a drag down on a picture must never swipe it away.
+    .interactiveDismissDisabled()
+    #if os(macOS)
+    .onAppear { if Automation.isRequested { KeepUnchangedModel.current = model } }
+    #endif
   }
 
   private var readyPreview: Snapback.Preview? {
@@ -239,17 +261,21 @@ struct KeepUnchangedSheet: View {
     Binding(get: { amount.wrappedValue }, set: { amount.wrappedValue = $0.rounded() })
   }
 
-  /// What the result is drawn from: a change to either draws it again.
+  /// What the result is drawn from: a change to any of it draws it again.
   private struct Rendering: Hashable {
     var options: Snapback.Options
+    var window: EditPipeline.Window?
+    var ready: Bool
+  }
+
+  /// What the edit's part in view is read from.
+  private struct Reading: Hashable {
+    var window: EditPipeline.Window?
     var ready: Bool
   }
 
   private static let maxControlsWidth: CGFloat = 680
   private static let minPicturesHeight: CGFloat = 150
-
-  /// The result as shown, with the changed areas marked when asked.
-  private var shownResult: CGImage? { showsChanges ? rendered?.marked : rendered?.image }
 
   /// What stands in for the result while there's none; nil when it's only being drawn.
   private var resultNote: String? {
@@ -264,37 +290,34 @@ struct KeepUnchangedSheet: View {
     switch compareMode {
     case .sideBySide:
       HStack(alignment: .top, spacing: 12) {
-        picture(readyPreview?.editedImage, note: resultNote, title: "Edit")
-        picture(shownResult, note: resultNote, title: "Result")
+        VStack(spacing: 6) {
+          pane(.edit)
+          Compare.label("Edit")
+        }
+        VStack(spacing: 6) {
+          pane(.result)
+          Compare.label("Result")
+        }
       }
     case .slider:
-      SliderComparison(
-        matched: shownResult, original: readyPreview?.editedImage, matchedNote: resultNote,
-        shape: readyPreview.map { CGSize(width: $0.width, height: $0.height) }, matchedTitle: "Result", originalTitle: "Edit")
+      VStack(spacing: 6) {
+        pane(.split)
+        HStack {
+          Compare.label("Edit")
+          Spacer()
+          Compare.label("Result")
+        }
+      }
     }
+  }
+
+  private func pane(_ content: KeepUnchangedGeometry.Content) -> some View {
+    KeepUnchangedPane(
+      model: model, preview: readyPreview, content: content, note: resultNote, showsChanges: showsChanges, brushSize: brushSize)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 
   private static func label(_ title: String) -> some View {
     Text(title).font(.caption).foregroundStyle(.secondary)
-  }
-
-  /// One picture in a box that takes the room it's given, there before the picture is.
-  private func picture(_ image: CGImage?, note text: String?, title: String) -> some View {
-    VStack(spacing: 6) {
-      ZStack {
-        RoundedRectangle(cornerRadius: 6).fill(.quaternary)
-        if let image {
-          Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fit)
-            .clipShape(.rect(cornerRadius: 6))
-        } else {
-          Text(text ?? "").font(.caption).foregroundStyle(.secondary)
-            .multilineTextAlignment(.center).padding(8)
-        }
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .accessibilityElement()
-      .accessibilityLabel(title)
-      Self.label(title)
-    }
   }
 }

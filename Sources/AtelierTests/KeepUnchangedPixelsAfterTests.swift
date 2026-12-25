@@ -180,6 +180,86 @@ struct KeepUnchangedPixelsAfterTests {
     }
   }
 
+  /// Erased changes go into the profile and come back the same. Settings without any are written
+  /// with no key for them, and settings with no key are read as having none.
+  @Test func erasedChangesRoundTrip() throws {
+    let stroke = CanvasMask.Stroke(kind: .brush, points: [CGPoint(x: 10.5, y: 20), CGPoint(x: 40.2, y: 22.1)], radius: 12.5)
+    let options = Snapback.Options(changeThreshold: 20, blur: 4, feather: 30, shadeMatch: false, erased: CanvasMask(strokes: [stroke]))
+    let record = Snapback.Record(options: options, originalTensorId: 77, restored: 0.9)
+    let profile = ProjectMapping.Profile(duration: 1, inputTensorId: 12, parentTensorId: 12, snapback: record)
+    #expect(try #require(ProjectMapping.Profile(profile.bytes)).snapback == record)
+    #expect(options.snapped == options, "cleaning strokes already clean changes nothing")
+
+    let plain = try #require(String(data: JSONEncoder().encode(Snapback.Options()), encoding: .utf8))
+    #expect(!plain.contains("erased"))
+    let old = #"{"changeThreshold":20,"blur":4,"feather":30,"shadeMatch":false}"#
+    #expect(try JSONDecoder().decode(Snapback.Options.self, from: Data(old.utf8)).erased.strokes.isEmpty)
+  }
+
+  /// Strokes from a file are untrusted: only a brush's that paint, with sensible numbers, are kept;
+  /// one that can't be read costs only itself, and strokes of the wrong shape cost no settings.
+  @Test func erasedChangesFromAFileAreChecked() throws {
+    func options(_ erased: String) throws -> Snapback.Options {
+      try JSONDecoder().decode(Snapback.Options.self, from: Data(#"{"changeThreshold":20,"erased":\#(erased)}"#.utf8))
+    }
+    let read = try options(
+      #"""
+      {"strokes":[
+        {"kind":"brush","points":[[1.04,2.26],[1e9,5]],"radius":3.21,"erases":false},
+        {"kind":"brush","points":[[1,2]],"radius":3,"erases":true},
+        {"kind":"rect","points":[[1,2],[30,40]],"radius":0,"erases":false},
+        {"kind":"invert","points":[],"radius":0,"erases":false},
+        {"kind":"brush","points":[[1,2]],"radius":0,"erases":false},
+        {"kind":"brush","points":[],"radius":4,"erases":false},
+        {"kind":"brush","points":"x","radius":4,"erases":false},
+        {"kind":"spray"}, 7,
+        {"kind":"brush","points":[[5,6]],"radius":1e12,"erases":false}
+      ]}
+      """#)
+    #expect(read.changeThreshold == 20)
+    #expect(read.erased.strokes == [
+      .init(kind: .brush, points: [CGPoint(x: 1, y: 2.3), CGPoint(x: 65_536, y: 5)], radius: 3.2),
+      .init(kind: .brush, points: [CGPoint(x: 5, y: 6)], radius: 16_384),
+    ])
+    for bad in ["3", #"{"strokes":3}"#, "[]", "null"] {
+      let read = try options(bad)
+      #expect(read.changeThreshold == 20 && read.erased.strokes.isEmpty, "\(bad)")
+    }
+    let wild = CanvasMask.Stroke(kind: .brush, points: [CGPoint(x: CGFloat.nan, y: 1), CGPoint(x: 4, y: CGFloat.infinity)], radius: 4)
+    #expect(Snapback.Options.cleaned(CanvasMask(strokes: [wild, .init(kind: .brush, points: [.zero], radius: .nan)])).strokes.isEmpty)
+  }
+
+  /// Points closer than an eighth of the brush go, but never the last; and there's a limit to them
+  /// all, reached by whole strokes.
+  @Test func erasedStrokesAreThinnedAndCapped() {
+    let points = (0...100).map { CGPoint(x: Double($0), y: 0) }
+    let thinned = Snapback.Options.thinned(points, spacing: 8)
+    #expect(thinned.map(\.x) == [0, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 100])
+    #expect(Snapback.Options.thinned(thinned, spacing: 8) == thinned)
+    #expect(Snapback.Options.thinned([], spacing: 8).isEmpty)
+    let long = CanvasMask.Stroke(kind: .brush, points: (0..<9_000).map { CGPoint(x: Double($0), y: 0) }, radius: 4)
+    let capped = Snapback.Options.cleaned(CanvasMask(strokes: [long, long, long]))
+    #expect(capped.strokes.count == 2 && Snapback.Options.cleaned(capped) == capped)
+    let dot = CanvasMask.Stroke(kind: .brush, points: [.zero], radius: 4)
+    #expect(Snapback.Options.cleaned(CanvasMask(strokes: Array(repeating: dot, count: 1_500))).strokes.count == Snapback.Options.maxStrokes)
+  }
+
+  /// Other strokes make another job and another image; the same ones are refused again.
+  @Test func erasedChangesAreSettingsOfTheirOwn() {
+    let stroke = CanvasMask.Stroke(kind: .brush, points: [CGPoint(x: 10, y: 20)], radius: 12)
+    var erased = Snapback.Options()
+    erased.erased = CanvasMask(strokes: [stroke])
+    #expect(erased.snapped.erased == erased.erased)
+    let job = Snapback.Job(project: "P", sourceTensorId: 20, originalTensorId: 10, options: erased)
+    var plain = job
+    plain.options = Snapback.Options()
+    #expect(job.isSameJob(as: job) && !job.isSameJob(as: plain))
+    var own = edit(40, input: 20)
+    own.snapback = Snapback.Record(options: erased, originalTensorId: 10)
+    #expect(Snapback.repeats(own, options: erased, original: 10))
+    #expect(!Snapback.repeats(own, options: Snapback.Options(), original: 10))
+  }
+
   /// Images that don't line up are refused with the sizes named; an original with transparent
   /// areas has nothing to put back there.
   @Test func imagesThatDontLineUp() {

@@ -19,7 +19,8 @@ nonisolated extension Snapback {
   static let symbol = "square.dashed.inset.filled"
 
   /// The four settings, in the image's own pixels. Whole numbers, kept to what agents may ask for;
-  /// the sheet's sliders cover the useful part (`sheetThreshold` and the rest).
+  /// the sheet's sliders cover the useful part (`sheetThreshold` and the rest). And the changes
+  /// erased in the sheet (`erased`), which only it makes.
   struct Options: Codable, Sendable, Hashable {
     /// The average RGB difference (out of 255) from which a pixel counts as changed and is kept
     /// as made; anything under it is put back from the original.
@@ -31,6 +32,9 @@ nonisolated extension Snapback {
     var feather: Int
     /// Whether the changed part is moved in Lab to the color of what's around it.
     var shadeMatch: Bool
+    /// Where the original comes back whatever the difference: brush strokes in the image's pixels,
+    /// as `cleaned` keeps them.
+    var erased: CanvasMask
 
     static let thresholdRange = 1...255
     static let blurRange = 0...64
@@ -45,11 +49,12 @@ nonisolated extension Snapback {
         changeThreshold: Int(Snapback.changeThreshold), blur: Int(Snapback.blur), feather: Int(Snapback.feather), shadeMatch: true)
     }
 
-    init(changeThreshold: Int, blur: Int, feather: Int, shadeMatch: Bool) {
+    init(changeThreshold: Int, blur: Int, feather: Int, shadeMatch: Bool, erased: CanvasMask = CanvasMask()) {
       self.changeThreshold = changeThreshold
       self.blur = blur
       self.feather = feather
       self.shadeMatch = shadeMatch
+      self.erased = erased
     }
 
     /// Each kept to its range, so the same settings always make the same job (`Job.isSameJob`).
@@ -57,8 +62,58 @@ nonisolated extension Snapback {
       Options(
         changeThreshold: min(max(changeThreshold, Self.thresholdRange.lowerBound), Self.thresholdRange.upperBound),
         blur: min(max(blur, Self.blurRange.lowerBound), Self.blurRange.upperBound),
-        feather: min(max(feather, Self.featherRange.lowerBound), Self.featherRange.upperBound), shadeMatch: shadeMatch)
+        feather: min(max(feather, Self.featherRange.lowerBound), Self.featherRange.upperBound), shadeMatch: shadeMatch,
+        erased: Self.cleaned(erased))
     }
+
+    /// The most strokes kept, and the most points in all of them: a step's settings are read with
+    /// the project's whole list.
+    static let maxStrokes = 1_000
+    static let maxPoints = 20_000
+    /// Beyond any image and any brush on one.
+    private static let maxCoordinate = 65_536.0
+    private static let radiusRange = 0.5...16_384.0
+
+    /// The strokes `erased` keeps of `mask`, which may come from a file: brush strokes that paint,
+    /// with finite numbers, to a tenth of a pixel, their points an eighth of the brush apart, up to
+    /// `maxStrokes` and `maxPoints`. Cleaning them again changes nothing, so the same strokes
+    /// always make the same job.
+    static func cleaned(_ mask: CanvasMask) -> CanvasMask {
+      func tenths(_ value: Double) -> Double { (min(max(value, -maxCoordinate), maxCoordinate) * 10).rounded() / 10 }
+      var strokes: [CanvasMask.Stroke] = []
+      var room = maxPoints
+      for stroke in mask.strokes {
+        guard stroke.kind == .brush, !stroke.erases, stroke.radius.isFinite, stroke.radius > 0 else { continue }
+        let radius = tenths(min(max(stroke.radius, radiusRange.lowerBound), radiusRange.upperBound))
+        let points = thinned(
+          stroke.points.filter { $0.x.isFinite && $0.y.isFinite }.map { CGPoint(x: tenths($0.x), y: tenths($0.y)) }, spacing: radius / 8)
+        guard !points.isEmpty else { continue }
+        guard strokes.count < maxStrokes, points.count <= room else { break }
+        room -= points.count
+        strokes.append(CanvasMask.Stroke(kind: .brush, points: points, radius: radius))
+      }
+      return CanvasMask(strokes: strokes)
+    }
+
+    /// `points` without those closer than `spacing` to the one kept before; the last always stays,
+    /// so the stroke ends where it did.
+    static func thinned(_ points: [CGPoint], spacing: Double) -> [CGPoint] {
+      guard let first = points.first, let last = points.last else { return [] }
+      var kept = [first]
+      for point in points.dropFirst() where hypot(point.x - kept[kept.count - 1].x, point.y - kept[kept.count - 1].y) >= spacing {
+        kept.append(point)
+      }
+      if kept[kept.count - 1] != last { kept.append(last) }
+      return kept
+    }
+
+    /// How far what's kept fades out next to an erased change: short, so a small brush takes out
+    /// what it covers and no more, and never past Blend.
+    var erasedFade: Double { Double(min(feather, 12)) }
+
+    /// How far from a pixel the image can still decide what it becomes: a part of the image
+    /// compared with this much around it comes out as it does in the whole.
+    var reach: Int { 4 * blur + feather + 12 }
 
     /// `value` as a whole number in `range`; nil when it isn't a finite number.
     static func whole(_ value: Double?, in range: ClosedRange<Int>) -> Int? {
@@ -66,7 +121,17 @@ nonisolated extension Snapback {
       return Int(min(max(value.rounded(), Double(range.lowerBound)), Double(range.upperBound)))
     }
 
-    private enum CodingKeys: String, CodingKey { case changeThreshold, blur, feather, shadeMatch }
+    private enum CodingKeys: String, CodingKey { case changeThreshold, blur, feather, shadeMatch, erased }
+
+    /// The erased strokes as a file has them: ones that can't be read are left out, not the rest.
+    private struct ErasedStrokes: Decodable {
+      struct Lenient: Decodable {
+        let stroke: CanvasMask.Stroke?
+        init(from decoder: Decoder) throws { stroke = try? CanvasMask.Stroke(from: decoder) }
+      }
+
+      var strokes: [Lenient]
+    }
 
     /// Read from a saved step or queue, which are untrusted: numbers are read as any number, kept
     /// to their ranges, and a missing or unreadable one is the default.
@@ -78,6 +143,19 @@ nonisolated extension Snapback {
       blur = Self.whole(number(.blur), in: Self.blurRange) ?? defaults.blur
       feather = Self.whole(number(.feather), in: Self.featherRange) ?? defaults.feather
       shadeMatch = ((try? c.decodeIfPresent(Bool.self, forKey: .shadeMatch)) ?? nil) ?? defaults.shadeMatch
+      let strokes = (try? c.decodeIfPresent(ErasedStrokes.self, forKey: .erased)) ?? nil
+      erased = Self.cleaned(CanvasMask(strokes: strokes?.strokes.compactMap(\.stroke) ?? []))
+    }
+
+    /// `erased` only when there's any: without, the settings are written as they are for every
+    /// other way to make them.
+    func encode(to encoder: Encoder) throws {
+      var c = encoder.container(keyedBy: CodingKeys.self)
+      try c.encode(changeThreshold, forKey: .changeThreshold)
+      try c.encode(blur, forKey: .blur)
+      try c.encode(feather, forKey: .feather)
+      try c.encode(shadeMatch, forKey: .shadeMatch)
+      if !erased.strokes.isEmpty { try c.encode(erased, forKey: .erased) }
     }
   }
 
@@ -292,7 +370,8 @@ nonisolated extension Snapback {
       outcome = try run(
         output: made, reference: reference, width: edited.width, height: edited.height,
         changeThreshold: Float(options.changeThreshold), blur: Double(options.blur), feather: Double(options.feather),
-        shadeMatch: options.shadeMatch, keepsAlpha: false
+        shadeMatch: options.shadeMatch, erased: coverage(of: options.erased, width: edited.width, height: edited.height),
+        erasedFade: options.erasedFade, keepsAlpha: false
       ) { fraction in
         try Task.checkCancellation()
         progress(0.1 + 0.85 * fraction)
@@ -303,6 +382,14 @@ nonisolated extension Snapback {
     outcome.pixels = []
     guard let image else { throw Failure.unreadable }
     return (image, outcome)
+  }
+
+  /// The pixels `erased` covers in a `width` × `height` image, or in a scaled part of one
+  /// (`CanvasMask.coverage`); nil with no strokes.
+  static func coverage(
+    of erased: CanvasMask, width: Int, height: Int, scale: (x: Double, y: Double) = (1, 1), origin: CGPoint = .zero
+  ) -> [UInt8]? {
+    erased.strokes.isEmpty ? nil : erased.coverage(width: width, height: height, scale: scale, origin: origin)
   }
 
   /// An opaque image of interleaved 8-bit RGB.
@@ -319,6 +406,7 @@ nonisolated extension Snapback {
   /// What the Keep Unchanged Pixels… sheet previews with: both images fit to `side`, compared
   /// with the blur and feather scaled down as far as the images were, so the preview shows close to
   /// what the full-size job makes (the threshold is a pixel difference, which doesn't scale).
+  /// Zoomed in past that, the part in view comes from the full images (`renderingWindow`).
   struct Preview: Sendable {
     var edited: [UInt8]
     var original: [UInt8]
@@ -328,6 +416,15 @@ nonisolated extension Snapback {
     var scale: Double
     /// The edit as shown, beside the result.
     var editedImage: CGImage
+    /// The full-size images, which are the same size.
+    var fullEdited: CGImage
+    var fullOriginal: CGImage
+
+    var fullWidth: Int { fullEdited.width }
+    var fullHeight: Int { fullEdited.height }
+    /// Whether zooming in shows more than the fitted preview has: not for images small enough to
+    /// be previewed at their own size.
+    var rendersWindows: Bool { width < fullWidth || height < fullHeight }
 
     /// As Match Colors… shows its pictures.
     static let side = ColorMatch.Preview.side
@@ -339,6 +436,17 @@ nonisolated extension Snapback {
       var marked: CGImage
       var restored: Double
       var changed: Double
+      /// What shade matching moved the changed part by, for the zoomed-in part to use too.
+      var shift: SIMD3<Float>?
+    }
+
+    /// A part of the full-size result (`renderingWindow`), and where it lies in the image, in its
+    /// pixels.
+    struct RenderedWindow: Sendable {
+      var window: EditPipeline.Window
+      var image: CGImage
+      var marked: CGImage
+      var rect: CGRect
     }
 
     /// `options` at the preview's size (`scale`). `check` runs between the comparison's stages and
@@ -348,11 +456,20 @@ nonisolated extension Snapback {
       let outcome = try Snapback.run(
         output: edited, reference: original, width: width, height: height, changeThreshold: Float(options.changeThreshold),
         blur: Double(options.blur) * scale, feather: Double(options.feather) * scale, shadeMatch: options.shadeMatch,
-        keepsAlpha: true
+        erased: Snapback.coverage(
+          of: options.erased, width: width, height: height,
+          scale: (Double(width) / Double(fullWidth), Double(height) / Double(fullHeight))),
+        erasedFade: options.erasedFade * scale, keepsAlpha: true
       ) { _ in try check() }
-      guard let image = cgImage(rgb: outcome.pixels, width: width, height: height), let alpha = outcome.alpha else { return nil }
-      // The kept part tinted toward a strong magenta, as far as it was kept.
-      var marked = outcome.pixels
+      guard let alpha = outcome.alpha, let image = cgImage(rgb: outcome.pixels, width: width, height: height),
+            let marked = cgImage(rgb: Self.marked(outcome.pixels, alpha: alpha), width: width, height: height)
+      else { return nil }
+      return Rendered(image: image, marked: marked, restored: outcome.restored, changed: outcome.changed, shift: outcome.shift)
+    }
+
+    /// `pixels` with the kept part tinted toward a strong magenta, as far as it was kept.
+    static func marked(_ pixels: [UInt8], alpha: [Float]) -> [UInt8] {
+      var marked = pixels
       let tint: (Float, Float, Float) = (255, 0, 160)
       for i in 0..<alpha.count where alpha[i] > 0 {
         let a = alpha[i] * 0.55
@@ -360,8 +477,64 @@ nonisolated extension Snapback {
         marked[i * 3 + 1] = UInt8(Float(marked[i * 3 + 1]) * (1 - a) + tint.1 * a)
         marked[i * 3 + 2] = UInt8(Float(marked[i * 3 + 2]) * (1 - a) + tint.2 * a)
       }
-      guard let markedImage = cgImage(rgb: marked, width: width, height: height) else { return nil }
-      return Rendered(image: image, marked: markedImage, restored: outcome.restored, changed: outcome.changed)
+      return marked
+    }
+
+    /// What's compared to make `window` as it is in the whole image: `reach` more on every side
+    /// (and a pixel or two for the rounding of a scaled one), inside the image.
+    static func compared(for window: EditPipeline.Window, reach: Int, imageWidth: Int, imageHeight: Int) -> EditPipeline.Window {
+      let margin = reach + (window.scale < 1 ? Int((2 / max(window.scale, 1e-3)).rounded(.up)) : 0)
+      let left = max(window.x - margin, 0), top = max(window.y - margin, 0)
+      let right = min(window.x + window.width + margin, imageWidth), bottom = min(window.y + window.height + margin, imageHeight)
+      return EditPipeline.Window(x: left, y: top, width: max(right - left, 0), height: max(bottom - top, 0), scale: window.scale)
+    }
+
+    /// The part of the result `window` covers, compared at the window's scale from the full-size
+    /// images: at 100% and closer, the pixels the job makes. `shift` is the fitted preview's shade
+    /// shift, which takes the whole image to measure. Away from the main actor, stopping with
+    /// `CancellationError` when the task is cancelled.
+    @concurrent func renderingWindow(
+      _ window: EditPipeline.Window, options: Options, shift: SIMD3<Float>?
+    ) async throws -> RenderedWindow? {
+      let options = options.snapped
+      let compared = Self.compared(for: window, reach: options.reach, imageWidth: fullWidth, imageHeight: fullHeight)
+      guard compared.width > 0, compared.height > 0 else { return nil }
+      let edited = try await EditOriginal.window(fullEdited, compared)
+      let original = try await EditOriginal.window(fullOriginal, compared)
+      guard let made = rgb8(edited)?.rgb, let reference = rgb8(original)?.rgb else { return nil }
+      try Task.checkCancellation()
+      let width = edited.width, height = edited.height
+      let scale = (x: Double(width) / Double(compared.width), y: Double(height) / Double(compared.height))
+      let outcome = try Snapback.run(
+        output: made, reference: reference, width: width, height: height, changeThreshold: Float(options.changeThreshold),
+        blur: Double(options.blur) * window.scale, feather: Double(options.feather) * window.scale, shadeMatch: false,
+        erased: Snapback.coverage(
+          of: options.erased, width: width, height: height, scale: scale,
+          origin: CGPoint(x: -Double(compared.x) * scale.x, y: -Double(compared.y) * scale.y)),
+        erasedFade: options.erasedFade * window.scale, fixedShift: options.shadeMatch ? shift : nil, keepsAlpha: true
+      ) { _ in try Task.checkCancellation() }
+      guard let alpha = outcome.alpha else { return nil }
+      // The whole pixels inside the window.
+      let left = Int((Double(window.x - compared.x) * scale.x).rounded(.up))
+      let top = Int((Double(window.y - compared.y) * scale.y).rounded(.up))
+      let right = min(Int((Double(window.x + window.width - compared.x) * scale.x).rounded(.down)), width)
+      let bottom = min(Int((Double(window.y + window.height - compared.y) * scale.y).rounded(.down)), height)
+      guard right > left, bottom > top else { return nil }
+      var pixels = [UInt8](), weights = [Float]()
+      pixels.reserveCapacity((right - left) * (bottom - top) * 3)
+      weights.reserveCapacity((right - left) * (bottom - top))
+      for y in top..<bottom {
+        pixels += outcome.pixels[(y * width + left) * 3..<(y * width + right) * 3]
+        weights += alpha[y * width + left..<y * width + right]
+      }
+      guard let image = cgImage(rgb: pixels, width: right - left, height: bottom - top),
+            let marked = cgImage(rgb: Self.marked(pixels, alpha: weights), width: right - left, height: bottom - top)
+      else { return nil }
+      return RenderedWindow(
+        window: window, image: image, marked: marked,
+        rect: CGRect(
+          x: Double(compared.x) + Double(left) / scale.x, y: Double(compared.y) + Double(top) / scale.y,
+          width: Double(right - left) / scale.x, height: Double(bottom - top) / scale.y))
     }
 
     /// `render` away from the main actor, stopping with `CancellationError` when the task is
@@ -395,7 +568,7 @@ nonisolated extension Snapback {
       guard let editedImage = cgImage(rgb: shownEdit, width: size.width, height: size.height) else { throw .unreadable }
       return Preview(
         edited: shownEdit, original: rgb(originalRGBA), width: size.width, height: size.height,
-        scale: Double(size.width) / Double(edited.width), editedImage: editedImage)
+        scale: Double(size.width) / Double(edited.width), editedImage: editedImage, fullEdited: edited, fullOriginal: original)
     }
   }
 

@@ -143,9 +143,9 @@ struct AtelierApp: App {
           ZoomMenuItems(canvas: edit.canvas)
             .disabled(!edit.hasSource || edit.compareMode == .slider)
         } else {
-          // The full-size viewer takes the same shortcuts for its own zoom.
+          // The full-size viewer and Keep Unchanged Pixels… take the same shortcuts for their own zoom.
           ZoomMenuItems(canvas: create.canvas)
-            .disabled(navigation.section != .create || create.viewingCanvasImage)
+            .disabled(navigation.section != .create || create.viewingCanvasImage || create.keepUnchangedSheetItem != nil)
         }
       }
       CommandMenu("Image") {

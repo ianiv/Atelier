@@ -172,7 +172,10 @@ struct SavedQueueTests {
   @Test func aKeepUnchangedPixelsJobComesBack() throws {
     try withTestFolder { folder in
       let job = Snapback.Job(
-        project: "Own", sourceTensorId: 12, originalTensorId: 11, options: .init(changeThreshold: 30, blur: 2, feather: 90, shadeMatch: false))
+        project: "Own", sourceTensorId: 12, originalTensorId: 11,
+        options: .init(
+          changeThreshold: 30, blur: 2, feather: 90, shadeMatch: false,
+          erased: CanvasMask(strokes: [.init(kind: .brush, points: [CGPoint(x: 4, y: 5.5), CGPoint(x: 60, y: 7)], radius: 9)])))
       let json = try #require(String(data: JSONEncoder().encode(job), encoding: .utf8))
       try write(
         [entry(project: "Open").replacingOccurrences(of: #""moodboardWeights":[]"#, with: #""moodboardWeights":[],"snapback":\#(json)"#)],

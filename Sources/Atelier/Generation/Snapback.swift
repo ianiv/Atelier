@@ -64,16 +64,23 @@ nonisolated enum Snapback {
   /// `run`, telling `phase` how far it is (0 to 1) between its stages, each of which takes a while
   /// on a large image; `phase` can throw to stop it there. With `keepsAlpha` the outcome has the
   /// blend's weights.
+  ///
+  /// Two things the script doesn't have, for Keep Unchanged Pixels…: `erased` (a byte per pixel,
+  /// 0 outside; nil for none) marks pixels that count as unchanged whatever their difference, so
+  /// the reference comes back there exactly, with what's kept next to them fading out over
+  /// `erasedFade` pixels; and `fixedShift` is a shade shift measured elsewhere, used in place of
+  /// this image's own (a part of a larger image, shaded as the whole is).
   static func run(
     output: [UInt8], reference: [UInt8], width: Int, height: Int, changeThreshold: Float, blur: Double, feather: Double,
-    shadeMatch: Bool, keepsAlpha: Bool, phase: (Double) throws -> Void
+    shadeMatch: Bool, erased: [UInt8]? = nil, erasedFade: Double = 0, fixedShift: SIMD3<Float>? = nil, keepsAlpha: Bool,
+    phase: (Double) throws -> Void
   ) rethrows -> Outcome {
     let count = width * height
     guard width > 0, height > 0, output.count == count * 3, reference.count == count * 3 else {
       return Outcome(pixels: output, restored: 0, changed: 1, shift: nil)
     }
     // In a scope of its own, so the difference planes are gone before the distances are made.
-    let core: [Bool]
+    var core: [Bool]
     do {
       var difference = [Float](repeating: 0, count: count)
       for i in 0..<count {
@@ -85,6 +92,11 @@ nonisolated enum Snapback {
       try phase(0.1)
       if blur > 0 { difference = gaussianBlur(difference, width: width, height: height, sigma: blur) }
       core = difference.map { $0 >= changeThreshold }
+    }
+    let erased = erased.flatMap { $0.count == count && $0.contains { $0 != 0 } ? $0 : nil }
+    // Before the distances, so the blend around an erased change goes with it.
+    if let erased {
+      for i in 0..<count where erased[i] != 0 { core[i] = false }
     }
     try phase(0.3)
 
@@ -100,13 +112,18 @@ nonisolated enum Snapback {
     } else {
       alpha = core.map { $0 ? 1 : 0 }
     }
+    if let erased { fadeOut(erased, from: &alpha, width: width, height: height, over: erasedFade) }
     try phase(0.6)
 
     // Shade matching moves the output in Lab by the difference of the mean colours over the ring.
-    var shift: SIMD3<Float>?
-    if shadeMatch, core.contains(true) {
+    var shift = fixedShift
+    if shift == nil, shadeMatch, core.contains(true) {
       let radius = max(Int(feather.rounded(.toNearestOrEven)), 1)
-      let ring = self.ring(around: core, width: width, height: height, radius: radius)
+      var ring = self.ring(around: core, width: width, height: height, radius: radius)
+      // An erased change isn't what's around the others: its colors would pull them off.
+      if let erased {
+        for i in 0..<count where erased[i] != 0 { ring[i] = false }
+      }
       if ring.reduce(0, { $0 + ($1 ? 1 : 0) }) > 50 {
         var outputSum = SIMD3<Double>(), referenceSum = SIMD3<Double>()
         var n = 0.0
@@ -148,6 +165,45 @@ nonisolated enum Snapback {
     return Outcome(
       pixels: result, restored: Double(restored) / Double(count), changed: Double(changed) / Double(count), shift: shift,
       alpha: keepsAlpha ? alpha : nil)
+  }
+
+  /// Takes the `erased` pixels out of `alpha` altogether, and fades what's kept next to them
+  /// (a smoothstep of the distance, as the feather is) over `fade` pixels. Only the erased part's
+  /// own rectangle is gone through, not the whole image.
+  static func fadeOut(_ erased: [UInt8], from alpha: inout [Float], width: Int, height: Int, over fade: Double) {
+    var left = width, right = -1, top = height, bottom = -1
+    for y in 0..<height {
+      for x in 0..<width where erased[y * width + x] != 0 {
+        left = min(left, x)
+        right = max(right, x)
+        top = min(top, y)
+        bottom = y
+      }
+    }
+    guard right >= left else { return }
+    let reach = max(Int(fade.rounded(.up)), 0)
+    left = max(left - reach, 0)
+    right = min(right + reach, width - 1)
+    top = max(top - reach, 0)
+    bottom = min(bottom + reach, height - 1)
+    let boxWidth = right - left + 1, boxHeight = bottom - top + 1
+    var inside = [Bool](repeating: false, count: boxWidth * boxHeight)
+    for y in 0..<boxHeight {
+      for x in 0..<boxWidth { inside[y * boxWidth + x] = erased[(top + y) * width + left + x] != 0 }
+    }
+    guard fade > 0 else {
+      for y in 0..<boxHeight {
+        for x in 0..<boxWidth where inside[y * boxWidth + x] { alpha[(top + y) * width + left + x] = 0 }
+      }
+      return
+    }
+    let distance = distanceToCore(inside, width: boxWidth, height: boxHeight)
+    for y in 0..<boxHeight {
+      for x in 0..<boxWidth {
+        let a = min(distance[y * boxWidth + x] / Float(fade), 1)
+        alpha[(top + y) * width + left + x] *= a * a * (3 - 2 * a)
+      }
+    }
   }
 
   // MARK: Gaussian blur
