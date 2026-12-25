@@ -344,6 +344,7 @@ struct QueueRow: View {
     if let snapback = request.snapback {
       let options = snapback.options
       let settings = "threshold \(options.changeThreshold), smoothing \(options.blur) px, blend \(options.feather) px"
+        + (options.erased.strokes.isEmpty ? "" : ", changes erased")
       return [create.runLocationName(of: job), elsewhere, size, settings, took].compactMap(\.self).joined(separator: " · ")
     }
     return [
