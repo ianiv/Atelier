@@ -22,15 +22,21 @@ extension Automation {
   /// Changes erased with the brush: the saved step has the original's pixels exactly under the
   /// strokes and records them, the same strokes again are refused and others aren't, and they're
   /// never remembered for another image. In the open sheet, on that step, its strokes are there;
-  /// zoomed in, the part in view is drawn from the full images; a stroke puts the original back in
-  /// it, Undo takes it back and brings back what Clear took; and switching between Side by Side and
-  /// Slider keeps the zoom, the tool and the strokes.
+  /// after another stroke less counts as changed, Undo takes it back and brings back what Clear took; and
+  /// switching between Side by Side and Slider keeps the zoom, the tool and the strokes. On a
+  /// 2048 × 1280 pair, larger than the sheet's fitted preview, the part in view at 100% is drawn
+  /// from the full images, and a stroke puts the original's exact pixels back in it.
+  ///
+  /// The strokes, the zoom and the tool are set on the sheet's `KeepUnchangedModel`: no gesture,
+  /// pointer or key is sent, so the drags, the pinch, the wheel, the divider, Space, double-clicks
+  /// and the shortcuts aren't covered.
   ///
   /// `--snapshot-dir DIR` saves the Keep Unchanged Pixels… sheet in each comparison mode
   /// (keep-unchanged-sheet-side.png, keep-unchanged-sheet-slider.png), for the result with its
   /// changed areas marked (keep-unchanged-sheet-result.png, which starts from the result's
   /// settings), and for the step with erased changes, fitted and zoomed in, in each mode
-  /// (keep-unchanged-erased-fit-side.png and so on). The sheet's remembered values and size are set
+  /// (keep-unchanged-erased-fit-side.png and so on; the large pair's are -large-side.png and
+  /// -large-slider.png). The sheet's remembered values and size are set
   /// for the run only (`RunDefaults`).
   ///
   /// `--render-times` also prints how long the sheet's renders take on a 24-megapixel pair (time a
@@ -430,6 +436,7 @@ extension Automation {
         model.keepUnchangedSheetItem = nil
       }
       if let erasedStep { await checkKeepUnchangedBrush(model, step: erasedStep, folder: value("--snapshot-dir"), check: check) }
+      await checkKeepUnchangedPart(model, settings: configuration, folder: value("--snapshot-dir"), check: check)
       check(KeepUnchangedSheet.remembered == rememberedOptions, "opening the sheet leaves its remembered settings as they were")
       if args.contains("--render-times") { await timeKeepUnchangedRenders() }
 
@@ -499,7 +506,8 @@ extension Automation {
     try? await Task.sleep(for: .seconds(1))
     snapshot("fit-side")
 
-    // The check's images are small enough to be previewed whole, so nothing is rendered apart.
+    // These images are small enough to be previewed whole, so no part is rendered on its own
+    // (`checkKeepUnchangedPart` has one that is).
     sheet.canvas.zoom(to: 3)
     try? await Task.sleep(for: .milliseconds(500))
     check(sheet.window != nil && sheet.canvas.scale == 3, "zoomed in, the sheet knows the part in view (\(sheet.window.map { "\($0)" } ?? "none"))")
@@ -525,6 +533,113 @@ extension Automation {
     check(sheet.strokes == strokes, "Undo brings back what Clear took")
     sheet.undo()
     check(sheet.strokes.count == 1 && !sheet.canUndo, "and then takes back the stroke")
+    model.keepUnchangedSheetItem = nil
+    RunDefaults.set(ColorMatchSheet.CompareMode.sideBySide.rawValue, forKey: modeKey)
+    RunDefaults.set(false, forKey: "keepUnchangedShowsChanges")
+    try? await Task.sleep(for: .seconds(1))
+  }
+
+  /// The sheet zoomed in on an image larger than its fitted preview: the part in view drawn from
+  /// the full-size images, before and after a stroke, in both comparisons.
+  private static func checkKeepUnchangedPart(
+    _ model: CreateModel, settings: PipelineConfiguration, folder: String?, check: (Bool, String) -> Void
+  ) async {
+    let width = 2048, height = 1280
+    let block = (x: 800..<1248, y: 400..<880)
+    let blockColor: [UInt8] = [40, 190, 90]
+    var originalPixels = [UInt8](repeating: 0, count: width * height * 3), editPixels = originalPixels
+    for y in 0..<height {
+      for x in 0..<width {
+        let i = (y * width + x) * 3
+        let inBlock = block.x.contains(x) && block.y.contains(y)
+        for c in 0..<3 {
+          let value = UInt8(40 + x * 100 / width + y * 60 / height + (x + 3 * y) % 7 + c * 10)
+          originalPixels[i + c] = value
+          editPixels[i + c] = inBlock ? blockColor[c] : value + 4
+        }
+      }
+    }
+    guard let original = Snapback.cgImage(rgb: originalPixels, width: width, height: height),
+          let edited = Snapback.cgImage(rgb: editPixels, width: width, height: height), let tensor = ImageTensor.tensor(from: edited)
+    else { return check(false, "the large pair could be made") }
+    var configuration = settings
+    configuration.width = width
+    configuration.height = height
+    var request = GenerationEngine.Request(
+      model: "keep-unchanged-check.ckpt", prompt: "keep unchanged check: a large block", negativePrompt: "", seed: 3, configuration: configuration)
+    request.canvas = original
+    request.canvasIsImported = true
+    let step: HistoryItem
+    do {
+      let saved = try await model.history.save(GenerationEngine.Output(frames: [tensor]), request: request, startedAt: Date(), finishedAt: Date())
+      await model.history.reload()
+      step = model.history.item(tensorId: saved.tensorId) ?? saved
+    } catch {
+      return check(false, "saving the large pair: \(error.localizedDescription)")
+    }
+    /// Waits (up to 20 s) for `condition`.
+    @MainActor func reached(_ condition: () -> Bool) async -> Bool {
+      for _ in 0..<400 {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(50))
+      }
+      return false
+    }
+    @MainActor func snapshot(_ name: String) {
+      guard let folder else { return }
+      let url = URL(fileURLWithPath: folder).appendingPathComponent("keep-unchanged-erased-large-\(name).png")
+      print("\(AutomationWindows.snapshotSheet(to: url) ? "saved" : "couldn't save") \(url.path)")
+    }
+    let modeKey = "keepUnchangedCompareMode"
+    RunDefaults.set(ColorMatchSheet.CompareMode.sideBySide.rawValue, forKey: modeKey)
+    RunDefaults.set(false, forKey: "keepUnchangedShowsChanges")
+    KeepUnchangedModel.current = nil
+    model.keepUnchangedSheetItem = step
+    guard await reached({ KeepUnchangedModel.current?.shown != nil }), let sheet = KeepUnchangedModel.current else {
+      return check(false, "the sheet opens on the large pair")
+    }
+    let stroke = [CGPoint(x: 1000, y: 610), CGPoint(x: 1060, y: 660)]
+    let covered = CanvasMask(strokes: [.init(kind: .brush, points: stroke, radius: 40)]).coverage(width: width, height: height)
+    /// Of the stroke's pixels in the part in view: how many there are, and how many are the
+    /// original's exactly. Nil unless the part is drawn pixel for pixel.
+    @MainActor func restored() -> (covered: Int, same: Int)? {
+      guard let part = sheet.shown?.part, part.window == sheet.window, part.window.scale == 1, let pixels = Snapback.rgb8(part.image)?.rgb
+      else { return nil }
+      let left = Int(part.rect.minX), top = Int(part.rect.minY)
+      var count = 0, same = 0
+      for y in 0..<part.image.height {
+        for x in 0..<part.image.width where covered[(top + y) * width + left + x] != 0 {
+          count += 1
+          let i = (y * part.image.width + x) * 3, o = ((top + y) * width + left + x) * 3
+          if pixels[i..<i + 3] == originalPixels[o..<o + 3] { same += 1 }
+        }
+      }
+      return (count, same)
+    }
+
+    sheet.canvas.zoom(to: 1)
+    check(
+      await reached { sheet.window != nil && sheet.shown?.part?.window == sheet.window && sheet.editPart?.window == sheet.window },
+      "zoomed to 100%, the part in view is drawn from the full images (\(sheet.shown?.part.map { "\($0.rect)" } ?? "none"))")
+    let before = restored()
+    check(before.map { $0.covered > 0 && $0.same == 0 } == true, "before a stroke the change is there (\(before.map { "\($0)" } ?? "no part"))")
+    sheet.tool = .erase
+    sheet.erase(stroke, radius: 40, width: width, height: height)
+    check(await reached { sheet.unapplied.isEmpty && sheet.shown?.options.erased.strokes.count == 1 }, "the stroke is drawn into the part in view")
+    let after = restored()
+    check(
+      after.map { $0.covered > 0 && $0.covered == before?.covered && $0.same == $0.covered } == true,
+      "under it the part in view is the original's exactly (\(after.map { "\($0.same) of \($0.covered)" } ?? "no part"))")
+    try? await Task.sleep(for: .milliseconds(500))
+    snapshot("side")
+    let sideWindow = sheet.window
+    RunDefaults.set(ColorMatchSheet.CompareMode.slider.rawValue, forKey: modeKey)
+    check(
+      await reached { sheet.window != sideWindow && sheet.shown?.part?.window == sheet.window }, "Slider draws the part it has in view")
+    let slider = restored()
+    check(slider.map { $0.covered > 0 && $0.same == $0.covered } == true, "with the original under the stroke there too")
+    try? await Task.sleep(for: .milliseconds(500))
+    snapshot("slider")
     model.keepUnchangedSheetItem = nil
     RunDefaults.set(ColorMatchSheet.CompareMode.sideBySide.rawValue, forKey: modeKey)
     RunDefaults.set(false, forKey: "keepUnchangedShowsChanges")
