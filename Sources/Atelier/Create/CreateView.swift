@@ -14,7 +14,6 @@ struct CreateView: View {
     /// Too narrow a canvas for the moodboard column to start open over it.
     @State private var canvasIsNarrow = false
     @State private var moodboardChoice: Bool?
-    @Environment(\.horizontalSizeClass) private var sizeClass
 
     private nonisolated struct Room: Equatable {
       /// Too narrow for the canvas beside the inspector.
@@ -118,18 +117,7 @@ struct CreateView: View {
       InspectorView()
         .inspectorColumnWidth(min: 300, ideal: 340, max: 460)
       #if os(iOS)
-        // In compact width the inspector is a sheet over the screen, toolbar button included. Not a
-        // toolbar item: an inspector's go in the window's toolbar, sheet or not.
-        .safeAreaBar(edge: .top) {
-          if sizeClass == .compact {
-            Button("Done") { inspectorPresented.wrappedValue = false }
-              .fontWeight(.semibold)
-              .frame(maxWidth: .infinity, alignment: .trailing)
-              .padding(.horizontal, 20)
-              .padding(.top, 18)
-              .padding(.bottom, 8)
-          }
-        }
+        .inspectorSheet { inspectorPresented.wrappedValue = false }
       #endif
     }
     #if DEBUG
