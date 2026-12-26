@@ -5,8 +5,7 @@ import UniformTypeIdentifiers
 
 /// The main window's Open and Save panels: one SwiftUI file importer, one file exporter and one
 /// photo picker for the whole window, which every screen asks for a panel. Two file importers in
-/// one view hierarchy compete for the same presentation. On iPad each window has its own
-/// (`ContentView`), so a panel opens in the window that asked for it.
+/// one view hierarchy compete for the same presentation.
 @MainActor
 @Observable
 final class FileDialogs {
@@ -45,88 +44,15 @@ final class FileDialogs {
   }
 
   var photos: Photos? {
-    didSet {
-      guard let photos else { return }
-      presentedPhotos = photos
-      place(\.photos, again: oldValue != nil)
-    }
+    didSet { if let photos { presentedPhotos = photos } }
   }
 
   var open: Open? {
-    didSet {
-      guard let open else { return }
-      presentedOpen = open
-      place(\.open, again: oldValue != nil)
-    }
+    didSet { if let open { presentedOpen = open } }
   }
 
   var save: Save? {
-    didSet {
-      guard let save else { return }
-      presentedSave = save
-      #if os(iOS)
-        oldValue?.cancelled()
-      #endif
-      place(\.save, again: oldValue != nil)
-    }
-  }
-
-  /// The sheets over the window that present these panels themselves (`fileDialogs(_:inSheet:)`),
-  /// the topmost last, until they're off the screen. UIKit drops a Files panel that the window
-  /// presents under one.
-  @ObservationIgnored private var sheets: [UUID] = []
-  /// The sheet that presents the panel asked for, nil for the window. Settled when it's asked for,
-  /// so a sheet that opens meanwhile doesn't take a panel off the screen.
-  fileprivate private(set) var presenter: UUID?
-  /// No panel is presented while this is set: UIKit drops one presented under a sheet that's on its
-  /// way out, and tells no one.
-  fileprivate private(set) var isHeld = false
-  @ObservationIgnored private var hold: Task<Void, Never>?
-  @ObservationIgnored private var holdEnds = ContinuousClock.now
-
-  /// Chooses what presents a new request, which takes the place of any still waiting. On the Mac
-  /// it's always the window, at once.
-  private func place(_ kind: PartialKeyPath<FileDialogs>, again: Bool) {
-    #if os(iOS)
-      drop(except: kind)
-      presenter = sheets.last
-      // Long enough for a sheet whose screen is left in the same update to go first. In place of a
-      // request still waiting, long enough for its panel to go, or SwiftUI sees no change and
-      // presents nothing.
-      holdPanels(until: max(holdEnds, .now + .seconds(again ? 0.7 : 0.05)))
-    #endif
-  }
-
-  /// Forgets what's asked for, except `kept`.
-  private func drop(except kept: PartialKeyPath<FileDialogs>) {
-    if kept != \FileDialogs.open { open = nil }
-    if kept != \FileDialogs.photos { photos = nil }
-    if kept != \FileDialogs.save, let save {
-      self.save = nil
-      save.cancelled()
-    }
-  }
-
-  private func holdPanels(until end: ContinuousClock.Instant) {
-    isHeld = true
-    holdEnds = end
-    hold?.cancel()
-    hold = Task {
-      try? await Task.sleep(until: end)
-      if !Task.isCancelled { isHeld = false }
-    }
-  }
-
-  fileprivate func sheetOpened(_ id: UUID) {
-    if !sheets.contains(id) { sheets.append(id) }
-  }
-
-  /// `id` is gone, or going with its screen. A panel it was asked for, or had up, goes to what's
-  /// under it.
-  fileprivate func sheetClosed(_ id: UUID) {
-    sheets.removeAll { $0 == id }
-    if presenter == id { presenter = sheets.last }
-    holdPanels(until: .now + .seconds(0.6))
+    didSet { if let save { presentedSave = save } }
   }
 
   /// The last requests, kept for the completion handlers: the panel may clear `open` and `save`
@@ -172,27 +98,21 @@ nonisolated extension UTType {
 }
 
 extension View {
-  /// Presents the window's Open and Save panels: on the window itself, or `inSheet` on the content
-  /// of a sheet over it, which presents them for the whole window while it's up.
-  func fileDialogs(_ dialogs: FileDialogs, inSheet: Bool = false) -> some View {
-    modifier(FileDialogsModifier(dialogs: dialogs, inSheet: inSheet))
+  /// Presents the window's Open and Save panels.
+  func fileDialogs(_ dialogs: FileDialogs) -> some View {
+    modifier(FileDialogsModifier(dialogs: dialogs))
   }
 }
 
 private struct FileDialogsModifier: ViewModifier {
   let dialogs: FileDialogs
-  let inSheet: Bool
   @State private var pickedPhotos: [PhotosPickerItem] = []
-  @State private var id = UUID()
 
   func body(content: Content) -> some View {
     let open = dialogs.open
-    let presents = !dialogs.isHeld && dialogs.presenter == (inSheet ? id : nil)
     content
-      .onAppear { if inSheet { dialogs.sheetOpened(id) } }
-      .onDisappear { if inSheet { dialogs.sheetClosed(id) } }
       .fileExporter(
-        isPresented: Binding(get: { presents && dialogs.save != nil }, set: { if !$0, presents { dialogs.save = nil } }),
+        isPresented: Binding(get: { dialogs.save != nil }, set: { if !$0 { dialogs.save = nil } }),
         item: dialogs.save?.file,
         contentTypes: dialogs.save.map { [$0.file.type] } ?? [],
         defaultFilename: dialogs.save?.name
@@ -206,7 +126,7 @@ private struct FileDialogsModifier: ViewModifier {
         request?.cancelled()
       }
       .fileImporter(
-        isPresented: Binding(get: { presents && dialogs.open != nil }, set: { if !$0, presents { dialogs.open = nil } }),
+        isPresented: Binding(get: { dialogs.open != nil }, set: { if !$0 { dialogs.open = nil } }),
         allowedContentTypes: open?.types ?? [],
         allowsMultipleSelection: open?.multiple ?? false
       ) { result in
@@ -221,7 +141,7 @@ private struct FileDialogsModifier: ViewModifier {
       // `.current` keeps each photo's original file rather than a converted copy, so a PNG saved by
       // Atelier or Draw Things still carries its settings.
       .photosPicker(
-        isPresented: Binding(get: { presents && dialogs.photos != nil }, set: { if !$0, presents { dialogs.photos = nil } }),
+        isPresented: Binding(get: { dialogs.photos != nil }, set: { if !$0 { dialogs.photos = nil } }),
         selection: $pickedPhotos,
         maxSelectionCount: dialogs.photos?.multiple == true ? nil : 1,
         selectionBehavior: .ordered,
@@ -248,68 +168,5 @@ private struct FileDialogsModifier: ViewModifier {
           request.completion(photos, items.count - photos.count)
         }
       }
-  }
-}
-
-/// Create's Open and Add panels, for the canvas and the moodboard.
-extension FileDialogs {
-  /// Open Image… and Add Images… from a view: in its own window on iPad.
-  func requestImages(into target: CreateModel.ImageImportTarget, for create: CreateModel) {
-    #if os(macOS)
-      create.imageImport = target
-    #else
-      openImages(into: target, for: create)
-    #endif
-  }
-
-  /// Open from Photos… and Add from Photos…, likewise.
-  func requestPhotos(into target: CreateModel.ImageImportTarget, for create: CreateModel) {
-    #if os(macOS)
-      create.photosImport = target
-    #else
-      openPhotos(into: target, for: create)
-    #endif
-  }
-
-  /// Open Video…, likewise.
-  func requestVideo(for create: CreateModel) {
-    #if os(macOS)
-      create.videoOpen = true
-    #else
-      openVideo(for: create)
-    #endif
-  }
-
-  /// Open Video from Photos…, likewise.
-  func requestVideoFromPhotos(for create: CreateModel) {
-    #if os(macOS)
-      create.videoPhotosOpen = true
-    #else
-      openVideoFromPhotos(for: create)
-    #endif
-  }
-
-  func openImages(into target: CreateModel.ImageImportTarget, for create: CreateModel) {
-    open = Open(types: [.image], multiple: target == .moodboard) { urls in
-      create.importImages(urls, into: target)
-    }
-  }
-
-  func openPhotos(into target: CreateModel.ImageImportTarget, for create: CreateModel) {
-    photos = Photos(multiple: target == .moodboard) { photos, failed in
-      create.importPhotos(photos, failed: failed, into: target)
-    }
-  }
-
-  /// The video joins the project.
-  func openVideo(for create: CreateModel) {
-    open = Open(types: [.movie]) { urls in create.importVideos(urls) }
-  }
-
-  func openVideoFromPhotos(for create: CreateModel) {
-    photos = Photos(videos: true) { _, _ in } videoCompletion: { videos, failed in
-      if let video = videos.first { create.importVideo(video, name: "Video from Photos", moving: true) }
-      if failed > 0 { create.errorMessage = "Couldn't load the video." }
-    }
   }
 }

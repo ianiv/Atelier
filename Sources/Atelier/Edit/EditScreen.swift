@@ -32,7 +32,7 @@ struct EditScreen: View {
       }
       HelpToolbarItem(section: .edit)
     }
-    .panelInspector(rememberedAs: "editInspectorShown") {
+    .panelInspector("Inspector", rememberedAs: "editInspectorShown") {
       EditInspector()
         .inspectorColumnWidth(min: 280, ideal: 320, max: 440)
     }

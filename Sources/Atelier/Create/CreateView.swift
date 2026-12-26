@@ -71,6 +71,7 @@ struct CreateView: View {
     /// What the window has room for; nil until it's measured.
     @State private var room: Room?
     @State private var panels = CreatePanels()
+    @Environment(\.horizontalSizeClass) private var sizeClass
     /// The prompt box's heights the composer has room for.
     @State private var promptLimits = PromptSplitter.lines
 
@@ -79,6 +80,23 @@ struct CreateView: View {
       let narrow: Bool
       /// The layout editor and the inspector together would leave the canvas under about 400 points.
       let layoutCrowdsInspector: Bool
+      let moodboardStartsClosed: Bool
+
+      init(_ proxy: GeometryProxy) {
+        let width = proxy.size.width
+        narrow = width < iPadInspectorMinimumWidth
+        layoutCrowdsInspector = width - LayoutPanel.width - 340 < 400
+        // The screen ends where the window does, whatever is beside it.
+        moodboardStartsClosed = CreatePanels.moodboardStartsClosed(
+          windowWidth: proxy.frame(in: .global).maxX, inspectorMinimumWidth: iPadInspectorMinimumWidth)
+      }
+    }
+
+    /// What there's height for over the inspector, where that's under the canvas; nil until it's
+    /// measured.
+    @State private var headroom: Headroom?
+
+    private nonisolated struct Headroom: Equatable {
       /// So short (a small window, or a keyboard on an iPad mini) that the recent strip would
       /// take the canvas's last room.
       let short: Bool
@@ -87,24 +105,18 @@ struct CreateView: View {
       /// How many lines of prompt leave the canvas about 160 points, with the composer's controls
       /// beside the prompt. At most the splitter's own limit.
       let promptLines: Int
-      let moodboardStartsClosed: Bool
 
-      init(_ proxy: GeometryProxy) {
-        let size = proxy.size
-        narrow = size.width < iPadInspectorMinimumWidth
-        layoutCrowdsInspector = size.width - LayoutPanel.width - 340 < 400
-        short = size.height < 450
-        tight = size.height < 560
-        promptLines = min(max(Int((size.height - 320) / 22), 1), PromptSplitter.lines.upperBound)
-        // The screen ends where the window does, whatever is beside it.
-        moodboardStartsClosed = CreatePanels.moodboardStartsClosed(
-          windowWidth: proxy.frame(in: .global).maxX, inspectorMinimumWidth: iPadInspectorMinimumWidth)
+      init(height: CGFloat) {
+        short = height < 450
+        tight = height < 560
+        promptLines = min(max(Int((height - 320) / 22), 1), PromptSplitter.lines.upperBound)
       }
     }
 
     private var inspectorPlace: CreatePanels.InspectorPlace {
       if model.layout != nil, room?.layoutCrowdsInspector == true { return .overLayout }
-      return room?.narrow == true ? .overCanvas : .beside
+      // The size class changes before the room is measured.
+      return room?.narrow == true || sizeClass == .compact ? .overCanvas : .beside
     }
   #endif
 
@@ -173,10 +185,10 @@ struct CreateView: View {
           PromptComposer()
         #else
           PromptSplitter(limits: promptLimits)
-          if room?.short != true { RecentStrip() }
+          if headroom?.short != true { RecentStrip() }
           StatusBar()
           PromptComposer(
-            mostLines: room?.promptLines ?? PromptSplitter.lines.upperBound, isShort: room?.tight == true,
+            mostLines: headroom?.promptLines ?? PromptSplitter.lines.upperBound, isShort: headroom?.tight == true,
             lineLimits: $promptLimits)
         #endif
       }
@@ -187,8 +199,16 @@ struct CreateView: View {
           .inspectorColumnWidth(min: 300, ideal: 340, max: 460)
       }
     #else
+      .onGeometryChange(for: Headroom.self) { Headroom(height: $0.size.height) } action: { headroom = $0 }
       .adaptiveInspector(
-        isPresented: inspectorPresented,
+        "Inspector",
+        isPresented: Binding(
+          get: { inspectorPresented.wrappedValue },
+          // Never the saved choice: the system's inspector sets this off and on by itself as the
+          // window is resized.
+          set: {
+            if !$0, inspectorPlace != .beside { panels.showInspector(false, inspectorPlace, saved: &inspectorShown) }
+          }),
         becameCompact: {
           panels.inspectorOverCanvas = false
           panels.inspectorOverLayout = false
@@ -1374,14 +1394,13 @@ struct CanvasContentItems: View {
   /// False while a clip's frame on screen isn't known yet (its video hasn't loaded).
   var canAddToMoodboard = true
   @Environment(CreateModel.self) private var model
-  @Environment(FileDialogs.self) private var fileDialogs
   @Environment(\.undoManager) private var undoManager
 
   var body: some View {
-    Button("Open Image…") { fileDialogs.requestImages(into: .canvas, for: model) }
-    Button("Open from Photos…") { fileDialogs.requestPhotos(into: .canvas, for: model) }
-    Button("Open Video…") { fileDialogs.requestVideo(for: model) }
-    Button("Open Video from Photos…") { fileDialogs.requestVideoFromPhotos(for: model) }
+    Button("Open Image…") { model.imageImport = .canvas }
+    Button("Open from Photos…") { model.photosImport = .canvas }
+    Button("Open Video…") { model.videoOpen = true }
+    Button("Open Video from Photos…") { model.videoPhotosOpen = true }
     Button("Paste Image") { model.pasteImage() }
     Button("New Sketch") { model.newSketch() }
     Button("Load Settings from \(noun)", action: loadSettings)

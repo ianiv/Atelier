@@ -66,7 +66,7 @@ struct TimelineScreen: View {
         }
     }
     .toolbar { toolbar(layout) }
-    .panelInspector(rememberedAs: "videoEditorClipsShown") {
+    .panelInspector("Clips", rememberedAs: "videoEditorClipsShown") {
       TimelineBin(append: { store.append([$0], undoManager: undoManager) })
         .inspectorColumnWidth(min: 220, ideal: 260, max: 400)
     }

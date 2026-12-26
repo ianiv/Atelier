@@ -71,12 +71,7 @@ struct ContentView: View {
   @Environment(Navigation.self) private var navigation
   @Environment(CreateModel.self) private var create
   @Environment(HistoryStore.self) private var history
-  #if os(macOS)
-    @Environment(FileDialogs.self) private var fileDialogs
-  #else
-    /// This window's own, so a panel opens in the window that asked for it.
-    @State private var fileDialogs = FileDialogs()
-  #endif
+  @Environment(FileDialogs.self) private var fileDialogs
   @Environment(\.undoManager) private var undoManager
   @State private var showingSettings = false
   @State private var offeringDrawThingsImport = false
@@ -176,24 +171,31 @@ struct ContentView: View {
       .onChange(of: create.imageImport, initial: true) {
         guard let target = create.imageImport else { return }
         create.imageImport = nil
-        fileDialogs.openImages(into: target, for: create)
+        fileDialogs.open = FileDialogs.Open(types: [.image], multiple: target == .moodboard) { urls in
+          create.importImages(urls, into: target)
+        }
       }
       // Open from Photos… and Add from Photos…, likewise.
       .onChange(of: create.photosImport, initial: true) {
         guard let target = create.photosImport else { return }
         create.photosImport = nil
-        fileDialogs.openPhotos(into: target, for: create)
+        fileDialogs.photos = FileDialogs.Photos(multiple: target == .moodboard) { photos, failed in
+          create.importPhotos(photos, failed: failed, into: target)
+        }
       }
-      // Open Video… and Open Video from Photos….
+      // Open Video… and Open Video from Photos…: the video joins the project.
       .onChange(of: create.videoOpen, initial: true) {
         guard create.videoOpen else { return }
         create.videoOpen = false
-        fileDialogs.openVideo(for: create)
+        fileDialogs.open = FileDialogs.Open(types: [.movie]) { urls in create.importVideos(urls) }
       }
       .onChange(of: create.videoPhotosOpen, initial: true) {
         guard create.videoPhotosOpen else { return }
         create.videoPhotosOpen = false
-        fileDialogs.openVideoFromPhotos(for: create)
+        fileDialogs.photos = FileDialogs.Photos(videos: true) { _, _ in } videoCompletion: { videos, failed in
+          if let video = videos.first { create.importVideo(video, name: "Video from Photos", moving: true) }
+          if failed > 0 { create.errorMessage = "Couldn't load the video." }
+        }
       }
       .fileDialogs(fileDialogs)
     #if os(iOS)
@@ -228,10 +230,6 @@ struct ContentView: View {
       // Sheets size themselves from it: SwiftUI gives them no way to ask about the window or screen.
       .onGeometryChange(for: CGSize.self) { $0.size } action: { windowSize = $0 }
       .environment(\.mainWindowSize, windowSize)
-    #if os(iOS)
-      .environment(fileDialogs)
-      .focusedSceneValue(\.windowFileDialogs, fileDialogs)
-    #endif
   }
 }
 
@@ -249,8 +247,6 @@ extension EnvironmentValues {
 
 extension FocusedValues {
   @Entry var windowUndoManager: UndoManager?
-  /// The active iPad window's Open and Save panels; nil on the Mac, whose windows share the app's.
-  @Entry var windowFileDialogs: FileDialogs?
   /// Opens History's selected image full size, for Show Image Full Size (⌘Y); nil with none.
   @Entry var showHistoryImageFullSize: (() -> Void)?
 }

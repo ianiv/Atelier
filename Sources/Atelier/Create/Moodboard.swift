@@ -720,8 +720,8 @@ struct MoodboardColumn: View {
             .help(titleHelp)
           Spacer(minLength: 0)
           Menu("Add References", systemImage: "plus") {
-            Button("Add Images…") { fileDialogs.requestImages(into: .moodboard, for: model) }
-            Button("Add from Photos…") { fileDialogs.requestPhotos(into: .moodboard, for: model) }
+            Button("Add Images…") { model.imageImport = .moodboard }
+            Button("Add from Photos…") { model.photosImport = .moodboard }
             Divider()
             // MiniMax H3 Ref2VA's: kept in the menu for every model, off for the others.
             Button("Add Videos…") { chooseVideos() }
