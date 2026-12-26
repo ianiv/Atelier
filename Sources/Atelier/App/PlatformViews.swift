@@ -354,13 +354,26 @@ private struct PanelInspector<Panel: View>: ViewModifier {
 #if os(iOS)
   extension View {
     /// An inspector's content for a compact window, where iPadOS shows the inspector as a sheet: a
-    /// bar with a Done button, and Open and Save panels of its own, as the window can't present
-    /// its own over a sheet. Anywhere else, the content as it is.
+    /// bar with a Done button, and the window's Open and Save panels, which the window can't present
+    /// under a sheet. Anywhere else, the content as it is.
     ///
     /// With `besideScreen`, the sheet opens at half height with the screen above it in use, for
     /// settings whose effect shows there.
     func inspectorSheet(besideScreen: Bool = false, close: @escaping () -> Void) -> some View {
       modifier(InspectorSheet(besideScreen: besideScreen, close: close))
+    }
+
+    /// A bar over a sheet's content with a Done button. Not a toolbar: an inspector's toolbar items
+    /// go in the window's, sheet or not.
+    func doneBar(close: @escaping () -> Void) -> some View {
+      safeAreaBar(edge: .top) {
+        Button("Done", action: close)
+          .fontWeight(.semibold)
+          .frame(maxWidth: .infinity, alignment: .trailing)
+          .padding(.horizontal, 20)
+          .padding(.top, 18)
+          .padding(.bottom, 8)
+      }
     }
   }
 
@@ -368,22 +381,13 @@ private struct PanelInspector<Panel: View>: ViewModifier {
     let besideScreen: Bool
     let close: () -> Void
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var fileDialogs = FileDialogs()
+    @Environment(FileDialogs.self) private var fileDialogs
 
     func body(content: Content) -> some View {
       if sizeClass == .compact {
         content
-          // Not a toolbar: an inspector's toolbar items go in the window's, sheet or not.
-          .safeAreaBar(edge: .top) {
-            Button("Done", action: close)
-              .fontWeight(.semibold)
-              .frame(maxWidth: .infinity, alignment: .trailing)
-              .padding(.horizontal, 20)
-              .padding(.top, 18)
-              .padding(.bottom, 8)
-          }
-          .environment(fileDialogs)
-          .fileDialogs(fileDialogs)
+          .doneBar(close: close)
+          .fileDialogs(fileDialogs, inSheet: true)
           .presentationDetents(besideScreen ? [.medium, .large] : [.large])
           .presentationBackgroundInteraction(besideScreen ? .enabled(upThrough: .medium) : .automatic)
       } else {

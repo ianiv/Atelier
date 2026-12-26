@@ -55,6 +55,11 @@ final class FileDialogs {
     didSet { if let save { presentedSave = save } }
   }
 
+  /// How many sheets that present these panels themselves (`fileDialogs(_:inSheet:)`) are up. The
+  /// window leaves the panels to them: UIKit drops a Files panel presented under a sheet, and the
+  /// request would stay set, so no later one would show either.
+  fileprivate var sheets = 0
+
   /// The last requests, kept for the completion handlers: the panel may clear `open` and `save`
   /// before it reports.
   @ObservationIgnored fileprivate var presentedOpen: Open?
@@ -98,21 +103,36 @@ nonisolated extension UTType {
 }
 
 extension View {
-  /// Presents the window's Open and Save panels.
-  func fileDialogs(_ dialogs: FileDialogs) -> some View {
-    modifier(FileDialogsModifier(dialogs: dialogs))
+  /// Presents the window's Open and Save panels: on the window itself, or `inSheet` on the content
+  /// of a sheet over it, which presents them for the whole window while it's up.
+  func fileDialogs(_ dialogs: FileDialogs, inSheet: Bool = false) -> some View {
+    modifier(FileDialogsModifier(dialogs: dialogs, inSheet: inSheet))
   }
 }
 
 private struct FileDialogsModifier: ViewModifier {
   let dialogs: FileDialogs
+  let inSheet: Bool
   @State private var pickedPhotos: [PhotosPickerItem] = []
+  /// This sheet is counted in the dialogs' `sheets`.
+  @State private var counted = false
+  @Environment(\.isPresented) private var isPresented
+
+  private func count(_ isUp: Bool) {
+    guard inSheet, isUp != counted else { return }
+    counted = isUp
+    dialogs.sheets += isUp ? 1 : -1
+  }
 
   func body(content: Content) -> some View {
     let open = dialogs.open
+    let presents = inSheet == (dialogs.sheets > 0)
     content
+      // An inspector's content appears while it's closed too, but isn't presented then.
+      .onChange(of: inSheet && isPresented, initial: true) { _, isUp in count(isUp) }
+      .onDisappear { count(false) }
       .fileExporter(
-        isPresented: Binding(get: { dialogs.save != nil }, set: { if !$0 { dialogs.save = nil } }),
+        isPresented: Binding(get: { presents && dialogs.save != nil }, set: { if !$0, presents { dialogs.save = nil } }),
         item: dialogs.save?.file,
         contentTypes: dialogs.save.map { [$0.file.type] } ?? [],
         defaultFilename: dialogs.save?.name
@@ -126,7 +146,7 @@ private struct FileDialogsModifier: ViewModifier {
         request?.cancelled()
       }
       .fileImporter(
-        isPresented: Binding(get: { dialogs.open != nil }, set: { if !$0 { dialogs.open = nil } }),
+        isPresented: Binding(get: { presents && dialogs.open != nil }, set: { if !$0, presents { dialogs.open = nil } }),
         allowedContentTypes: open?.types ?? [],
         allowsMultipleSelection: open?.multiple ?? false
       ) { result in
@@ -141,7 +161,7 @@ private struct FileDialogsModifier: ViewModifier {
       // `.current` keeps each photo's original file rather than a converted copy, so a PNG saved by
       // Atelier or Draw Things still carries its settings.
       .photosPicker(
-        isPresented: Binding(get: { dialogs.photos != nil }, set: { if !$0 { dialogs.photos = nil } }),
+        isPresented: Binding(get: { presents && dialogs.photos != nil }, set: { if !$0, presents { dialogs.photos = nil } }),
         selection: $pickedPhotos,
         maxSelectionCount: dialogs.photos?.multiple == true ? nil : 1,
         selectionBehavior: .ordered,
