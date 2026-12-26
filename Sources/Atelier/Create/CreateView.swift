@@ -6,10 +6,39 @@ struct CreateView: View {
   @Environment(CreateModel.self) private var model
   @AppStorage("inspectorShown", store: RunDefaults.store) private var inspectorShown = true
   #if os(iOS)
-    /// The window is too narrow for the canvas beside the inspector.
-    @State private var narrow = false
+    /// What the window has room for; nil until it's measured.
+    @State private var room: Room?
     @State private var shownWhileNarrow = false
-    @State private var measured = false
+    /// The inspector was opened beside the layout editor, over the canvas's room.
+    @State private var shownWithLayout = false
+    /// Too narrow a canvas for the moodboard column to start open over it.
+    @State private var canvasIsNarrow = false
+    @State private var moodboardChoice: Bool?
+
+    private nonisolated struct Room: Equatable {
+      /// Too narrow for the canvas beside the inspector.
+      let narrow: Bool
+      /// The layout editor and the inspector together would leave the canvas under about 400 points.
+      let layoutCrowdsInspector: Bool
+      /// So short (a small window, or a keyboard on an iPad mini) that the recent strip would
+      /// take the canvas's last room.
+      let short: Bool
+      /// Short enough for the composer's controls to be smaller.
+      let tight: Bool
+      /// How many lines of prompt leave the canvas about 160 points, with the composer's controls
+      /// beside the prompt. At most the splitter's own limit.
+      let promptLines: Int
+
+      init(_ size: CGSize) {
+        narrow = size.width < iPadInspectorMinimumWidth
+        layoutCrowdsInspector = size.width - LayoutPanel.width - 340 < 400
+        short = size.height < 450
+        tight = size.height < 560
+        promptLines = min(max(Int((size.height - 320) / 22), 1), PromptSplitter.lines.upperBound)
+      }
+    }
+
+    private var layoutCrowdsInspector: Bool { model.layout != nil && room?.layoutCrowdsInspector == true }
   #endif
 
   /// Whether the inspector shows: the saved choice, or in a narrow iPad window, only once opened.
@@ -18,42 +47,78 @@ struct CreateView: View {
       // Read here, in the body, rather than in the getter, so a change redraws the view.
       // Closed until the width is known: an inspector opened over the canvas in the first layout
       // pass stays open even when the binding turns false right after.
-      let presented = measured && (narrow ? shownWhileNarrow : inspectorShown)
+      let presented = room != nil && (layoutCrowdsInspector ? shownWithLayout : room?.narrow == true ? shownWhileNarrow : inspectorShown)
       return Binding(
         get: { presented },
-        set: { if narrow { shownWhileNarrow = $0 } else { inspectorShown = $0 } })
+        set: {
+          if layoutCrowdsInspector {
+            shownWithLayout = $0
+          } else if room?.narrow == true {
+            shownWhileNarrow = $0
+          } else {
+            inspectorShown = $0
+          }
+        })
     #else
       $inspectorShown
     #endif
   }
 
+  private var showsMoodboard: Bool {
+    model.usesReferences || !model.moodboard.items.isEmpty || model.videoModel?.takesAudio == true
+  }
+
   var body: some View {
     @Bindable var model = model
+    #if os(iOS)
+      // Read here rather than in the overlay's closure, whose reads don't redraw it.
+      let narrowCanvas = canvasIsNarrow, moodboard = showsMoodboard
+    #endif
     HStack(spacing: 0) {
       if model.layout != nil {
         LayoutPanel()
         Divider()
       }
       CanvasView()
+      #if os(macOS)
         .overlay(alignment: .topTrailing) {
-          if model.usesReferences || !model.moodboard.items.isEmpty || model.videoModel?.takesAudio == true {
-            MoodboardColumn().padding(12)
+          if showsMoodboard { MoodboardColumn().padding(12) }
+        }
+      #else
+        .overlayPreferenceValue(ToolBarHeight.self, alignment: .topTrailing) { toolBarHeight in
+          if moodboard {
+            MoodboardColumn(canvasIsNarrow: narrowCanvas, choice: $moodboardChoice)
+              .padding(12)
+              .padding(.bottom, toolBarHeight)
           }
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 700 } action: { canvasIsNarrow = $0 }
+      #endif
     }
     // A safe-area bar rather than a stacked view: the canvas runs underneath it and the system
     // draws the bar's edge, so the composer sits on the canvas like the toolbar does.
     .safeAreaBar(edge: .bottom, spacing: 0) {
       VStack(spacing: 0) {
-        PromptSplitter()
-        RecentStrip()
-        StatusBar()
-        PromptComposer()
+        #if os(macOS)
+          PromptSplitter()
+          RecentStrip()
+          StatusBar()
+          PromptComposer()
+        #else
+          let lines = room?.promptLines ?? PromptSplitter.lines.upperBound
+          PromptSplitter(most: lines)
+          if room?.short != true { RecentStrip() }
+          StatusBar()
+          PromptComposer(mostLines: lines, isShort: room?.tight == true)
+        #endif
       }
     }
     .inspector(isPresented: inspectorPresented) {
       InspectorView()
         .inspectorColumnWidth(min: 300, ideal: 340, max: 460)
+      #if os(iOS)
+        .inspectorSheet { inspectorPresented.wrappedValue = false }
+      #endif
     }
     #if DEBUG
       // The inspector a narrow iPad window starts without.
@@ -65,18 +130,30 @@ struct CreateView: View {
         {
           model.moodboard.add(image)
         }
+        #if os(iOS)
+          moodboardChoice = true
+        #endif
       }
     #endif
     #if os(iOS)
       // In a window too narrow for the canvas beside the inspector, the inspector would cover the
       // canvas: it starts hidden there (the toolbar button still opens it), and the window's
       // saved choice applies again once it's wider.
-      .onGeometryChange(for: Bool.self) { $0.size.width < iPadInspectorMinimumWidth } action: {
-        narrow = $0
-        shownWhileNarrow = false
-        measured = true
+      .onGeometryChange(for: Room.self) { Room($0.size) } action: { new in
+        if new.narrow != room?.narrow { shownWhileNarrow = false }
+        if new.layoutCrowdsInspector != room?.layoutCrowdsInspector { shownWithLayout = false }
+        room = new
       }
-      .onChange(of: inspectorShown) { if narrow { shownWhileNarrow = inspectorShown } }
+      // Each time the layout editor opens or closes, the inspector starts over: out of the
+      // editor's way, then as it was before.
+      .onChange(of: model.layout != nil) { shownWithLayout = false }
+      .onChange(of: inspectorShown) {
+        if layoutCrowdsInspector {
+          shownWithLayout = inspectorShown
+        } else if room?.narrow == true {
+          shownWhileNarrow = inspectorShown
+        }
+      }
     #endif
       // A plain toolbar, not a customizable `.toolbar(id:)`: AppKit crashes ("NSToolbarItemViewer's
       // min/max size is nan") switching between a customizable toolbar and the other sections'
@@ -1352,79 +1429,178 @@ struct StatusBar: View {
   @Environment(ModelLibrary.self) private var library
 
   var body: some View {
-    HStack(spacing: 12) {
-      switch model.phase {
-      case .idle where model.isLoadingModel:
-        ProgressView().controlSize(.small)
-        Text("Loading model…").foregroundStyle(.secondary)
-      case .idle:
-        if let error = model.errorMessage {
-          Label(error, systemImage: "exclamationmark.triangle")
-            .foregroundStyle(.red)
-            .lineLimit(2)
-        } else if let problem = model.runTargetMaskProblem {
-          Label(problem, systemImage: "info.circle")
-            .foregroundStyle(.secondary)
-            .lineLimit(2)
-        } else if let problem = model.referenceVideoProblem ?? model.ideogram46Problem {
-          Label(problem, systemImage: "info.circle")
-            .foregroundStyle(.secondary)
-            .lineLimit(2)
-        } else if let problem = model.paintProblem {
-          Label(problem, systemImage: "info.circle")
-            .foregroundStyle(.secondary)
-            .lineLimit(2)
-        } else if let note = model.statusNote {
-          Label(note, systemImage: "info.circle")
-            .foregroundStyle(.secondary)
-            .lineLimit(2)
-        } else if model.lastSavedStep != nil {
-          let took = model.imageItem.map { " in " + GenerationTime.text($0.sidecar.durationSeconds) } ?? ""
-          Text("Saved to \(model.history.project.name)\(took)").foregroundStyle(.secondary)
-          Button("Show in History") { navigation.section = .history }
-            .linkButtonStyle()
-        } else if let item = model.imageItem {
-          Text("Generated in \(GenerationTime.text(item.sidecar.durationSeconds))")
-            .foregroundStyle(.secondary)
+    #if os(macOS)
+      HStack(spacing: 12) {
+        if showsThumbnail { LiveThumbnail() }
+        if let notice {
+          label(notice).lineLimit(2)
         } else {
-          Text("Ready").foregroundStyle(.secondary)
+          activity
         }
-      case .running(let message):
-        // Only while the canvas shows something else: the way back to the running image. A
-        // detached job (an agent's edit_image) has no place on the canvas to go back to.
-        if !model.canvasFollowsRun, !model.foregroundRunIsOffCanvas { LiveThumbnail() }
-        Text(message).monospacedDigit()
-        if model.totalSteps > 0 {
-          ProgressView(value: Double(model.step), total: Double(model.totalSteps))
-            .frame(maxWidth: 320)
+        Spacer()
+        downloads
+        QueueStatus()
+        CanvasToolControls()
+        ZoomControls(canvas: model.canvas)
+      }
+      .font(.callout)
+      .padding(.horizontal, 12)
+      .frame(height: 32)
+    #else
+      VStack(alignment: .leading, spacing: 6) {
+        if !library.presetDownloads.isEmpty {
+          VStack(alignment: .leading, spacing: 4) { downloads }
         }
-        if let started = model.runStartedAt {
-          TimelineView(.periodic(from: started, by: 1)) { context in
-            let elapsed = GenerationTime.clock(context.date.timeIntervalSince(started))
-            let left = model.estimatedRemaining(at: context.date).map {
-              " · about \(GenerationTime.clock($0)) left"
+        // One row, else the status over the tools, else the tools on two rows as well. How they
+        // break doesn't depend on a run's progress, so the canvas keeps its size through a run.
+        ViewThatFits(in: .horizontal) {
+          HStack(spacing: 12) {
+            // A notice asks for more, so it gets the wider row the next layout has.
+            status(idealWidth: notice == nil ? 200 : 480)
+            QueueStatus().lineLimit(1).fixedSize()
+            CanvasToolControls()
+            ZoomControls(canvas: model.canvas)
+          }
+          VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+              status(idealWidth: 160)
+              QueueStatus().lineLimit(1).fixedSize()
+              ZoomControls(canvas: model.canvas)
             }
-            Text(elapsed + (left ?? "")).monospacedDigit().foregroundStyle(.secondary)
+            HStack(spacing: 12) { CanvasToolControls() }
+          }
+          VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+              status(idealWidth: 60, minHeight: 20)
+              QueueStatus().lineLimit(1).fixedSize()
+            }
+            HStack(spacing: 12) {
+              CanvasToolControls(part: .layers)
+              Spacer(minLength: 0)
+              ZoomControls(canvas: model.canvas)
+            }
+            HStack(spacing: 12) { CanvasToolControls(part: .painting) }
           }
         }
-      case .cancelling:
+      }
+      .controlSize(.small)
+      .font(.callout)
+      .padding(.horizontal, 12)
+      .padding(.vertical, 4)
+    #endif
+  }
+
+  #if os(iOS)
+    /// What's going on, at the width it's given: on one line when that fits, else stacked and
+    /// smaller. `idealWidth` stands for its width in deciding how the bar's rows break.
+    private func status(idealWidth: CGFloat, minHeight: CGFloat = 34) -> some View {
+      HStack(spacing: 8) {
+        if showsThumbnail { LiveThumbnail() }
+        if let notice {
+          label(notice).lineLimit(4)
+        } else {
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { activity }
+              .lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) { activity }
+              .font(.caption)
+              .lineLimit(1)
+              .minimumScaleFactor(0.7)
+          }
+        }
+      }
+      .frame(minWidth: 0, idealWidth: idealWidth, maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
+    }
+  #endif
+
+  /// Something to read while nothing runs: an error, or why the next run won't take an input.
+  private struct Notice {
+    let text: String
+    var isError = false
+  }
+
+  private var notice: Notice? {
+    guard case .idle = model.phase, !model.isLoadingModel else { return nil }
+    if let error = model.errorMessage { return Notice(text: error, isError: true) }
+    let problem = model.runTargetMaskProblem ?? model.referenceVideoProblem ?? model.ideogram46Problem ?? model.paintProblem ?? model.statusNote
+    return problem.map { Notice(text: $0) }
+  }
+
+  private func label(_ notice: Notice) -> some View {
+    Label(notice.text, systemImage: notice.isError ? "exclamationmark.triangle" : "info.circle")
+      .foregroundStyle(notice.isError ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+  }
+
+  /// Only while the canvas shows something else: the way back to the running image. A
+  /// detached job (an agent's edit_image) has no place on the canvas to go back to.
+  private var showsThumbnail: Bool {
+    guard case .running = model.phase else { return false }
+    return !model.canvasFollowsRun && !model.foregroundRunIsOffCanvas
+  }
+
+  /// The run's progress, or how the last one ended.
+  @ViewBuilder private var activity: some View {
+    switch model.phase {
+    case .idle where model.isLoadingModel:
+      HStack(spacing: 12) {
+        ProgressView().controlSize(.small)
+        Text("Loading model…").foregroundStyle(.secondary)
+      }
+    case .idle:
+      if model.lastSavedStep != nil {
+        let took = model.imageItem.map { " in " + GenerationTime.text($0.sidecar.durationSeconds) } ?? ""
+        Text("Saved to \(model.history.project.name)\(took)").foregroundStyle(.secondary)
+        Button("Show in History") { navigation.section = .history }
+          .linkButtonStyle()
+      } else if let item = model.imageItem {
+        Text("Generated in \(GenerationTime.text(item.sidecar.durationSeconds))")
+          .foregroundStyle(.secondary)
+      } else {
+        Text("Ready").foregroundStyle(.secondary)
+      }
+    case .running(let message):
+      Text(message).monospacedDigit()
+      #if os(iOS)
+        .layoutPriority(1)
+      #endif
+      if model.totalSteps > 0 {
+        ProgressView(value: Double(model.step), total: Double(model.totalSteps))
+          .frame(maxWidth: 320)
+      }
+      if let started = model.runStartedAt {
+        TimelineView(.periodic(from: started, by: 1)) { context in
+          let elapsed = GenerationTime.clock(context.date.timeIntervalSince(started))
+          let left = model.estimatedRemaining(at: context.date).map {
+            " · about \(GenerationTime.clock($0)) left"
+          }
+          Text(elapsed + (left ?? "")).monospacedDigit().foregroundStyle(.secondary)
+        }
+        #if os(iOS)
+          .layoutPriority(1)
+        #endif
+      }
+    case .cancelling:
+      HStack(spacing: 12) {
         ProgressView().controlSize(.small)
         Text("Cancelling…")
       }
-      Spacer()
-      // A preset picked for a model that wasn't here: its download started from Create, so its
-      // progress and Cancel are here too.
-      ForEach(library.presetDownloads.values.map(\.model).sorted { $0.file < $1.file }, id: \.file) { download in
+    }
+  }
+
+  /// A preset picked for a model that wasn't here: its download started from Create, so its
+  /// progress and Cancel are here too.
+  private var downloads: some View {
+    ForEach(library.presetDownloads.values.map(\.model).sorted { $0.file < $1.file }, id: \.file) { download in
+      #if os(macOS)
         Text("Downloading \(download.name)…").foregroundStyle(.secondary).lineLimit(1)
         ModelStatus(model: download, library: library).frame(maxWidth: 160)
-      }
-      QueueStatus()
-      CanvasToolControls()
-      ZoomControls(canvas: model.canvas)
+      #else
+        HStack(spacing: 12) {
+          Text("Downloading \(download.name)…").foregroundStyle(.secondary).lineLimit(1)
+          ModelStatus(model: download, library: library).frame(maxWidth: 160)
+        }
+      #endif
     }
-    .font(.callout)
-    .padding(.horizontal, 12)
-    .frame(height: 32)
   }
 }
 
@@ -1461,7 +1637,9 @@ struct LiveThumbnail: View {
 /// The handle between the canvas and the composer: drag it to make the prompt box taller or shorter.
 struct PromptSplitter: View {
   static let linesKey = "promptLines"
-  static let lines = 1...30
+  nonisolated static let lines = 1...30
+  /// The most lines the window has room for.
+  var most = lines.upperBound
   @AppStorage(linesKey, store: RunDefaults.store) private var promptLines = 3
   @State private var startLines: Int?
 
@@ -1476,11 +1654,11 @@ struct PromptSplitter: View {
       .gesture(
         DragGesture(minimumDistance: 1, coordinateSpace: .global)
           .onChanged { value in
-            let start = startLines ?? promptLines
+            let start = startLines ?? min(promptLines, most)
             startLines = start
             // About one body-text line per 16 pt dragged; up makes the box taller.
             let lines = start + Int((-value.translation.height / 16).rounded())
-            promptLines = min(max(lines, Self.lines.lowerBound), Self.lines.upperBound)
+            promptLines = min(max(lines, Self.lines.lowerBound), most)
           }
           .onEnded { _ in startLines = nil }
       )
@@ -1573,12 +1751,10 @@ struct RecentStrip: View {
       .overlay(alignment: .topLeading) {
         if item.isEntry {
           EntryBadge(item: item)
-            .scaleEffect(0.8, anchor: .topLeading)
-            .padding(1)
+            .modifier(StripBadge())
         } else if item.isImported {
           ImportedBadge()
-            .scaleEffect(0.8, anchor: .topLeading)
-            .padding(1)
+            .modifier(StripBadge())
         } else if item.isVideo {
           Image(systemName: "film")
             .font(.system(size: 8, weight: .semibold))
@@ -1636,6 +1812,21 @@ struct RecentStrip: View {
   }
 }
 
+/// History's text badge at the strip's size.
+private struct StripBadge: ViewModifier {
+  func body(content: Content) -> some View {
+    content
+    #if os(iOS)
+      // On one line within the 44-point thumbnail once scaled.
+      .lineLimit(1)
+      .minimumScaleFactor(0.5)
+      .frame(width: 52, alignment: .leading)
+    #endif
+      .scaleEffect(0.8, anchor: .topLeading)
+      .padding(1)
+  }
+}
+
 /// How generation times read in Create and History.
 enum GenerationTime {
   /// "12.3s", "1m 4.2s".
@@ -1652,6 +1843,12 @@ enum GenerationTime {
 /// The prompt box under the canvas: grows to about six lines, with the negative prompt tucked
 /// under a disclosure and Generate beside it.
 struct PromptComposer: View {
+  #if os(iOS)
+    /// The most lines of prompt the window has room for, with the controls beside it.
+    var mostLines = PromptSplitter.lines.upperBound
+    /// Little height for the canvas: the controls are smaller.
+    var isShort = false
+  #endif
   @Environment(CreateModel.self) private var model
   /// For a Select selection Generate adds to the mask first (one undo step).
   @Environment(\.undoManager) private var undoManager
@@ -1660,63 +1857,67 @@ struct PromptComposer: View {
   @FocusState private var promptFocused: Bool
   /// The focused box while a style shows one per tag.
   @FocusState private var focusedTag: String?
-  /// Too narrow for the buttons beside the prompt (a narrow iPad window): they go under it.
-  @State private var narrow = false
+  #if os(iOS)
+    @State private var fit = Fit.beside
+    /// Too narrow for full-size controls on two rows.
+    @State private var isTiny = false
+    private var isTight: Bool { isShort || isTiny }
+
+    /// Where the controls go for the composer's width.
+    private nonisolated enum Fit {
+      case beside
+      /// Beside the prompt, with Layout as an icon.
+      case besideTight
+      case under
+
+      init(width: CGFloat, hasLayout: Bool) {
+        self = width < (hasLayout ? 660 : 590) ? .under : hasLayout && width < 760 ? .besideTight : .beside
+      }
+    }
+  #endif
+
+  /// The prompt box's height in lines.
+  private var shownLines: Int {
+    #if os(macOS)
+      promptLines
+    #else
+      // Beside the prompt, the controls' two rows are four lines tall (three when smaller); under
+      // it, they take the height of about seven more.
+      fit == .under ? min(promptLines, max(mostLines - 7, 1)) : max(min(promptLines, mostLines), isTight ? 3 : 4)
+    #endif
+  }
 
   var body: some View {
     @Bindable var model = model
-    let row = narrow
-      ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 8))
-      : AnyLayout(HStackLayout(alignment: .bottom, spacing: 10))
     VStack(alignment: .leading, spacing: 6) {
-      row {
-        Group {
-          if let style = model.style {
-            tagFields(style)
-          } else {
-            promptField.focused($promptFocused)
+      #if os(macOS)
+        HStack(alignment: .bottom, spacing: 10) {
+          promptArea
+          // Beside the prompt, as wide as the buttons at the bottom: the style, Layout and the mode
+          // above them.
+          ComposerColumn(spacing: 8) {
+            rating
+            // Takes the column's width rather than setting it, so a long name is cut short.
+            StyleControls()
+              .layoutValue(key: ComposerColumn.FollowsWidth.self, value: true)
+            HStack(spacing: 6) {
+              layoutToggle
+              modePicker
+            }
+            buttons
           }
         }
-        .promptBox(focused: promptFocused || focusedTag != nil)
-        .help("Prompt. ⌘↩ generates. ⌘L focuses this field.")
-        // Beside the prompt, as wide as the buttons at the bottom: the style, Layout and the mode
-        // above them.
-        ComposerColumn(spacing: 8) {
-          // The rating of the image on the canvas, as in History.
-          let item = model.imageItem
-          if model.canvasShowsRating {
-            StarRating(stars: item.map(model.history.rating(of:)) ?? 0) { stars in
-              if let item { model.history.setRating(stars, for: [item]) }
-            }
-            .imageScale(.large)
-            // A picture still being saved has no step to rate yet.
-            .disabled(item == nil)
-          }
-          // Takes the column's width rather than setting it, so a long name is cut short.
-          StyleControls()
-            .layoutValue(key: ComposerColumn.FollowsWidth.self, value: true)
-          HStack(spacing: 6) {
-            if model.layoutFormat != nil {
-              let isInstructionCaption = model.layout == nil && LayoutPrompt.isInstructionCaption(model.prompt)
-              Toggle(
-                isOn: Binding(get: { model.layout != nil }, set: { $0 ? model.openLayout() : model.closeLayout() })
-              ) {
-                Label("Layout", systemImage: "rectangle.3.group")
-              }
-              .toggleStyle(.button)
-              .compactPickerSize()
-              .fixedSize()
-              .disabled(isInstructionCaption)
-              .help(
-                isInstructionCaption
-                  ? "The prompt is an edit's instruction caption, which isn't a layout."
-                  : "Draw boxes on the canvas and say what goes in each. The prompt is written in this model's layout format.")
-            }
-            modePicker
-          }
-          buttons
+      #else
+        ComposerLayout(isStacked: fit == .under) {
+          promptArea
+          rating.composerControl(row: 0)
+          StyleControls().composerControl(row: 0, minWidth: 180, idealWidth: 230)
+          layoutToggle.composerControl(row: 1)
+          modePicker.composerControl(row: 1, minWidth: 136, idealWidth: 160)
+          buttons.composerControl(row: 1)
         }
-      }
+        .environment(\.composerIsTight, isTight)
+      #endif
       DisclosureGroup(isExpanded: $showNegative) {
         TextField("What to avoid", text: $model.negativePrompt, axis: .vertical)
           .lineLimit(1...4)
@@ -1726,13 +1927,79 @@ struct PromptComposer: View {
       }
       .font(.callout)
     }
-    .padding(12)
+    .padding(.horizontal, 12)
+    .padding(.vertical, verticalPadding)
     .onChange(of: model.focusPromptRequest) {
       if model.style != nil { focusedTag = Style.subject } else { promptFocused = true }
     }
     #if os(iOS)
-      .onGeometryChange(for: Bool.self) { $0.size.width < 480 } action: { narrow = $0 }
+      .onGeometryChange(for: Fit.self) { [hasLayout = model.layoutFormat != nil] in
+        Fit(width: $0.size.width, hasLayout: hasLayout)
+      } action: {
+        fit = $0
+      }
+      .onGeometryChange(for: Bool.self) { $0.size.width < 380 } action: { isTiny = $0 }
     #endif
+  }
+
+  private var verticalPadding: CGFloat {
+    #if os(macOS)
+      12
+    #else
+      isTight ? 6 : 12
+    #endif
+  }
+
+  private var promptArea: some View {
+    Group {
+      if let style = model.style {
+        tagFields(style)
+      } else {
+        promptField.focused($promptFocused)
+      }
+    }
+    .promptBox(focused: promptFocused || focusedTag != nil)
+    .help("Prompt. ⌘↩ generates. ⌘L focuses this field.")
+  }
+
+  /// The rating of the image on the canvas, as in History.
+  @ViewBuilder private var rating: some View {
+    let item = model.imageItem
+    if model.canvasShowsRating {
+      StarRating(stars: item.map(model.history.rating(of:)) ?? 0) { stars in
+        if let item { model.history.setRating(stars, for: [item]) }
+      }
+      .imageScale(.large)
+      // A picture still being saved has no step to rate yet.
+      .disabled(item == nil)
+    }
+  }
+
+  @ViewBuilder private var layoutToggle: some View {
+    if model.layoutFormat != nil {
+      let isInstructionCaption = model.layout == nil && LayoutPrompt.isInstructionCaption(model.prompt)
+      Toggle(
+        isOn: Binding(get: { model.layout != nil }, set: { $0 ? model.openLayout() : model.closeLayout() })
+      ) {
+        #if os(macOS)
+          Label("Layout", systemImage: "rectangle.3.group")
+        #else
+          if fit == .beside {
+            Label("Layout", systemImage: "rectangle.3.group")
+          } else {
+            Label("Layout", systemImage: "rectangle.3.group").labelStyle(.iconOnly)
+          }
+        #endif
+      }
+      .toggleStyle(.button)
+      .composerControlSize()
+      .fixedSize()
+      .disabled(isInstructionCaption)
+      .help(
+        isInstructionCaption
+          ? "The prompt is an edit's instruction caption, which isn't a layout."
+          : "Draw boxes on the canvas and say what goes in each. The prompt is written in this model's layout format.")
+    }
   }
 
   /// Generate starts from the prompt; Edit also sends the canvas.
@@ -1745,7 +2012,7 @@ struct PromptComposer: View {
     }
     .pickerStyle(.segmented)
     .labelsHidden()
-    .compactPickerSize()
+    .composerControlSize()
     .frame(maxWidth: .infinity)
     .disabled(!model.canEdit)
     .help(
@@ -1781,7 +2048,11 @@ struct PromptComposer: View {
         .keyboardShortcut(.return, modifiers: .command)
         .disabled(!model.canPressGenerate)
       }
-      .controlSize(.large)
+      #if os(macOS)
+        .controlSize(.large)
+      #else
+        .composerControlSize()
+      #endif
     }
   }
 
@@ -1792,7 +2063,7 @@ struct PromptComposer: View {
   /// prompt box takes; `SUBJECT` is the prompt.
   private func tagFields(_ style: Style) -> some View {
     StyleTagFields(
-      tags: style.tags, lines: promptLines, focus: $focusedTag, text: tagBinding, prompt: tagPrompt,
+      tags: style.tags, lines: shownLines, focus: $focusedTag, text: tagBinding, prompt: tagPrompt,
       submit: { model.generate(undoManager: undoManager) })
   }
 
@@ -1813,7 +2084,7 @@ struct PromptComposer: View {
     @Bindable var model = model
     #if os(macOS)
       Text(verbatim: " ")
-        .lineLimit(promptLines, reservesSpace: true)
+        .lineLimit(shownLines, reservesSpace: true)
         .font(.body)
         .frame(maxWidth: .infinity)
         .hidden()
@@ -1834,7 +2105,7 @@ struct PromptComposer: View {
         }
     #else
       TextField("Describe the image…", text: $model.prompt, axis: .vertical)
-        .lineLimit(promptLines, reservesSpace: true)
+        .lineLimit(shownLines, reservesSpace: true)
         .textFieldStyle(.plain)
         .font(.body)
         .onSubmit { model.generate(undoManager: undoManager) }
@@ -1845,6 +2116,7 @@ struct PromptComposer: View {
   static let fieldShape = ConcentricRectangle(corners: .concentric(minimum: .fixed(8)), isUniform: true)
 }
 
+#if os(macOS)
 /// The controls beside the prompt, stacked and trailing-aligned: as wide as the widest at its own
 /// size (the buttons, or Layout beside the mode switch), each given that width. A view marked
 /// `FollowsWidth` doesn't count toward it.
@@ -1874,6 +2146,150 @@ struct ComposerColumn: Layout {
         at: CGPoint(x: bounds.maxX, y: y), anchor: .topTrailing, proposal: ProposedViewSize(width: width, height: size.height))
       y += size.height + spacing
     }
+  }
+}
+#else
+/// The prompt and its controls on iPad. The controls make two rows: beside the prompt, at its
+/// bottom, or stacked under it at the full width. A row's flexible controls share its spare width,
+/// and a row that still doesn't fit wraps. One layout for both, so the prompt keeps its focus when
+/// a window changes size.
+struct ComposerLayout: Layout {
+  let isStacked: Bool
+  private static let spacing: CGFloat = 8
+  /// Between the prompt and the controls beside it.
+  private static let gap: CGFloat = 10
+  /// The prompt's width before the controls beside it take more than they need.
+  private static let promptWidth: CGFloat = 250
+
+  struct Control {
+    var row = 0
+    var minWidth: CGFloat?
+    var idealWidth: CGFloat?
+  }
+
+  struct ControlKey: LayoutValueKey {
+    static let defaultValue: Control? = nil
+  }
+
+  private struct Item {
+    let subview: LayoutSubview
+    let minWidth: CGFloat
+    let idealWidth: CGFloat
+    let flexible: Bool
+  }
+
+  private struct Placed {
+    let subview: LayoutSubview
+    /// Its place among the controls.
+    let frame: CGRect
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
+    let width = proposal.width ?? 600
+    let layout = arrange(width: width, subviews: subviews)
+    let height = isStacked ? layout.promptSize.height + Self.spacing + layout.controlsSize.height : max(layout.promptSize.height, layout.controlsSize.height)
+    return CGSize(width: width, height: height)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
+    guard let prompt = subviews.first else { return }
+    let layout = arrange(width: bounds.width, subviews: subviews)
+    prompt.place(
+      at: isStacked ? bounds.origin : CGPoint(x: bounds.minX, y: bounds.maxY - layout.promptSize.height),
+      proposal: ProposedViewSize(layout.promptSize))
+    let origin = CGPoint(x: bounds.maxX - layout.controlsSize.width, y: bounds.maxY - layout.controlsSize.height)
+    for control in layout.controls {
+      control.subview.place(
+        at: CGPoint(x: origin.x + control.frame.minX, y: origin.y + control.frame.minY), proposal: ProposedViewSize(control.frame.size))
+    }
+  }
+
+  private func arrange(width: CGFloat, subviews: Subviews) -> (promptSize: CGSize, controlsSize: CGSize, controls: [Placed]) {
+    guard let prompt = subviews.first else { return (.zero, .zero, []) }
+    var rows: [[Item]] = [[], []]
+    for subview in subviews.dropFirst() {
+      let control = subview[ControlKey.self] ?? Control()
+      let natural = subview.sizeThatFits(.unspecified).width
+      rows[min(control.row, 1)].append(
+        Item(
+          subview: subview, minWidth: control.minWidth ?? natural, idealWidth: control.idealWidth ?? natural,
+          flexible: control.minWidth != nil))
+    }
+    func widest(_ width: KeyPath<Item, CGFloat>) -> CGFloat {
+      rows.map { $0.map { $0[keyPath: width] }.reduce(0, +) + Self.spacing * CGFloat(max($0.count - 1, 0)) }.max() ?? 0
+    }
+    let controlsWidth = isStacked ? width : min(max(width - Self.gap - Self.promptWidth, widest(\.minWidth)), widest(\.idealWidth))
+    let promptWidth = isStacked ? width : max(width - Self.gap - controlsWidth, 0)
+
+    var placed: [Placed] = []
+    var y: CGFloat = 0
+    for row in rows.flatMap({ wrap($0, width: controlsWidth) }) {
+      let used = row.map(\.minWidth).reduce(0, +) + Self.spacing * CGFloat(row.count - 1)
+      let flexible = row.count(where: \.flexible)
+      let spare = max(controlsWidth - used, 0)
+      var x = flexible == 0 ? spare : 0
+      let sizes = row.map { item in
+        let width = min(item.minWidth + (item.flexible ? spare / CGFloat(flexible) : 0), controlsWidth)
+        return CGSize(width: width, height: item.subview.sizeThatFits(ProposedViewSize(width: width, height: nil)).height)
+      }
+      let height = sizes.map(\.height).max() ?? 0
+      for (item, size) in zip(row, sizes) {
+        placed.append(Placed(subview: item.subview, frame: CGRect(origin: CGPoint(x: x, y: y + (height - size.height) / 2), size: size)))
+        x += size.width + Self.spacing
+      }
+      y += height + Self.spacing
+    }
+    let promptHeight = prompt.sizeThatFits(ProposedViewSize(width: promptWidth, height: nil)).height
+    return (CGSize(width: promptWidth, height: promptHeight), CGSize(width: controlsWidth, height: max(y - Self.spacing, 0)), placed)
+  }
+
+  private func wrap(_ items: [Item], width: CGFloat) -> [[Item]] {
+    var rows: [[Item]] = []
+    var used: CGFloat = 0
+    for item in items {
+      if !rows.isEmpty, used + Self.spacing + item.minWidth <= width {
+        rows[rows.count - 1].append(item)
+        used += Self.spacing + item.minWidth
+      } else {
+        rows.append([item])
+        used = item.minWidth
+      }
+    }
+    return rows
+  }
+}
+
+fileprivate extension View {
+  /// Places a control in one of `ComposerLayout`'s two rows. With a `minWidth` it's flexible: as
+  /// narrow as that where room is short, and wider as its row allows.
+  func composerControl(row: Int, minWidth: CGFloat? = nil, idealWidth: CGFloat? = nil) -> some View {
+    layoutValue(key: ComposerLayout.ControlKey.self, value: ComposerLayout.Control(row: row, minWidth: minWidth, idealWidth: idealWidth))
+  }
+}
+#endif
+
+#if os(iOS)
+  fileprivate extension EnvironmentValues {
+    /// The window leaves the composer little room, so its controls are smaller.
+    @Entry var composerIsTight = false
+  }
+
+  private struct ComposerControlSize: ViewModifier {
+    @Environment(\.composerIsTight) private var isTight
+
+    func body(content: Content) -> some View { content.controlSize(isTight ? .regular : .large) }
+  }
+#endif
+
+extension View {
+  /// The size of a control beside the prompt: `compactPickerSize`, but smaller on an iPad where
+  /// the window is short of room.
+  func composerControlSize() -> some View {
+    #if os(macOS)
+      compactPickerSize()
+    #else
+      modifier(ComposerControlSize())
+    #endif
   }
 }
 
@@ -2331,6 +2747,12 @@ struct PerformanceSettingsView: View {
   @AppStorage(PerformanceSetting.highResolutionPreviewKey, store: RunDefaults.store)
   private var highResolutionPreview = PerformanceSetting.highResolutionPreview
 
+  #if os(macOS)
+    private static let device = "this Mac"
+  #else
+    private static let device = "this iPad"
+  #endif
+
   var body: some View {
     Form {
       Section {
@@ -2342,7 +2764,7 @@ struct PerformanceSettingsView: View {
           )
         }
       } footer: {
-        Text("Automatic picks what the engine chooses for this Mac. Changes apply from the next generation.")
+        Text("Automatic picks what the engine chooses for \(Self.device). Changes apply from the next generation.")
           .foregroundStyle(.secondary)
       }
     }

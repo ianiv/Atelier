@@ -27,23 +27,30 @@ struct PaintBar: View {
     .labelsHidden()
     .help("The color to paint with")
     .disabled(!paints)
-    HStack(spacing: 4) {
-      // Eight places, so the bar doesn't change size as colours are used.
-      ForEach(0..<8, id: \.self) { index in
-        let color = model.recentPaintColors.indices.contains(index) ? model.recentPaintColors[index] : nil
-        Button {
-          if let color { model.paintColor = color }
-        } label: {
-          Circle()
-            .fill(color.map { Color(cgColor: $0.cgColor) } ?? Color.clear)
-            .overlay(Circle().strokeBorder(.secondary.opacity(color?.matches(model.paintColor) == true ? 1 : 0.4), lineWidth: color?.matches(model.paintColor) == true ? 2 : 1))
-            .frame(width: 16, height: 16)
-            .touchTarget()
-        }
-        .disabled(!paints || color == nil)
-        .help(color.map { "Paint with \($0.hex)" } ?? "Colors you paint with show here")
-        .accessibilityLabel(color.map { "Recent color \($0.hex)" } ?? "No recent color")
+    #if os(macOS)
+      HStack(spacing: 4) { recentColors(paints) }
+    #else
+      // Each its own control of the bar's, so a narrow bar can wrap between them.
+      recentColors(paints)
+    #endif
+  }
+
+  private func recentColors(_ paints: Bool) -> some View {
+    // Eight places, so the bar doesn't change size as colours are used.
+    ForEach(0..<8, id: \.self) { index in
+      let color = model.recentPaintColors.indices.contains(index) ? model.recentPaintColors[index] : nil
+      Button {
+        if let color { model.paintColor = color }
+      } label: {
+        Circle()
+          .fill(color.map { Color(cgColor: $0.cgColor) } ?? Color.clear)
+          .overlay(Circle().strokeBorder(.secondary.opacity(color?.matches(model.paintColor) == true ? 1 : 0.4), lineWidth: color?.matches(model.paintColor) == true ? 2 : 1))
+          .frame(width: 16, height: 16)
+          .touchTarget()
       }
+      .disabled(!paints || color == nil)
+      .help(color.map { "Paint with \($0.hex)" } ?? "Colors you paint with show here")
+      .accessibilityLabel(color.map { "Recent color \($0.hex)" } ?? "No recent color")
     }
   }
 

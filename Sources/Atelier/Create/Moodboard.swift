@@ -687,10 +687,34 @@ nonisolated enum MoodboardDrop {
 struct MoodboardColumn: View {
   @Environment(CreateModel.self) private var model
   @Environment(FileDialogs.self) private var fileDialogs
-  @AppStorage("moodboardShown", store: RunDefaults.store) private var shown = true
+  @AppStorage("moodboardShown", store: RunDefaults.store) private var shownByDefault = true
+  #if os(iOS)
+    /// Over a canvas too narrow to spare the column's width, where it starts closed.
+    var canvasIsNarrow = false
+    /// Open or closed as last set on this screen, which holds however the window changes; nil
+    /// until it's set.
+    @Binding var choice: Bool?
+  #endif
   @State private var isTargeted = false
 
   private static let thumbnail: CGFloat = 72
+
+  private var shown: Bool {
+    #if os(iOS)
+      choice ?? (canvasIsNarrow ? false : shownByDefault)
+    #else
+      shownByDefault
+    #endif
+  }
+
+  private func show(_ shown: Bool) {
+    #if os(iOS)
+      choice = shown
+      // Opened or closed over a narrow canvas says nothing about a wide one.
+      if canvasIsNarrow { return }
+    #endif
+    shownByDefault = shown
+  }
 
   /// What the column holds for the selected model: H3 FL2VA takes the last frame from it (the
   /// first and last with an empty canvas), H3 Ref2VA numbered pictures.
@@ -735,7 +759,7 @@ struct MoodboardColumn: View {
           MoodboardPasteButton()
         }
         Button(shown ? "Hide Moodboard" : "Show Moodboard", systemImage: "square.stack") {
-          shown.toggle()
+          show(!shown)
         }
         .help(shown ? "Hide the moodboard" : "Show the moodboard (\(moodboard.items.count))")
       }
@@ -759,16 +783,25 @@ struct MoodboardColumn: View {
               RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(.tertiary, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
         } else {
-          ScrollView {
-            VStack(spacing: 10) {
-              ForEach(Array(moodboard.items.enumerated()), id: \.element.id) { index, item in
-                MoodboardThumbnail(
-                  item: item, size: Self.thumbnail, role: role(of: item, at: index, roles: roles),
-                  isUsed: isUsed(item, at: index))
-              }
+          let items = VStack(spacing: 10) {
+            ForEach(Array(moodboard.items.enumerated()), id: \.element.id) { index, item in
+              MoodboardThumbnail(
+                item: item, size: Self.thumbnail, role: role(of: item, at: index, roles: roles),
+                isUsed: isUsed(item, at: index))
             }
           }
-          .scrollIndicators(.never)
+          let scrolling = ScrollView { items }.scrollIndicators(.never)
+          Group {
+            #if os(macOS)
+              scrolling
+            #else
+              // As tall as its items; a ScrollView alone takes all the height there is.
+              ViewThatFits(in: .vertical) {
+                items
+                scrolling
+              }
+            #endif
+          }
           .frame(width: Self.thumbnail)
         }
         if !model.usesReferences {
@@ -798,6 +831,10 @@ struct MoodboardColumn: View {
     .onDrop(of: MoodboardDrop.types, isTargeted: $isTargeted) { providers in
       drop(providers)
     }
+    #if os(iOS)
+      // The View menu's command sets only the saved choice.
+      .onChange(of: shownByDefault) { choice = shownByDefault }
+    #endif
   }
 
   /// Takes what's dropped, in order: images go on the board; for H3 Ref2VA a History clip goes on
@@ -805,7 +842,7 @@ struct MoodboardColumn: View {
   /// Other models leave videos and audio out, with a note (`CreateModel.boardMediaNote`).
   private func drop(_ providers: [NSItemProvider]) -> Bool {
     guard !providers.isEmpty else { return false }
-    shown = true
+    show(true)
     Task {
       // Videos come in last (each is brought into the project first): each is anchored after
       // whatever came before it in the drop, so the board follows the drop's order however the

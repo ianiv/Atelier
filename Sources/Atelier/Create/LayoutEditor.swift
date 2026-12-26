@@ -187,6 +187,8 @@ struct LayoutCanvas: View {
 struct LayoutPanel: View {
   @Environment(CreateModel.self) private var model
 
+  nonisolated static let width: CGFloat = 300
+
   private static let colors: [Color] = [.blue, .orange, .green, .pink, .purple, .teal, .yellow, .red]
 
   static func color(_ index: Int) -> Color { colors[index % colors.count] }
@@ -259,7 +261,7 @@ struct LayoutPanel: View {
           .disabled(model.layoutPromptIsNotLayout)
         }
       }
-      .frame(width: 300)
+      .frame(width: Self.width)
       .background(.background)
     }
   }

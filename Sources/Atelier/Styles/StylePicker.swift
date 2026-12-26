@@ -15,7 +15,7 @@ struct StyleControls: View {
       Button("Edit Full Prompt", systemImage: "text.cursor") { model.expandStyle(undoManager: undoManager) }
         .labelStyle(.iconOnly)
         .buttonStyle(.bordered)
-        .compactPickerSize()
+        .composerControlSize()
         .disabled(style == nil)
         .help(
           style == nil
@@ -28,12 +28,23 @@ struct StyleControls: View {
     Button {
       picking = true
     } label: {
-      Label(style?.name ?? "No Style", systemImage: "paintpalette")
-        .lineLimit(1)
-        .frame(maxWidth: .infinity, alignment: .leading)
+      let name = style?.name ?? "No Style"
+      Group {
+        #if os(macOS)
+          Label(name, systemImage: "paintpalette")
+        #else
+          // A name too long for the button gets the icon's room too.
+          ViewThatFits(in: .horizontal) {
+            Label(name, systemImage: "paintpalette")
+            Text(name)
+          }
+        #endif
+      }
+      .lineLimit(1)
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
     .buttonStyle(.bordered)
-    .compactPickerSize()
+    .composerControlSize()
     .help(style.map { "Style: \($0.name). Generate writes the boxes above into its template." } ?? "Pick a style to write the prompt into at Generate")
     .debugPresents("stylePicker", $picking)
     .popover(isPresented: $picking) {
@@ -103,21 +114,25 @@ struct StylePicker: View {
       // Far enough in to clear the popover's rounded corners.
       HStack(spacing: 8) {
         SearchField(text: $query, prompt: "Search styles")
-        Picker("Library", selection: Binding(get: { showsAll ? "" : libraryStorage }, set: { libraryStorage = $0 })) {
-          Text("All Libraries").tag("")
-          ForEach(libraries) { Text($0.name).tag($0.id.uuidString) }
-          ForEach(model.remoteServers.servers) { server in
-            let own = sections.filter { $0.id.hasPrefix(server.id.uuidString + "/") }
-            if !own.isEmpty {
-              Section(server.name) {
-                ForEach(own) { Text($0.library.name ?? server.name).tag($0.id) }
-              }
+        Group {
+          #if os(macOS)
+            libraryPicker(sections)
+              .labelsHidden()
+              .pickerStyle(.menu)
+              .frame(width: 120)
+          #else
+            // A menu picker's own label wraps on iPad, whatever its line limit.
+            Menu {
+              libraryPicker(sections).pickerStyle(.inline).labelsHidden()
+            } label: {
+              Text(libraryTitle(sections)).lineLimit(1).frame(maxWidth: 140)
             }
-          }
+            .menuIndicator(.visible)
+            .fixedSize()
+            .accessibilityLabel("Library")
+            .accessibilityValue(libraryTitle(sections))
+          #endif
         }
-        .labelsHidden()
-        .pickerStyle(.menu)
-        .frame(width: 120)
         .disabled(libraries.count < 2 && sections.isEmpty)
         .help(libraries.count < 2 && sections.isEmpty ? "Add libraries on the Styles screen" : "Which library to list")
       }
@@ -195,8 +210,35 @@ struct StylePicker: View {
       .padding(.horizontal, 14)
       .padding(.vertical, 10)
     }
-    .frame(width: 380, height: 520)
+    #if os(macOS)
+      .frame(width: 380, height: 520)
+    #else
+      // A popover with less room than this takes what there is.
+      .frame(minWidth: 0, idealWidth: 380, maxWidth: .infinity, minHeight: 0, idealHeight: 520, maxHeight: .infinity)
+    #endif
   }
+
+  private func libraryPicker(_ sections: [RemoteSection]) -> some View {
+    Picker("Library", selection: Binding(get: { showsAll ? "" : libraryStorage }, set: { libraryStorage = $0 })) {
+      Text("All Libraries").tag("")
+      ForEach(libraries) { Text($0.name).tag($0.id.uuidString) }
+      ForEach(model.remoteServers.servers) { server in
+        let own = sections.filter { $0.id.hasPrefix(server.id.uuidString + "/") }
+        if !own.isEmpty {
+          Section(server.name) {
+            ForEach(own) { Text($0.library.name ?? server.name).tag($0.id) }
+          }
+        }
+      }
+    }
+  }
+
+  #if os(iOS)
+    private func libraryTitle(_ sections: [RemoteSection]) -> String {
+      libraries.first { $0.id.uuidString == libraryStorage }?.name
+        ?? sections.first { $0.id == libraryStorage }?.title ?? "All Libraries"
+    }
+  #endif
 
   private var collapsed: Set<String> {
     Set(collapsedStorage.split(separator: "\n").map(String.init))
@@ -261,6 +303,13 @@ struct StyleTagFields: View {
   let prompt: (String) -> String
   var submit: () -> Void = {}
 
+  #if os(macOS)
+    private static let alignment = Alignment.leadingFirstTextBaseline
+  #else
+    /// Not by baseline, which on iPad can lay the rows out over each other.
+    private static let alignment = Alignment.topLeading
+  #endif
+
   var body: some View {
     Text(verbatim: " ")
       .lineLimit(lines, reservesSpace: true)
@@ -269,7 +318,7 @@ struct StyleTagFields: View {
       .hidden()
       .overlay {
         ScrollView {
-          Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 6) {
+          Grid(alignment: Self.alignment, horizontalSpacing: 8, verticalSpacing: 6) {
             ForEach(tags, id: \.self) { tag in
               GridRow {
                 Text(Style.label(tag))
