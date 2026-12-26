@@ -37,6 +37,7 @@ struct EditInspector: View {
       .padding(10)
       .disabled(!edit.hasSource)
     }
+    .debugPresents("editStepPicker", $choosingStep)
     .sheet(isPresented: $choosingStep) {
       EditStepPicker { item in
         Task { await chooseReference(item) }
@@ -278,6 +279,7 @@ private struct EditLookSection: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.bottom, 4)
     }
+    .debugPresents("profileName", $addingToLibrary)
     .sheet(isPresented: $addingToLibrary) {
       ProfileNameSheet(title: "Add to Library", action: "Add", name: edit.profiles.unusedName(edit.profileToSave.name), replaces: true) { name in
         do { try edit.addProfileToLibrary(named: name) } catch { self.error = error.localizedDescription }

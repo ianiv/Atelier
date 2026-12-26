@@ -195,6 +195,8 @@ struct LoRAsView: View {
         }
         .padding(.horizontal, 12)
       }
+      .debugPresents(
+        "loraLink", Binding(get: { linkRequest != nil }, set: { if $0 { linkRequest = LinkSheetRequest(kind: .lora) } }))
       .debugPresents("loraImport", .constant(false)) {
         library.prepareImport([URL(fileURLWithPath: "/tmp/Example LoRA.safetensors")])
       }

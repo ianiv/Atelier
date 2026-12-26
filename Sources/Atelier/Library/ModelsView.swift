@@ -256,6 +256,14 @@ struct ModelsView: View {
       }
       .debugPresents("vaes", $showingVAEs)
       .debugPresents("h3ImageInstall", $showingH3ImageInstall)
+      .debugPresents(
+        "modelLink",
+        Binding(get: { linkRequest != nil }, set: { if $0 { linkRequest = LinkSheetRequest(kind: .model) } }))
+      .debugPresents(
+        "mergeLoRAs",
+        Binding(
+          get: { mergeRequest != nil },
+          set: { if $0 { mergeRequest = library.catalog.first(where: \.isDownloaded).map { ModelMergeRequest(base: $0.file) } } }))
       #if DEBUG
         // Download checks: -AtelierDownload FILE starts that model's download once the catalog
         // is in, and logs its progress and any error.

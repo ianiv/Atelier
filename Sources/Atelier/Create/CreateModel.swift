@@ -3536,6 +3536,11 @@ final class CreateModel {
     lastStepAt = nil
   }
 
+  #if DEBUG
+    /// Shows a run at `step`, for layout checks (`LayoutStage`).
+    func stageStep(_ step: Int) { self.step = step }
+  #endif
+
   func setRunMessage(_ message: String, _ job: JobQueue.Job) {
     // Only a run with progress of its own has an entry (`beginRun`).
     remoteRuns[job.id]?.message = message

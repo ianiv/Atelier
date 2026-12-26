@@ -179,6 +179,8 @@ struct HistoryView: View {
         }
         .inspectorColumnWidth(min: 300, ideal: 340, max: 900)
       }
+      .debugPresents("historySelection", Binding(get: { !selection.isEmpty }, set: { if $0 { selectOnly(filtered.first?.tensorId) } }))
+      .debugPresents("historySelectionSeveral", Binding(get: { !selection.isEmpty }, set: { if $0 { selection = Set(filtered.prefix(3).map(\.tensorId)) } }))
       .sheet(item: $upscaling) { UpscaleSheet(item: $0) }
       // Presented while there's an image to show, not per image, so the arrow keys in it change
       // the image without closing and reopening it.

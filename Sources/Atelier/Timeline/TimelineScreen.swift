@@ -172,6 +172,7 @@ struct TimelineScreen: View {
         .disabled(store.selected == nil)
         .help("The size and frame rate the timeline plays and exports at")
         .touchTarget()
+        .debugPresents("timelineSettings", $editingSettings)
         .popover(isPresented: $editingSettings) {
           if let timeline = store.selected {
             TimelineSettings(timeline: timeline, layout: layout) { change in
@@ -320,6 +321,7 @@ struct TimelineScreen: View {
       }
       .disabled(composition == nil || exportProgress != nil)
       .help("Export the timeline as one MP4, as it is or upscaled")
+      .debugPresents("exportVideo", $choosingExport)
       .sheet(isPresented: $choosingExport) {
         if let composition {
           VideoExportSheet(

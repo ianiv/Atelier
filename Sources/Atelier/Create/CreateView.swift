@@ -56,6 +56,8 @@ struct CreateView: View {
         .inspectorColumnWidth(min: 300, ideal: 340, max: 460)
     }
     #if DEBUG
+      // The inspector a narrow iPad window starts without.
+      .debugPresents("inspector", inspectorPresented)
       // The moodboard weight popover's layout check needs an image on the moodboard.
       .debugPresents("moodboardWeight", .constant(false)) {
         if model.moodboard.items.isEmpty,

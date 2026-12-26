@@ -221,6 +221,7 @@ struct ContentView: View {
     #endif
       .sheet(isPresented: $offeringDrawThingsImport) { DrawThingsImportSheet() }
       .debugPresents("drawThingsImport", $offeringDrawThingsImport)
+      .layoutStage()
       .onAppear { if DrawThingsApp.takeFirstRunOffer() { offeringDrawThingsImport = true } }
       // For menu commands, which act on the key window's undo stack.
       .focusedSceneValue(\.windowUndoManager, undoManager)
