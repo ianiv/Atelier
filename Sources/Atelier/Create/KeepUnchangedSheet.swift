@@ -227,7 +227,7 @@ struct KeepUnchangedSheet: View {
   @ViewBuilder private func slider(
     _ title: String, _ amount: Binding<Double>, range: ClosedRange<Int>, value: String, ends: Bool, hint: String
   ) -> some View {
-    GridRow {
+    GridRow(alignment: ColorMatchSheet.sliderRowAlignment) {
       Text(title).gridColumnAlignment(.trailing)
       // Every slider has the Threshold's end labels, hidden where they name nothing, so the tracks
       // line up.
