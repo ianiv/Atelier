@@ -15,7 +15,7 @@ While an image generates, the canvas shows a preview at each step. Click **Stop*
 
 ### Layout prompts
 
-FLUX.3, Ideogram 4, Ideogram 4.6 dev and MOSS Image can place things where you put them. With one of them picked, click **Layout** beside the prompt, above Generate:
+FLUX.3, Ideogram 4, Ideogram 4.6 dev and MOSS Image can place things where you put them. With one of them picked, click **Layout** beside the prompt:
 
 - **Drag on the canvas** to draw a box, or click **+** in the Layout panel to add one in the middle. Drag a box to move it; the picked box has corner handles to resize it. Right-click a box, or click its trash button, to delete it.
 - In the **Layout panel**, write the **Caption** (the whole image: medium, setting, light) and, for each box, what goes in it. Make a box **Text** to give the exact words to show; MOSS also has **Character**. Ideogram adds a **Background** field. FLUX.3 cites boxes in the caption by id, such as `<object_1>`: the button beside a box adds its id to the caption.
@@ -54,7 +54,7 @@ Click the size row in the inspector to open the size popover:
 
 The inspector lists the model's settings in sections: Essentials, Sampling, LoRAs, Hires Fix, Refiner, Upscaler, Image to Image and more. Show or hide it with the toolbar button or ⌥⌘I.
 
-**On iPad**, in a window too narrow for the canvas beside the inspector, the inspector starts hidden; the toolbar button opens it over the canvas (or as a sheet in a very narrow window). In a narrow window the buttons under the prompt move below it, and the sidebar hides (its toolbar button shows it).
+**On iPad**, in a window too narrow for the canvas beside the inspector, the inspector starts hidden; the toolbar button opens it over the canvas (or as a sheet in a very narrow window). In a narrow window the controls beside the prompt move below it, the tools get a row of their own under the status, and the sidebar hides (its toolbar button shows it). A short window shows fewer lines of the prompt, and in the shortest the recent strip hides to leave room for the canvas. Opening the [layout editor](#layout-prompts) also hides the inspector when the canvas would be too narrow between them; the toolbar button still opens it, and it comes back when the editor closes.
 
 - **Search**: type in the search field at the top to find any setting, including hidden ones.
 - **Changed**: when any setting differs from the model's defaults, a Changed group at the top lists them all, so nothing you changed is out of sight.
@@ -179,7 +179,7 @@ To make a depth map of the canvas image, Control-click it and choose **Extract D
 
 ## Image to image
 
-The **Generate / Edit** switch beside the prompt, above the Generate button, decides whether the canvas is sent to the model.
+The **Generate / Edit** switch beside the prompt decides whether the canvas is sent to the model.
 
 - **Generate** makes an image from the prompt alone. The canvas is ignored.
 - **Edit** sends what's inside the frame on the canvas as the input image. Empty areas of the frame (where the image doesn't reach) are filled in, so moving or zooming the image out inside the frame extends it (outpainting). An **Input** badge on the frame tells you Edit is on.
@@ -291,7 +291,7 @@ Fitted, the preview compares both images at no more than 1280 pixels across, wit
 
 ## Moodboard
 
-The **Moodboard** column on the right edge of the canvas holds reference images. Only models that take references (the edit models above, and MOSS Image with a MOSS Image Edit LoRA on) use it; with other models, such as MOSS Image on its own, it says "Not used by this model". Collapse or expand it with its own button or from the **View** menu (⌥⌘B).
+The **Moodboard** column on the right edge of the canvas holds reference images. Only models that take references (the edit models above, and MOSS Image with a MOSS Image Edit LoRA on) use it; with other models, such as MOSS Image on its own, it says "Not used by this model". Collapse or expand it with its own button or from the **View** menu (⌥⌘B). On iPad it starts collapsed when the canvas is narrow.
 
 - Add images by dropping them on the moodboard, with its **+** button (**Add Images…** for files, **Add from Photos…** for your photo library), or with **Add to Moodboard** from the canvas or the recent strip.
 - **Paste** (the clipboard button next to **+**) adds every image on the clipboard, each as its own moodboard image: images copied in another app, or image files copied in Finder or Files. With a model that takes audio, an audio file or audio on the clipboard goes in the **Audio** box instead (see [Audio](video.md#audio)); MiniMax H3 Ref2VA also takes videos and audio files on the moodboard (see [Several references](video.md#several-references)). The button is dimmed when the clipboard holds nothing it can add. Pasting can't be undone; remove an image you didn't want with its **×**.

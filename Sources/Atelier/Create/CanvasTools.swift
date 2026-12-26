@@ -620,69 +620,88 @@ extension CanvasMask {
 /// controls. Always there; disabled when there's nothing to paint on. Invert and Clear Mask are in
 /// the mask's own bar (`MaskBar`).
 struct CanvasToolControls: View {
+  /// Which of them to show: a narrow iPad window has them on two rows.
+  enum Part {
+    case all
+    /// The tools, the layer and the brush size.
+    case painting
+    /// Mask Opacity, Show/Hide and Merge into Image.
+    case layers
+  }
+
+  var part = Part.all
   @Environment(CreateModel.self) private var model
   @Environment(\.undoManager) private var undoManager
 
   private static let opacities: [Double] = [0, 0.25, 0.5, 0.75, 1]
 
   var body: some View {
+    HStack(spacing: 2) {
+      if part != .layers { painting }
+      if part != .painting { layers }
+    }
+    .labelStyle(.iconOnly)
+    .buttonStyle(.borderless)
+    if part != .painting { MergeIntoImageToggle() }
+  }
+
+  @ViewBuilder private var painting: some View {
     @Bindable var model = model
     // Painting needs a target that takes masks; changing a mask that's there doesn't.
     let paints = model.canPaintMask
     let edits = model.canEditMask
-    HStack(spacing: 2) {
-      ToolPicker("Canvas Tool", selection: $model.canvasTool, help: Self.toolHelp)
-        // Color needs only an image to paint on; the mask tools check the target themselves.
-        .disabled(!edits)
-      Picker("Layer", selection: $model.canvasLayer) {
-        ForEach(CanvasLayer.allCases) { layer in
-          Text(layer.title).tag(layer)
-        }
-      }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .fixedSize()
-      .help("What Brush and Eraser draw on: the mask (the area to regenerate) or colors on the image")
+    ToolPicker("Canvas Tool", selection: $model.canvasTool, help: Self.toolHelp)
+      // Color needs only an image to paint on; the mask tools check the target themselves.
       .disabled(!edits)
-      // One size, the current layer's: each layer keeps its own.
-      let colors = model.canvasLayer == .color
-      BrushSizeMenu(
-        colors ? "Color Brush Size" : "Mask Brush Size",
-        size: colors ? $model.paintBrushSize : $model.brushSize,
-        help: colors ? "Color Brush Size, in frame pixels" : "Mask Brush Size, in frame pixels"
-      )
-      .disabled(colors ? !model.canPaintColor : !paints)
-      Menu {
-        Picker("Mask Opacity", selection: $model.maskOpacity) {
-          ForEach(Self.opacities, id: \.self) { opacity in
-            Text(opacity.formatted(.percent)).tag(opacity)
-          }
-        }
-        .pickerStyle(.inline)
-      } label: {
-        Label("Mask Opacity", systemImage: "circle.dotted.circle").touchTarget()
+    Picker("Layer", selection: $model.canvasLayer) {
+      ForEach(CanvasLayer.allCases) { layer in
+        Text(layer.title).tag(layer)
       }
-      .menuIndicator(.hidden)
-      .fixedSize()
-      .help("Mask Opacity: how strongly the mask shows over the image. What a run regenerates stays the same.")
-      .disabled(model.image == nil || (model.layersHidden && model.canToggleLayers))
-      // Hidden, the mask is kept but not drawn and runs go without it.
-      Toggle(
-        isOn: Binding(get: { !model.layersHidden }, set: { model.setLayersHidden(!$0, undoManager: undoManager) })
-      ) {
-        Label(model.layersHidden ? "Show Mask and Paint" : "Hide Mask and Paint", systemImage: model.layersHidden ? "eye.slash" : "eye")
-          .touchTarget()
-      }
-      .toggleStyle(.button)
-      .help(
-        model.layersHidden
-          ? "Show Mask and Paint: draw them again, and runs take them"
-          : "Hide Mask and Paint: keep them, but don't draw them or send them with runs")
-      .disabled(!model.canToggleLayers)
     }
-    .labelStyle(.iconOnly)
-    .buttonStyle(.borderless)
-    MergeIntoImageToggle()
+    .pickerStyle(.segmented)
+    .labelsHidden()
+    .fixedSize()
+    .help("What Brush and Eraser draw on: the mask (the area to regenerate) or colors on the image")
+    .disabled(!edits)
+    // One size, the current layer's: each layer keeps its own.
+    let colors = model.canvasLayer == .color
+    BrushSizeMenu(
+      colors ? "Color Brush Size" : "Mask Brush Size",
+      size: colors ? $model.paintBrushSize : $model.brushSize,
+      help: colors ? "Color Brush Size, in frame pixels" : "Mask Brush Size, in frame pixels"
+    )
+    .disabled(colors ? !model.canPaintColor : !paints)
+  }
+
+  @ViewBuilder private var layers: some View {
+    @Bindable var model = model
+    Menu {
+      Picker("Mask Opacity", selection: $model.maskOpacity) {
+        ForEach(Self.opacities, id: \.self) { opacity in
+          Text(opacity.formatted(.percent)).tag(opacity)
+        }
+      }
+      .pickerStyle(.inline)
+    } label: {
+      Label("Mask Opacity", systemImage: "circle.dotted.circle").touchTarget()
+    }
+    .menuIndicator(.hidden)
+    .fixedSize()
+    .help("Mask Opacity: how strongly the mask shows over the image. What a run regenerates stays the same.")
+    .disabled(model.image == nil || (model.layersHidden && model.canToggleLayers))
+    // Hidden, the mask is kept but not drawn and runs go without it.
+    Toggle(
+      isOn: Binding(get: { !model.layersHidden }, set: { model.setLayersHidden(!$0, undoManager: undoManager) })
+    ) {
+      Label(model.layersHidden ? "Show Mask and Paint" : "Hide Mask and Paint", systemImage: model.layersHidden ? "eye.slash" : "eye")
+        .touchTarget()
+    }
+    .toggleStyle(.button)
+    .help(
+      model.layersHidden
+        ? "Show Mask and Paint: draw them again, and runs take them"
+        : "Hide Mask and Paint: keep them, but don't draw them or send them with runs")
+    .disabled(!model.canToggleLayers)
   }
 
   private static var toolHelp: String {
