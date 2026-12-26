@@ -20,6 +20,8 @@ struct ModelsView: View {
   @AppStorage("modelsFilter", store: RunDefaults.store) private var filter = Filter.downloaded
   @State private var pendingTrash: ModelLibrary.TrashBatch?
   @State private var pendingMove: ModelLibrary.MoveBatch?
+  /// Counts the rows picked on iPad outside Select mode, the selected one again included.
+  @State private var picks = 0
   #if os(iOS)
     /// Select mode, for picking several rows by touch (a pointer's ⌘- and ⇧-click work anyway).
     @State private var editMode = EditMode.inactive
@@ -79,6 +81,19 @@ struct ModelsView: View {
     let visible = visibleSelection
     guard visible.count == 1 else { return nil }
     return library.catalog.first { $0.file == visible[0] }
+  }
+
+  private var tableSelection: Binding<Set<String>> {
+    #if os(iOS)
+      Binding(
+        get: { selection },
+        set: {
+          selection = $0
+          if !editMode.isEditing { picks += 1 }
+        })
+    #else
+      Bindable(library).modelScreen.selection
+    #endif
   }
 
   /// What the inspector follows: on iPad in Select mode, the selection as it was.
@@ -211,7 +226,7 @@ struct ModelsView: View {
       .searchable(text: $search, placement: .toolbar, prompt: "Filter models")
       .safeAreaBar(edge: .bottom, spacing: 0) { footer }
       .detailInspector(
-        selection: inspectorSelection, isEmpty: visibleSelection.isEmpty, clearSelection: { selection = [] }
+        selection: inspectorSelection, picks: picks, isEmpty: visibleSelection.isEmpty, clearSelection: { selection = [] }
       ) {
         Group {
           let visible = visibleSelection
@@ -326,7 +341,7 @@ struct ModelsView: View {
     } else if rows.isEmpty, !search.isEmpty {
       ContentUnavailableView.search(text: search)
     } else {
-      Table(tableRows, selection: Bindable(library).modelScreen.selection, sortOrder: Bindable(library).modelSortOrder) {
+      Table(tableRows, selection: tableSelection, sortOrder: Bindable(library).modelSortOrder) {
         TableColumn("Name", value: \.name) { item in
           let row = item.row
           HStack(spacing: 6) {

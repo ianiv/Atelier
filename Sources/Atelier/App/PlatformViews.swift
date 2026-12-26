@@ -226,14 +226,15 @@ nonisolated let iPadSidebarWidth: CGFloat = 210
 extension View {
   /// A screen's detail pane, beside its list. Always shown on the Mac and in wide iPad windows;
   /// in a narrower iPad window it opens when you pick something (over the list, or under it in
-  /// compact width), and closing it clears the selection.
+  /// compact width), and closing it clears the selection. `picks` counts the taps that pick, for
+  /// one on what's still selected after a resize closed its details.
   func detailInspector<Selection: Equatable, Detail: View>(
-    selection: Selection, isEmpty: Bool, clearSelection: @escaping () -> Void,
+    selection: Selection, picks: Int = 0, isEmpty: Bool, clearSelection: @escaping () -> Void,
     @ViewBuilder detail: () -> Detail
   ) -> some View {
     modifier(
       DetailInspector(
-        selection: selection, isEmpty: isEmpty, clearSelection: clearSelection, detail: detail()))
+        selection: selection, picks: picks, isEmpty: isEmpty, clearSelection: clearSelection, detail: detail()))
   }
 
   /// A side panel a screen's work is done from (Edit's settings, the Video Editor's clips), which
@@ -250,6 +251,7 @@ extension View {
 
 private struct DetailInspector<Selection: Equatable, Detail: View>: ViewModifier {
   let selection: Selection
+  let picks: Int
   let isEmpty: Bool
   let clearSelection: () -> Void
   let detail: Detail
@@ -288,6 +290,7 @@ private struct DetailInspector<Selection: Equatable, Detail: View>: ViewModifier
         }
         // Picking something opens it; a selection already there when the screen appears doesn't.
         .onChange(of: selection) { opened = !isEmpty }
+        .onChange(of: picks) { opened = !isEmpty }
     #endif
   }
 }

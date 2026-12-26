@@ -9,6 +9,8 @@ struct LoRAsView: View {
   @Environment(FileDialogs.self) private var fileDialogs
   @State private var pendingTrash: ModelLibrary.TrashBatch?
   @State private var pendingMove: ModelLibrary.MoveBatch?
+  /// Counts the rows picked on iPad outside Select mode, the selected one again included.
+  @State private var picks = 0
   #if os(iOS)
     /// Select mode, for picking several rows by touch (a pointer's ⌘- and ⇧-click work anyway).
     @State private var editMode = EditMode.inactive
@@ -73,6 +75,19 @@ struct LoRAsView: View {
   private var selected: ModelLibrary.LoRA? {
     let selected = selectedLoRAs
     return selected.count == 1 ? selected[0] : nil
+  }
+
+  private var tableSelection: Binding<Set<String>> {
+    #if os(iOS)
+      Binding(
+        get: { selection },
+        set: {
+          selection = $0
+          if !editMode.isEditing { picks += 1 }
+        })
+    #else
+      screen.loraScreen.selection
+    #endif
   }
 
   /// What the inspector follows: on iPad in Select mode, the selection as it was.
@@ -159,7 +174,7 @@ struct LoRAsView: View {
       }
       .searchable(text: screen.loraScreen.search, placement: .toolbar, prompt: "Filter LoRAs")
       .detailInspector(
-        selection: inspectorSelection, isEmpty: selectedLoRAs.isEmpty, clearSelection: { selection = [] }
+        selection: inspectorSelection, picks: picks, isEmpty: selectedLoRAs.isEmpty, clearSelection: { selection = [] }
       ) {
         Group {
           let selectedLoRAs = selectedLoRAs
@@ -240,7 +255,7 @@ struct LoRAsView: View {
     } else if filtered.isEmpty {
       ContentUnavailableView.search(text: search)
     } else {
-      Table(tableRows, selection: screen.loraScreen.selection, sortOrder: screen.loraScreen.sortOrder) {
+      Table(tableRows, selection: tableSelection, sortOrder: screen.loraScreen.sortOrder) {
         TableColumn("Name", value: \.name) { row in
           let lora = row.lora
           HStack(spacing: 6) {

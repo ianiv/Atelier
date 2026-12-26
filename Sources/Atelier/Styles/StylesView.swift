@@ -31,6 +31,8 @@ struct StylesView: View {
   /// Where a ⇧-click range starts: the last row clicked without ⇧.
   @State private var anchor: UUID?
   @FocusState private var listFocused: Bool
+  /// Counts the styles clicked, the selected one again included.
+  @State private var picks = 0
   /// The far end of a ⇧-arrow selection.
   @State private var lastExtended: UUID?
   /// The style the arrow keys moved to, scrolled to when it's off screen.
@@ -173,7 +175,7 @@ struct StylesView: View {
         ThumbnailBar(selected: source == nil ? styles.styles.filter { selection.contains($0.id) } : [])
       }
       .detailInspector(
-        selection: source == nil ? selection : Set(serverSelection.map { [$0] } ?? []),
+        selection: source == nil ? selection : Set(serverSelection.map { [$0] } ?? []), picks: picks,
         isEmpty: source == nil ? selected == nil : selectedRemote == nil,
         clearSelection: {
           selection = []
@@ -363,7 +365,14 @@ struct StylesView: View {
   @ViewBuilder
   private var content: some View {
     if let source, create.remoteServers.name(of: source) != nil {
-      ServerStylesList(server: source, library: serverLibrary, search: search, selection: $serverSelection)
+      ServerStylesList(
+        server: source, library: serverLibrary, search: search,
+        selection: Binding(
+          get: { serverSelection },
+          set: {
+            serverSelection = $0
+            picks += 1
+          }))
     } else if styles.styles.isEmpty {
       ContentUnavailableView {
         Label("No Styles", systemImage: "paintpalette")
@@ -549,6 +558,7 @@ struct StylesView: View {
   /// from the last one clicked.
   private func click(_ id: UUID) {
     listFocused = true
+    picks += 1
     let ids = filtered.map(\.id)
     if modifiers.contains(.shift), let anchor, let from = ids.firstIndex(of: anchor), let to = ids.firstIndex(of: id) {
       selection = Set(ids[min(from, to)...max(from, to)])
