@@ -219,6 +219,10 @@ enum ToolPointer {
   case standard, hidden, crosshair, columnResize
 }
 
+/// The sidebar's width in an iPad window wide enough to show it beside the screen. Declared for the
+/// Mac too, where `CreatePanels`'s tests run.
+nonisolated let iPadSidebarWidth: CGFloat = 210
+
 extension View {
   /// A screen's detail pane, beside its list. Always shown on the Mac and in wide iPad windows;
   /// in a narrower iPad window it opens when you pick something (over the list, or as a sheet in

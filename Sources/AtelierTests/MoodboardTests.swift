@@ -165,7 +165,7 @@ struct CreatePanelsTests {
     #expect(panels.showsMoodboard(saved: saved))
   }
 
-  @Test(arguments: [(360, true), (684, true), (744, false), (834, true), (1032, true), (1210, true), (1376, false)])
+  @Test(arguments: [(360, true), (684, true), (744, false), (834, true), (1032, true), (1210, true), (1249, true), (1250, false), (1376, false)])
   func moodboardStartsClosedByWindow(width: Int, closed: Bool) {
     #expect(CreatePanels.moodboardStartsClosed(windowWidth: CGFloat(width), inspectorMinimumWidth: 800) == closed)
   }

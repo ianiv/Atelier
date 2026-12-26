@@ -52,8 +52,8 @@ nonisolated struct CreatePanels: Equatable {
   /// Whether the sidebar and the inspector, where there's room for them, leave the canvas under
   /// 700 points. Judged by the window alone, so opening and closing those doesn't move the moodboard.
   static func moodboardStartsClosed(windowWidth: CGFloat, inspectorMinimumWidth: CGFloat) -> Bool {
-    let sidebar: CGFloat = 180, inspector: CGFloat = 340
-    return (windowWidth < inspectorMinimumWidth ? windowWidth : windowWidth - sidebar - inspector) < 700
+    let inspector: CGFloat = 340
+    return (windowWidth < inspectorMinimumWidth ? windowWidth : windowWidth - iPadSidebarWidth - inspector) < 700
   }
 }
 
