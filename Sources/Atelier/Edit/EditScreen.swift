@@ -32,11 +32,11 @@ struct EditScreen: View {
       }
       HelpToolbarItem(section: .edit)
     }
-    .detailInspector(selection: 0, isEmpty: false, clearSelection: {}) {
+    .panelInspector(rememberedAs: "editInspectorShown") {
       EditInspector()
         .inspectorColumnWidth(min: 280, ideal: 320, max: 440)
     }
-    .navigationTitle("Edit")
+    .windowTitle("Edit")
     // Leaving the screen, the look is remembered now rather than after the save's wait.
     .onDisappear { edit.flushRemembered() }
     // The step open at the last quit, once its project has loaded.
@@ -331,11 +331,14 @@ nonisolated struct EditViewport: Equatable {
   var displayScale: Double
   var scale: Double?
   var offset: CGSize = .zero
+  /// Points left clear on each side of the fitted image. Zoomed in, it still fills the pane.
+  var fitMargin: Double = 0
 
   /// Screen pixels per image pixel that fit the image in the pane.
   var fitScale: Double {
     guard imageWidth > 0, imageHeight > 0 else { return 1 }
-    return max(1e-3, min(viewSize.width * displayScale / Double(imageWidth), viewSize.height * displayScale / Double(imageHeight)))
+    let width = viewSize.width - 2 * fitMargin, height = viewSize.height - 2 * fitMargin
+    return max(1e-3, min(width * displayScale / Double(imageWidth), height * displayScale / Double(imageHeight)))
   }
 
   /// Screen pixels per image pixel that cover the pane.
@@ -574,6 +577,12 @@ private struct EditPane: View {
   /// original doesn't.
   private static let originalLook = EditRenderLook(options: .grainDefaults, context: -1)
 
+  #if os(macOS)
+  private static let fitMargin: Double = 0
+  #else
+  private static let fitMargin: Double = 12
+  #endif
+
   /// The fitted preview, only if it's of this pane's source: never another image's stretched
   /// into this one's frame.
   private var fitted: CGImage? {
@@ -588,7 +597,7 @@ private struct EditPane: View {
       let canvas = edit.canvas
       let viewport = EditViewport(
         imageWidth: image.width, imageHeight: image.height, viewSize: geometry.size, displayScale: displayScale,
-        scale: canvas.scale, offset: canvas.offset)
+        scale: canvas.scale, offset: canvas.offset, fitMargin: Self.fitMargin)
       let frame = viewport.imageFrame
       // The original's crop on a coarse grid: it costs nothing to make again, but each new one
       // costs the main thread a moment to put up, so a pan should need few.

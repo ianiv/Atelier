@@ -284,7 +284,7 @@ struct LoRAPicker: View {
     let fitting = matching.filter { $0.fits(compatible) }
     let others = matching.filter { !$0.fits(compatible) }
     VStack(spacing: 0) {
-      SearchField(text: $query, prompt: "Search LoRAs").padding(8)
+      SearchField(text: $query, prompt: "Search LoRAs").padding(Self.margin)
       Divider()
       if allUsed {
         Text("All downloaded LoRAs are already in the list.")
@@ -314,10 +314,17 @@ struct LoRAPicker: View {
           Text("\(others.count) hidden").font(.caption).foregroundStyle(.secondary)
         }
       }
-      .padding(8)
+      .padding(Self.margin)
     }
     .frame(width: 360, height: 400)
   }
+
+  #if os(macOS)
+    private static let margin: CGFloat = 8
+  #else
+    /// iPad's popover has much rounder corners.
+    private static let margin: CGFloat = 16
+  #endif
 
   private func row(_ lora: ModelLibrary.LoRA, enabled: Bool) -> some View {
     Button {
@@ -337,5 +344,8 @@ struct LoRAPicker: View {
     }
     .buttonStyle(.plain)
     .disabled(!enabled)
+    #if os(iOS)
+      .listRowInsets(.horizontal, Self.margin)
+    #endif
   }
 }

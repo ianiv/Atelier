@@ -63,11 +63,11 @@ struct TimelineScreen: View {
         }
     }
     .toolbar { toolbar(layout) }
-    .detailInspector(selection: 0, isEmpty: false, clearSelection: {}) {
+    .panelInspector(rememberedAs: "videoEditorClipsShown") {
       TimelineBin(append: { store.append([$0], undoManager: undoManager) })
         .inspectorColumnWidth(min: 220, ideal: 260, max: 400)
     }
-    .navigationTitle("Video Editor")
+    .windowTitle("Video Editor")
     .onChange(of: history.project.name, initial: true) {
       store.load()
       selectedEntry = nil
@@ -148,16 +148,39 @@ struct TimelineScreen: View {
           .glassEffect(in: .rect(cornerRadius: 12))
         }
         if composition != nil {
-          HStack(spacing: 10) {
-            TimelineTransport(playback: playback, layout: layout, playhead: playhead)
-            editingTools(layout)
-          }
+          controls(layout)
         }
       }
       .padding(10)
       // Over black video, whatever the app's appearance.
       .environment(\.colorScheme, .dark)
     }
+  }
+
+  /// The transport and the editing tools. On iPad, the narrower the window: in one row, with the
+  /// clip and frame under the time, then with the tools under the transport.
+  private func controls(_ layout: TimelineLayout) -> some View {
+    #if os(macOS)
+      HStack(spacing: 10) {
+        TimelineTransport(playback: playback, layout: layout, playhead: playhead)
+        editingTools(layout)
+      }
+    #else
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 10) {
+          TimelineTransport(playback: playback, layout: layout, playhead: playhead)
+          editingTools(layout)
+        }
+        HStack(spacing: 10) {
+          TimelineTransport(playback: playback, layout: layout, playhead: playhead, stacksTexts: true)
+          editingTools(layout)
+        }
+        VStack(spacing: 8) {
+          TimelineTransport(playback: playback, layout: layout, playhead: playhead, stacksTexts: true)
+          editingTools(layout)
+        }
+      }
+    #endif
   }
 
   /// Split and the timeline's size and frame rate, beside the transport.
@@ -722,8 +745,12 @@ private struct TimelineTransport: View {
   let playback: TimelinePlayback
   let layout: TimelineLayout
   let playhead: (index: Int, frame: Int)?
+  /// The clip and frame go under the time rather than after it.
+  var stacksTexts = false
 
   var body: some View {
+    let texts = stacksTexts
+      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 10))
     HStack(spacing: 10) {
       Button("Previous Frame", systemImage: "backward.frame.fill") { step(-1) }
         .touchTarget()
@@ -733,13 +760,18 @@ private struct TimelineTransport: View {
       .touchTarget()
       Button("Next Frame", systemImage: "forward.frame.fill") { step(1) }
         .touchTarget()
-      Text(Self.time(playback.time) + " / " + Self.time(layout.duration))
-        .font(.caption.monospacedDigit())
-      if let playhead {
-        Text("Clip \(playhead.index + 1), frame \(playhead.frame + 1)")
+      texts {
+        Text(Self.time(playback.time) + " / " + Self.time(layout.duration))
           .font(.caption.monospacedDigit())
-          .foregroundStyle(.secondary)
+        if let playhead {
+          Text("Clip \(playhead.index + 1), frame \(playhead.frame + 1)")
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
       }
+      #if os(iOS)
+      .fixedSize()
+      #endif
       Toggle(isOn: Binding(get: { playback.isLooping }, set: { playback.isLooping = $0 })) {
         Label("Loop", systemImage: "repeat")
       }
@@ -823,7 +855,12 @@ private struct TimelineSettings: View {
         .foregroundStyle(.secondary)
     }
     .formStyle(.grouped)
-    .frame(width: 340)
+    #if os(macOS)
+      .frame(width: 340)
+    #else
+      // A grouped Form there is a scroll view, with no height of its own to give a popover.
+      .frame(idealWidth: 360, maxWidth: .infinity, idealHeight: 240, maxHeight: .infinity)
+    #endif
   }
 
   private func rate(_ fps: Double) -> String {
