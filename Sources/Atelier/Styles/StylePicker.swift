@@ -303,6 +303,13 @@ struct StyleTagFields: View {
   let prompt: (String) -> String
   var submit: () -> Void = {}
 
+  #if os(macOS)
+    private static let alignment = Alignment.leadingFirstTextBaseline
+  #else
+    /// Not by baseline, which on iPad can lay the rows out over each other.
+    private static let alignment = Alignment.topLeading
+  #endif
+
   var body: some View {
     Text(verbatim: " ")
       .lineLimit(lines, reservesSpace: true)
@@ -311,7 +318,7 @@ struct StyleTagFields: View {
       .hidden()
       .overlay {
         ScrollView {
-          Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 6) {
+          Grid(alignment: Self.alignment, horizontalSpacing: 8, verticalSpacing: 6) {
             ForEach(tags, id: \.self) { tag in
               GridRow {
                 Text(Style.label(tag))
