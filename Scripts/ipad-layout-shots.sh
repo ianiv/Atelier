@@ -11,7 +11,8 @@
 #   SIZES="13-portrait 1032 1376"   only these sizes, one per line; "native 0 0" is the real screen,
 #                           upright, with its safe areas
 #   TEXT_SIZE=extra-extra-large   a Dynamic Type size (simctl ui content_size), put back after
-#   SIMULATOR=<udid>, WAIT=<seconds before each shot>
+#   SIMULATOR=<udid>, WAIT=<seconds before each shot> (default 6, and 25 in the Video Editor, which
+#                           prepares its clips first)
 # Needs: Scripts/build.sh Debug ipad-sim, and an iPad simulator on iPadOS 27 (default the last listed
 # iPad Pro 13-inch, whose screen is 1032x1376 points). A simulator this boots is shut down after.
 
@@ -157,7 +158,9 @@ while read -r size width height; do
     xcrun simctl launch "$DEVICE" "$BUNDLE" "${window[@]}" \
       --project "Layout Sample" -section "$section" -AtelierSampleData YES -modelsFilter All -stylesGrid YES \
       -AtelierShow "${show:-none}" -AtelierStage "${stage:-}" $extra $EXTRA_ARGS >/dev/null
-    sleep "${WAIT:-6}"
+    wait=6
+    [ "$section" != "Video Editor" ] || wait=25
+    sleep "${WAIT:-$wait}"
     xcrun simctl io "$DEVICE" screenshot "$OUT/$shot-$size.png" >/dev/null 2>&1
   done <<< "$TABLE"
 done <<< "$SIZES"
