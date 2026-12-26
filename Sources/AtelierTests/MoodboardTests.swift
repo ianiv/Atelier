@@ -195,11 +195,24 @@ struct CreatePanelsTests {
   @Test func inspectorHeldBesideTheCanvasLeavesTheSavedChoice() {
     var panels = CreatePanels()
     var saved = false
-    panels.holdInspector(.beside)
+    panels.moveOpenInspector(to: .beside)
     #expect(panels.showsInspector(.beside, saved: saved))
     #expect(!saved)
     panels.showInspector(false, .beside, saved: &saved)
     #expect(!panels.showsInspector(.beside, saved: saved))
+  }
+
+  @Test func inspectorMovesWithTheSidebarButNotOverTheLayoutEditor() {
+    for openedOverLayout in [false, true] {
+      var panels = CreatePanels()
+      var saved = true
+      if openedOverLayout { panels.showInspector(true, .overLayout, saved: &saved) }
+      panels.moveOpenInspector(to: .overLayout)
+      #expect(panels.showsInspector(.overLayout, saved: saved) == openedOverLayout)
+      panels.moveOpenInspector(to: .overCanvas)
+      #expect(panels.showsInspector(.overCanvas, saved: saved))
+      #expect(saved)
+    }
   }
 
   @Test(arguments: [(450, PanelRoom.under), (549, .under), (639, .under), (640, .narrow), (799, .narrow), (800, .wide)])

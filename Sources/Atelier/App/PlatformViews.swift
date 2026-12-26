@@ -266,8 +266,9 @@ extension View {
   /// A side panel a screen's work is done from (Edit's settings, the Video Editor's clips), which
   /// follows no selection. Always shown on the Mac. On iPad a button at the end of the toolbar
   /// shows and hides it: `rememberedAs` is the setting that keeps the choice, except in a narrow
-  /// window, where the panel starts hidden and leaves the screen less room, beside it or in compact
-  /// width under it. `title` names it there.
+  /// window, where the panel starts hidden and leaves the screen less room, beside it or, where
+  /// there's too little for that (`PanelRoom.under`, or compact width), under it. `title` names it
+  /// there.
   func panelInspector<Panel: View>(
     _ title: String, rememberedAs key: String, @ViewBuilder panel: () -> Panel
   ) -> some View {

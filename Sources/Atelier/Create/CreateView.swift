@@ -44,12 +44,13 @@ nonisolated struct CreatePanels: Equatable {
     }
   }
 
-  /// Opens it at `place` for now, leaving the saved choice.
-  mutating func holdInspector(_ place: InspectorPlace) {
+  /// Keeps an open inspector open as the sidebar changes its place, leaving the saved choice. Not
+  /// over the layout editor, where only one opened there shows.
+  mutating func moveOpenInspector(to place: InspectorPlace) {
     switch place {
     case .beside: inspectorHeldBeside = true
     case .overCanvas: inspectorOverCanvas = true
-    case .overLayout: inspectorOverLayout = true
+    case .overLayout: break
     }
   }
 
@@ -261,7 +262,7 @@ struct CreateView: View {
           panels.inspectorHeldBeside = false
         }
         if new.layoutCrowdsInspector != room?.layoutCrowdsInspector { panels.inspectorOverLayout = false }
-        if staysOpen { panels.holdInspector(inspectorPlace(in: new)) }
+        if staysOpen { panels.moveOpenInspector(to: inspectorPlace(in: new)) }
         panels.moodboardStartsClosed = new.moodboardStartsClosed
         room = new
       }
