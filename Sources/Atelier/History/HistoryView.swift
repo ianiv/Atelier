@@ -45,26 +45,41 @@ struct HistoryView: View {
   @State private var exportingVideo: HistoryItem?
   @FocusState private var gridFocused: Bool
   @AppStorage("historyLayout", store: RunDefaults.store) private var layout = Layout.grid
-  /// The grid's thumbnail width, in points. Cells stay this size and the column count follows,
-  /// so every move of the slider shows; a stretching adaptive grid only changed at new columns.
+  /// The grid's thumbnail width, in points. On the Mac cells stay this size and the column count
+  /// follows, so every move of the slider shows. On iPad, whose sizes are a menu, the cells
+  /// closest to this size that fill the row.
   @AppStorage("historyThumbnailSize", store: RunDefaults.store) private var thumbnailSize = Self.defaultThumbnailSize
   /// The size when a pinch began.
   @State private var pinchStart: Double?
 
   static let defaultThumbnailSize = 150.0
   static let thumbnailSizes = 90.0...400.0
-  /// The width of each cell: the thumbnail size, narrowed only when one doesn't fit the window.
+  /// The width of each cell: the thumbnail size, narrowed only when one doesn't fit the window;
+  /// on iPad, `columnCount` cells across the whole row.
   private var cellWidth: Double {
-    let size = min(max(thumbnailSize, Self.thumbnailSizes.lowerBound), Self.thumbnailSizes.upperBound)
     let room = gridWidth - Self.gridInsets
-    return room > 0 ? min(size, room) : size
+    #if os(iOS)
+      let columns = Double(columnCount)
+      return room > 0 ? (room - 10 * (columns - 1)) / columns : chosenCellWidth
+    #else
+      return room > 0 ? min(chosenCellWidth, room) : chosenCellWidth
+    #endif
+  }
+
+  private var chosenCellWidth: Double {
+    min(max(thumbnailSize, Self.thumbnailSizes.lowerBound), Self.thumbnailSizes.upperBound)
   }
 
   /// The grid's 12 pt padding on each side, plus room for a scroll bar. `gridWidth` is the scroll
   /// view's whole width, but with always-shown scroll bars (a mouse attached) the content is about
   /// 15 pt narrower. Cells sized to the whole width then overflowed it, the layout widened, and
   /// on macOS 26 the window looped through layout passes until AppKit aborted.
-  private static let gridInsets = 24.0 + 16
+  /// iPad's scroll indicators are always drawn over the content.
+  #if os(macOS)
+    private static let gridInsets = 24.0 + 16
+  #else
+    private static let gridInsets = 24.0
+  #endif
 
   /// Whether the grid shows the small JPEG previews: they're at least 384 px on the short side
   /// (`ImageTensor.downsampled`), enough for cells up to about 200 points on a Retina display.
@@ -314,7 +329,11 @@ struct HistoryView: View {
   /// How many cells fit across: 10 pt spacing, padding and scroll bar room (`gridInsets`). The
   /// arrow keys use it too.
   private var columnCount: Int {
-    max(1, Int((gridWidth - Self.gridInsets + 10) / (cellWidth + 10)))
+    #if os(iOS)
+      max(1, Int(((gridWidth - Self.gridInsets + 10) / (chosenCellWidth + 10)).rounded()))
+    #else
+      max(1, Int((gridWidth - Self.gridInsets + 10) / (cellWidth + 10)))
+    #endif
   }
 
   /// A slider on the Mac, as in Photos; a menu of sizes on iPad, where a toolbar has less room.
@@ -1547,21 +1566,33 @@ private struct ProjectOutputSheet: View {
         Toggle("Use a different folder for this project", isOn: $hasFolder)
         LabeledContent("Folder") {
           HStack {
-            TextField("Path", text: $folder, prompt: Text(AppSettings.outputFolder))
-              .labelsHidden()
-              .disabled(!hasFolder)
+            #if os(macOS)
+              TextField("Path", text: $folder, prompt: Text(AppSettings.outputFolder))
+                .labelsHidden()
+                .disabled(!hasFolder)
+            #else
+              // As in Settings: a typed path means nothing outside the app's own folders.
+              Text(FolderSetting.location(of: hasFolder && !folder.isEmpty ? folder : AppSettings.outputFolder))
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .multilineTextAlignment(.trailing)
+            #endif
             Button("Choose…") { choosing = true }
               .disabled(!hasFolder)
           }
         }
       }
       .formStyle(.grouped)
-      .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
-        if case .success(let url) = result {
-          FolderBookmarks.remember(url)
-          folder = url.path
+      #if os(iOS)
+        // A grouped Form is a scrolling list with no height of its own to fit a sheet to.
+        .frame(idealHeight: 250)
+      #endif
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
+          if case .success(let url) = result {
+            FolderBookmarks.remember(url)
+            folder = url.path
+          }
         }
-      }
       HStack {
         Spacer()
         Button("Cancel", role: .cancel) { dismiss() }
