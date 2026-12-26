@@ -477,17 +477,40 @@ struct SettingRow: View {
       let options = fileOptions(source, context: context)
       // Sections with an enable checkbox (refiner, upscaler) show "Off" instead of a None choice.
       let hasEnable = descriptor.section.enableSetting == descriptor.id
-      InspectorRow {
-        label
-      } control: {
-        Picker(descriptor.title, selection: bindings.json) {
-          if !hasEnable || model.value(descriptor) == .null {
-            Text(hasEnable ? "Off" : descriptor.noneTitle?(context) ?? "None").tag(JSONValue.null)
-          }
-          ForEach(options, id: \.self) { Text($0.title).tag($0.value) }
+      let noneTitle = hasEnable ? "Off" : descriptor.noneTitle?(context) ?? "None"
+      let picker = Picker(descriptor.title, selection: bindings.json) {
+        if !hasEnable || model.value(descriptor) == .null {
+          Text(noneTitle).tag(JSONValue.null)
         }
-        .labelsHidden()
-        .frame(maxWidth: 190)
+        ForEach(options, id: \.self) { Text($0.title).tag($0.value) }
+      }
+      InspectorRow {
+        #if os(macOS)
+          label
+        #else
+          label.layoutPriority(1)
+        #endif
+      } control: {
+        Group {
+          #if os(macOS)
+            picker.labelsHidden().frame(maxWidth: 190)
+          #else
+            // A menu Picker there wraps a long title onto as many lines as it takes, over the rows
+            // around it.
+            let title = options.first { $0.value == model.value(descriptor) }?.title ?? noneTitle
+            Menu {
+              picker.pickerStyle(.inline).labelsHidden()
+            } label: {
+              HStack(spacing: 4) {
+                Text(title).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+              }
+            }
+            .accessibilityLabel(descriptor.title)
+            .accessibilityValue(title)
+            .frame(maxWidth: 190, alignment: .trailing)
+          #endif
+        }
         // Nothing else to pick: disabled, though never while a file is picked, which must stay
         // changeable back to the no-file choice.
         .disabled(descriptor.unavailable?(context) != nil && model.value(descriptor) == .null)
@@ -534,32 +557,53 @@ struct FramesControl: View {
 
   var body: some View {
     let snapped = video?.snapped(frames) ?? frames
-    HStack(spacing: 4) {
-      if let video {
-        Text(video.seconds(snapped).formatted(.number.precision(.fractionLength(1))) + " s")
+    let seconds = video.map { $0.seconds(snapped).formatted(.number.precision(.fractionLength(1))) + " s" }
+    #if os(macOS)
+      HStack(spacing: 4) {
+        if let seconds { Text(seconds).monospacedDigit().foregroundStyle(.secondary) }
+        field(snapped)
+        Text("frames").foregroundStyle(.secondary)
+        stepper(snapped)
+      }
+    #else
+      // The stepper is wide there: the seconds go under the count, as other rows' hints do.
+      VStack(alignment: .trailing, spacing: 2) {
+        HStack(spacing: 4) {
+          field(snapped)
+          stepper(snapped)
+        }
+        Text(["frames", seconds].compactMap(\.self).joined(separator: ", "))
+          .font(.caption)
           .monospacedDigit()
           .foregroundStyle(.secondary)
+          .lineLimit(1)
       }
-      TextField("", text: $draft)
-        .labelsHidden()
-        .multilineTextAlignment(.trailing)
-        .frame(width: 52)
-        .focused($focused)
-        .onSubmit(commit)
-        .onChange(of: focused) { _, isFocused in
-          if !isFocused { commit() }
-        }
-        .onChange(of: snapped, initial: true) { _, value in
-          if !focused { draft = String(value) }
-        }
-      Text("frames").foregroundStyle(.secondary)
-      Stepper(
-        "",
-        onIncrement: { step(snapped, by: 1) },
-        onDecrement: { step(snapped, by: -1) }
-      )
+      .fixedSize()
+    #endif
+  }
+
+  private func field(_ snapped: Int) -> some View {
+    TextField("", text: $draft)
       .labelsHidden()
-    }
+      .multilineTextAlignment(.trailing)
+      .frame(width: 52)
+      .focused($focused)
+      .onSubmit(commit)
+      .onChange(of: focused) { _, isFocused in
+        if !isFocused { commit() }
+      }
+      .onChange(of: snapped, initial: true) { _, value in
+        if !focused { draft = String(value) }
+      }
+  }
+
+  private func stepper(_ snapped: Int) -> some View {
+    Stepper(
+      "",
+      onIncrement: { step(snapped, by: 1) },
+      onDecrement: { step(snapped, by: -1) }
+    )
+    .labelsHidden()
   }
 
   /// Snaps the typed count to the closest one the model takes (zero or less goes to the
