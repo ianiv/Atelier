@@ -133,3 +133,68 @@ struct MoodboardTests {
     }
   }
 }
+
+/// Create's side panels in an iPad window (`CreatePanels`), and the prompt box's height limits.
+@Suite(.tags(.smoke))
+struct CreatePanelsTests {
+  @Test func commandOpensAMoodboardThatStartedClosed() {
+    var panels = CreatePanels(moodboardStartsClosed: true)
+    var saved = true
+    #expect(!panels.showsMoodboard(saved: saved))
+    panels.showMoodboard(true, saved: &saved)
+    #expect(panels.showsMoodboard(saved: saved))
+    panels.showMoodboard(false, saved: &saved)
+    #expect(!panels.showsMoodboard(saved: saved))
+    #expect(saved)
+  }
+
+  @Test func moodboardOverAWideCanvasSavesTheChoice() {
+    var panels = CreatePanels()
+    var saved = true
+    #expect(panels.showsMoodboard(saved: saved))
+    panels.showMoodboard(false, saved: &saved)
+    #expect(!saved)
+    #expect(!panels.showsMoodboard(saved: saved))
+  }
+
+  @Test func moodboardChoiceHoldsAsTheWindowChanges() {
+    var panels = CreatePanels(moodboardStartsClosed: true)
+    var saved = false
+    panels.showMoodboard(true, saved: &saved)
+    panels.moodboardStartsClosed = false
+    #expect(panels.showsMoodboard(saved: saved))
+  }
+
+  @Test(arguments: [(360, true), (684, true), (744, false), (834, true), (1032, true), (1210, true), (1376, false)])
+  func moodboardStartsClosedByWindow(width: Int, closed: Bool) {
+    #expect(CreatePanels.moodboardStartsClosed(windowWidth: CGFloat(width), inspectorMinimumWidth: 800) == closed)
+  }
+
+  @Test func inspectorOpenedOverTheCanvasLeavesTheSavedChoice() {
+    for place in [CreatePanels.InspectorPlace.overCanvas, .overLayout] {
+      for choice in [true, false] {
+        var panels = CreatePanels()
+        var saved = choice
+        #expect(!panels.showsInspector(place, saved: saved))
+        panels.showInspector(true, place, saved: &saved)
+        #expect(panels.showsInspector(place, saved: saved))
+        #expect(saved == choice)
+        #expect(panels.showsInspector(.beside, saved: saved) == choice)
+      }
+    }
+  }
+
+  @Test func inspectorBesideTheCanvasIsTheSavedChoice() {
+    var panels = CreatePanels()
+    var saved = true
+    panels.showInspector(false, .beside, saved: &saved)
+    #expect(!saved)
+    #expect(!panels.showsInspector(.beside, saved: saved))
+  }
+
+  @Test func promptHeightStaysWithinItsLimits() {
+    #expect(PromptSplitter.clamped(10, to: 4...6) == 6)
+    #expect(PromptSplitter.clamped(3, to: 4...6) == 4)
+    #expect(PromptSplitter.clamped(5, to: 4...6) == 5)
+  }
+}
