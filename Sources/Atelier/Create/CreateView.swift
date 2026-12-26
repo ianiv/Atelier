@@ -181,13 +181,23 @@ struct CreateView: View {
         #endif
       }
     }
-    .inspector(isPresented: inspectorPresented) {
-      InspectorView()
-        .inspectorColumnWidth(min: 300, ideal: 340, max: 460)
-      #if os(iOS)
-        .inspectorSheet { inspectorPresented.wrappedValue = false }
-      #endif
-    }
+    #if os(macOS)
+      .inspector(isPresented: inspectorPresented) {
+        InspectorView()
+          .inspectorColumnWidth(min: 300, ideal: 340, max: 460)
+      }
+    #else
+      .adaptiveInspector(
+        isPresented: inspectorPresented,
+        becameCompact: {
+          panels.inspectorOverCanvas = false
+          panels.inspectorOverLayout = false
+        }
+      ) {
+        InspectorView()
+          .inspectorColumnWidth(min: 300, ideal: 340, max: 460)
+      }
+    #endif
     #if DEBUG
       // The inspector a narrow iPad window starts without.
       .debugPresents("inspector", inspectorPresented)
@@ -1364,13 +1374,14 @@ struct CanvasContentItems: View {
   /// False while a clip's frame on screen isn't known yet (its video hasn't loaded).
   var canAddToMoodboard = true
   @Environment(CreateModel.self) private var model
+  @Environment(FileDialogs.self) private var fileDialogs
   @Environment(\.undoManager) private var undoManager
 
   var body: some View {
-    Button("Open Image…") { model.imageImport = .canvas }
-    Button("Open from Photos…") { model.photosImport = .canvas }
-    Button("Open Video…") { model.videoOpen = true }
-    Button("Open Video from Photos…") { model.videoPhotosOpen = true }
+    Button("Open Image…") { fileDialogs.requestImages(into: .canvas, for: model) }
+    Button("Open from Photos…") { fileDialogs.requestPhotos(into: .canvas, for: model) }
+    Button("Open Video…") { fileDialogs.requestVideo(for: model) }
+    Button("Open Video from Photos…") { fileDialogs.requestVideoFromPhotos(for: model) }
     Button("Paste Image") { model.pasteImage() }
     Button("New Sketch") { model.newSketch() }
     Button("Load Settings from \(noun)", action: loadSettings)

@@ -263,19 +263,17 @@ private struct DetailInspector<Selection: Equatable, Detail: View>: ViewModifier
       content.inspector(isPresented: .constant(true)) { detail }
     #else
       content
-        .inspector(
+        .adaptiveInspector(
           isPresented: Binding(
             get: { wide == true || opened },
             set: { shown in
               guard wide == false else { return }
               opened = shown
               if !shown { clearSelection() }
-            })
+            }),
+          becameCompact: { opened = false }
         ) {
-          detail.inspectorSheet {
-            opened = false
-            clearSelection()
-          }
+          detail
         }
         // Measured outside the inspector, so showing it doesn't change the answer.
         .onGeometryChange(for: Bool.self) { $0.size.width >= iPadInspectorMinimumWidth } action: {
@@ -327,12 +325,14 @@ private struct PanelInspector<Panel: View>: ViewModifier {
           panel.frame(width: 280)
         }
       }
-        .inspector(
+        .adaptiveInspector(
           isPresented: Binding(
             get: { presented && !hasOwnColumn },
-            set: { if !hasOwnColumn { isPresented.wrappedValue = $0 } })
+            set: { if !hasOwnColumn { isPresented.wrappedValue = $0 } }),
+          besideScreen: true,
+          becameCompact: { shownWhileNarrow = false }
         ) {
-          panel.inspectorSheet(besideScreen: true) { isPresented.wrappedValue = false }
+          panel
         }
         .onGeometryChange(for: Bool.self) { $0.size.width < iPadInspectorMinimumWidth } action: {
           narrow = $0
@@ -357,18 +357,26 @@ private struct PanelInspector<Panel: View>: ViewModifier {
 
 #if os(iOS)
   extension View {
-    /// An inspector's content for a compact window, where iPadOS shows the inspector as a sheet: a
-    /// bar with a Done button, and the window's Open and Save panels, which the window can't present
-    /// under a sheet. Anywhere else, the content as it is.
+    /// An inspector, or in a compact window a sheet: with a Done button, and presenting the window's
+    /// Open and Save panels, which the window can't present under a sheet. iPadOS makes a sheet of
+    /// an inspector there by itself, but one that stays on the screen, empty, when its screen is left.
     ///
     /// With `besideScreen`, the sheet opens at half height with the screen above it in use, for
     /// settings whose effect shows there.
-    func inspectorSheet(besideScreen: Bool = false, close: @escaping () -> Void) -> some View {
-      modifier(InspectorSheet(besideScreen: besideScreen, close: close))
+    ///
+    /// `becameCompact` closes it as the window becomes compact, so what stood beside the screen
+    /// doesn't cover it. Nor could it come up while a Files panel is open.
+    func adaptiveInspector<Panel: View>(
+      isPresented: Binding<Bool>, besideScreen: Bool = false, becameCompact: @escaping () -> Void,
+      @ViewBuilder panel: () -> Panel
+    ) -> some View {
+      modifier(
+        AdaptiveInspector(
+          isPresented: isPresented, besideScreen: besideScreen, becameCompact: becameCompact, panel: panel()))
     }
 
-    /// A bar over a sheet's content with a Done button. Not a toolbar: an inspector's toolbar items
-    /// go in the window's, sheet or not.
+    /// A bar over a sheet's content with a Done button. Not a toolbar, which needs a
+    /// navigation stack around the content.
     func doneBar(close: @escaping () -> Void) -> some View {
       safeAreaBar(edge: .top) {
         Button("Done", action: close)
@@ -381,22 +389,32 @@ private struct PanelInspector<Panel: View>: ViewModifier {
     }
   }
 
-  private struct InspectorSheet: ViewModifier {
+  private struct AdaptiveInspector<Panel: View>: ViewModifier {
+    @Binding var isPresented: Bool
     let besideScreen: Bool
-    let close: () -> Void
+    let becameCompact: () -> Void
+    let panel: Panel
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(FileDialogs.self) private var fileDialogs
+    /// The size class after `becameCompact` has had its say, so no sheet comes up before that.
+    @State private var isCompact: Bool?
 
     func body(content: Content) -> some View {
-      if sizeClass == .compact {
-        content
-          .doneBar(close: close)
-          .fileDialogs(fileDialogs, inSheet: true)
-          .presentationDetents(besideScreen ? [.medium, .large] : [.large])
-          .presentationBackgroundInteraction(besideScreen ? .enabled(upThrough: .medium) : .automatic)
-      } else {
-        content
-      }
+      let compact = sizeClass == .compact
+      // Not bindings with closures of their own: `inspector` updates without end given one here.
+      content
+        .inspector(isPresented: compact ? .constant(false) : $isPresented) { panel }
+        .sheet(isPresented: compact && isCompact == true ? $isPresented : .constant(false)) {
+          panel
+            .doneBar { isPresented = false }
+            .fileDialogs(fileDialogs, inSheet: true)
+            .presentationDetents(besideScreen ? [.medium, .large] : [.large])
+            .presentationBackgroundInteraction(besideScreen ? .enabled(upThrough: .medium) : .automatic)
+        }
+        .onChange(of: compact, initial: true) {
+          if compact, isCompact == false { becameCompact() }
+          isCompact = compact
+        }
     }
   }
 #endif

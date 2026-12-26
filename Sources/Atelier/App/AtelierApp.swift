@@ -6,6 +6,7 @@ struct AtelierApp: App {
     @NSApplicationDelegateAdaptor(MacAppDelegate.self) private var appDelegate
   #endif
   @FocusedValue(\.windowUndoManager) private var undoManager
+  @FocusedValue(\.windowFileDialogs) private var windowFileDialogs
   @FocusedValue(\.showHistoryImageFullSize) private var showHistoryImageFullSize
   @State private var history: HistoryStore
   @State private var create: CreateModel
@@ -22,7 +23,9 @@ struct AtelierApp: App {
     @State private var updater = Updater()
     @State private var sleepKeeper: SleepKeeper
   #endif
-  @State private var fileDialogs = FileDialogs()
+  #if os(macOS)
+    @State private var fileDialogs = FileDialogs()
+  #endif
   /// The Edit screen's state; it lives as long as the app so the image and look survive
   /// switching screens.
   @State private var edit: EditModel
@@ -120,9 +123,9 @@ struct AtelierApp: App {
           .environment(styles)
           .environment(library)
           .environment(remoteServer)
-          .environment(fileDialogs)
           .environment(edit)
         #if os(macOS)
+          .environment(fileDialogs)
           // The Skills screen's list and its server bar.
           .environment(skills)
           .environment(agents)
@@ -180,22 +183,22 @@ struct AtelierApp: App {
         Divider()
         Button("Open Image…") {
           navigation.section = .create
-          create.imageImport = .canvas
+          if let windowFileDialogs { windowFileDialogs.openImages(into: .canvas, for: create) } else { create.imageImport = .canvas }
         }
         .keyboardShortcut("o", modifiers: .command)
         Button("Open from Photos…") {
           navigation.section = .create
-          create.photosImport = .canvas
+          if let windowFileDialogs { windowFileDialogs.openPhotos(into: .canvas, for: create) } else { create.photosImport = .canvas }
         }
         .keyboardShortcut("o", modifiers: [.command, .shift])
         Button("Open Video…") {
           navigation.section = .create
-          create.videoOpen = true
+          if let windowFileDialogs { windowFileDialogs.openVideo(for: create) } else { create.videoOpen = true }
         }
         .keyboardShortcut("o", modifiers: [.command, .option])
         Button("Open Video from Photos…") {
           navigation.section = .create
-          create.videoPhotosOpen = true
+          if let windowFileDialogs { windowFileDialogs.openVideoFromPhotos(for: create) } else { create.videoPhotosOpen = true }
         }
         .keyboardShortcut("o", modifiers: [.command, .option, .shift])
         Button("Paste Image") {
