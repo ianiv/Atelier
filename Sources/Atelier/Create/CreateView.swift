@@ -1939,17 +1939,25 @@ struct PromptComposer: View {
     @State private var fit = Fit.beside
     /// Too narrow for full-size controls on two rows.
     @State private var isTiny = false
-    private var isTight: Bool { isShort || isTiny }
+    private var isTight: Bool { isShort || isTiny || fit == .besideSmall }
 
     /// Where the controls go for the composer's width.
     private nonisolated enum Fit {
       case beside
       /// Beside the prompt, with Layout as an icon.
       case besideTight
+      /// Beside the prompt, smaller too: with the sidebar and the inspector open on an iPad mini
+      /// in landscape, where the canvas has no height to spare for the controls.
+      case besideSmall
       case under
 
       init(width: CGFloat, hasLayout: Bool) {
-        self = width < (hasLayout ? 660 : 590) ? .under : hasLayout && width < 760 ? .besideTight : .beside
+        self = switch width {
+        case ..<(hasLayout ? 550 : 520): .under
+        case ..<(hasLayout ? 660 : 590): .besideSmall
+        case ..<760 where hasLayout: .besideTight
+        default: .beside
+        }
       }
     }
   #endif
@@ -1997,7 +2005,7 @@ struct PromptComposer: View {
         ComposerLayout(isStacked: fit == .under) {
           promptArea
           rating.composerControl(row: 0)
-          StyleControls().composerControl(row: 0, minWidth: 180, idealWidth: 230)
+          StyleControls().composerControl(row: 0, minWidth: isTight ? 150 : 180, idealWidth: 230)
           layoutToggle.composerControl(row: 1)
           modePicker.composerControl(row: 1, minWidth: 136, idealWidth: 160)
           buttons.composerControl(row: 1)
