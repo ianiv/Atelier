@@ -894,6 +894,14 @@ private struct MoodboardThumbnail: View {
   @State private var hovering = false
   @State private var editing = false
 
+  /// Puts the weight popover over the canvas, away from the window's edge: the Mac names the side
+  /// it opens on, iPad the side of the popover its arrow is on.
+  #if os(macOS)
+    private static let popoverEdge = Edge.leading
+  #else
+    private static let popoverEdge = Edge.trailing
+  #endif
+
   private var kindLabel: String {
     switch item.kind {
     case .image: "Moodboard image"
@@ -967,7 +975,7 @@ private struct MoodboardThumbnail: View {
         .frame(width: size)
     }
     .help(help)
-    .popover(isPresented: $editing, arrowEdge: .leading) {
+    .popover(isPresented: $editing, arrowEdge: Self.popoverEdge) {
       MoodboardWeightEditor(item: item)
     }
     .debugPresents(item.id == moodboard.items.first?.id ? "moodboardWeight" : "", $editing)
