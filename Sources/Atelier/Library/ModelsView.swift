@@ -26,6 +26,8 @@ struct ModelsView: View {
     /// The selection when Select mode began: the inspector follows it rather than each tap, so
     /// in a narrow window it doesn't open over the list until Done.
     @State private var selectionBeforeSelecting: Set<String> = []
+    /// Whether the table has room for the Size and Folder columns beside a readable Name.
+    @State private var showsSizeAndFolder = true
   #endif
   /// Lives on the library, so it's still there after visiting another screen.
   private var selection: Set<String> {
@@ -88,7 +90,7 @@ struct ModelsView: View {
     #endif
   }
 
-  /// Atelier's MiniMax H3 Image install (converted on this Mac, 8-bit SH by default) has a row of its
+  /// Atelier's MiniMax H3 Image install (converted on this device, 8-bit SH by default) has a row of its
   /// own, shown like a model that isn't downloaded: under Available and All, under Downloaded while
   /// it installs, and by the filter. It stays until an 8-bit SH copy is installed, beside the
   /// community catalog's ready-made H3 Image downloads, which don't count: they aren't 8-bit SH.
@@ -141,6 +143,7 @@ struct ModelsView: View {
   private var selectableTable: some View {
     #if os(iOS)
       table.environment(\.editMode, $editMode)
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 670 } action: { showsSizeAndFolder = $0 }
     #else
       table
     #endif
@@ -341,25 +344,23 @@ struct ModelsView: View {
           }
           .help(row.model?.file ?? "")
         }
+        #if os(iOS)
+        .width(min: 200, ideal: 260)
+        #endif
         TableColumn("Family", value: \.family) { item in
           Text(item.family)
             .foregroundStyle(.secondary)
         }
-        .width(min: 90, ideal: 140)
-        TableColumn("Size", value: \.size) { item in
-          Text(item.size > 0 ? Self.bytes(item.size) : "")
-            .monospacedDigit().foregroundStyle(.secondary)
-        }
-        .width(min: 60, ideal: 80)
-        TableColumn("Folder", value: \.folder) { item in
-          Text(item.folder)
-            .foregroundStyle(.secondary)
-        }
-        .width(min: 70, ideal: 110)
+        .width(min: Self.minFamilyWidth, ideal: 140)
+        #if os(iOS)
+          if showsSizeAndFolder { sizeAndFolder }
+        #else
+          sizeAndFolder
+        #endif
         TableColumn("", value: \.status) { item in
           status(item.row)
         }
-        .width(min: 130, ideal: 150)
+        .width(min: minStatusWidth, ideal: 150)
       }
       .contextMenu(forSelectionType: String.self) { files in
         if files.count > 1 {
@@ -393,6 +394,31 @@ struct ModelsView: View {
         }
       }
     }
+  }
+
+  /// On iPad, the narrow table's minimums add up to the room beside the detail panel in a mini's
+  /// portrait window; any wider and its rows run off both sides.
+  #if os(macOS)
+    private static let minFamilyWidth: CGFloat = 90
+    private let minStatusWidth: CGFloat = 130
+  #else
+    private static let minFamilyWidth: CGFloat = 70
+    private var minStatusWidth: CGFloat { showsSizeAndFolder ? 130 : 100 }
+  #endif
+
+  /// Both are in the detail panel too, so an iPad table too narrow for them leaves them out.
+  @TableColumnBuilder<ModelTableRow, KeyPathComparator<ModelTableRow>>
+  private var sizeAndFolder: some TableColumnContent<ModelTableRow, KeyPathComparator<ModelTableRow>> {
+    TableColumn("Size", value: \.size) { item in
+      Text(item.size > 0 ? Self.bytes(item.size) : "")
+        .monospacedDigit().foregroundStyle(.secondary)
+    }
+    .width(min: 60, ideal: 80)
+    TableColumn("Folder", value: \.folder) { item in
+      Text(item.folder)
+        .foregroundStyle(.secondary)
+    }
+    .width(min: 70, ideal: 110)
   }
 
   /// The context menu for several rows: the same commands whatever they are, always there, each
@@ -493,12 +519,21 @@ struct ModelTableRow: Identifiable {
   var id: String { row.id }
 }
 
+/// This device, in the middle of a sentence.
+private let thisDevice: String = {
+  #if os(macOS)
+    "this Mac"
+  #else
+    "this iPad"
+  #endif
+}()
+
 enum ModelRow: Identifiable {
   case model(MediaGenerationResolvedModel)
   case h3Image
 
   static let h3ImageID = "minimax-h3-image-install"
-  static let h3ImageName = "MiniMax H3 Image (8-bit SH, converted on this Mac)"
+  static let h3ImageName = "MiniMax H3 Image (8-bit SH, converted on \(thisDevice))"
 
   var id: String { model?.file ?? Self.h3ImageID }
   var name: String { model?.name ?? Self.h3ImageName }
@@ -527,7 +562,7 @@ struct H3ImageStatus: View {
       Button("Install…", action: install)
         .controlSize(.small)
         .formRowButtons()
-        .help("Download the MiniMax H3 Image files and convert them on this Mac")
+        .help("Download the MiniMax H3 Image files and convert them on \(thisDevice)")
     }
   }
 }
@@ -544,7 +579,7 @@ struct H3ImageDetail: View {
         LabeledContent("Family", value: ModelLibrary.h3ImageFamily)
         Button("Install…", action: install)
           .disabled(library.h3ImageInstall.isRunning)
-        Text("Installed from two downloads, converted on this Mac.")
+        Text("Installed from two downloads, converted on \(thisDevice).")
           .font(.caption).foregroundStyle(.secondary)
       }
       Section("Description") {
@@ -587,9 +622,16 @@ struct ModelStatus: View {
         .help("Part of this model isn't downloaded: the refiner it finishes with.")
         .formRowButtons()
     } else if model.isDownloaded {
-      Label("Downloaded", systemImage: "checkmark.circle.fill")
-        .labelStyle(.titleAndIcon)
+      let label = Label("Downloaded", systemImage: "checkmark.circle.fill")
         .foregroundStyle(.secondary)
+      #if os(macOS)
+        label.labelStyle(.titleAndIcon)
+      #else
+        ViewThatFits(in: .horizontal) {
+          label.labelStyle(.titleAndIcon).lineLimit(1)
+          label.labelStyle(.iconOnly)
+        }
+      #endif
     } else if library.isCustom(model) {
       Text("File missing").foregroundStyle(.secondary)
         .help("This imported model's file isn't in the models folder.")
@@ -1086,8 +1128,59 @@ struct H3ImageInstallSheet: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       Text("Install MiniMax H3 Image").font(.headline)
+      #if os(iOS)
+        // Taller than a landscape iPad: it scrolls, with how it went and the buttons in view.
+        ScrollView { steps }
+          .scrollBounceBehavior(.basedOnSize)
+      #else
+        steps
+      #endif
+      if let error = install.error {
+        Label(error, systemImage: "exclamationmark.triangle")
+          .font(.callout)
+          .fixedSize(horizontal: false, vertical: true)
+      } else if install.isFinished {
+        Label("MiniMax H3 Image is installed.", systemImage: "checkmark.circle")
+          .font(.callout)
+      }
+
+      HStack {
+        Spacer()
+        // While it downloads, Cancel stops the download (kept for next time); otherwise it closes.
+        Button(install.isFinished ? "Done" : "Cancel", role: install.isFinished ? nil : .cancel) {
+          if install.isRunning { library.cancelH3ImageDownload() } else { dismiss() }
+        }
+        .keyboardShortcut(install.isFinished ? .defaultAction : .cancelAction)
+        .disabled(install.isRunning && install.stage != .downloading)
+      }
+    }
+    .sheetPadding()
+    .sheetFrame(width: 520)
+    .interactiveDismissDisabled(install.isRunning)
+    .onAppear {
+      library.resetH3ImageInstall()
+      // Opened to add a copy: start on a format that isn't installed yet.
+      if installedFormats.contains(format),
+         let missing = ModelLibrary.h3ImageFormats.first(where: { !installedFormats.contains($0) })
+      {
+        format = missing
+      }
+    }
+    .fileImporter(
+      isPresented: $choosing,
+      allowedContentTypes: [UTType(filenameExtension: "safetensors") ?? .data],
+      allowsMultipleSelection: true
+    ) { result in
+      guard case .success(let urls) = result, !urls.isEmpty else { return }
+      picked = urls.map { ModelLibrary.ModelImport(source: $0) }
+    }
+    .fileDialogDefaultDirectory(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first)
+  }
+
+  private var steps: some View {
+    VStack(alignment: .leading, spacing: 12) {
       Text(
-        "MiniMax H3 Image makes images from text and edits pictures, in 6 steps. It's converted on this Mac from Comfy-Org's files on Hugging Face. The install needs about 105 GB of free space while it runs (90 GB with files you downloaded yourself) and about \(Self.totalSize(format)) afterwards: the \(Self.size(format)) model, the 1.2 GB VAE and the 26 GB text encoder, if you don't have it yet. Its license, the MiniMax-H3-Image Community License, doesn't cover use in the European Union, the United Kingdom, South Korea or the United States."
+        "MiniMax H3 Image makes images from text and edits pictures, in 6 steps. It's converted on \(thisDevice) from Comfy-Org's files on Hugging Face. The install needs about 105 GB of free space while it runs (90 GB with files you downloaded yourself) and about \(Self.totalSize(format)) afterwards: the \(Self.size(format)) model, the 1.2 GB VAE and the 26 GB text encoder, if you don't have it yet. Its license, the MiniMax-H3-Image Community License, doesn't cover use in the European Union, the United Kingdom, South Korea or the United States."
       )
       .font(.callout).foregroundStyle(.secondary)
       .fixedSize(horizontal: false, vertical: true)
@@ -1148,46 +1241,7 @@ struct H3ImageInstallSheet: View {
         Text("The text encoder then downloads in the Models list.")
           .font(.caption).foregroundStyle(.secondary)
       }
-      if let error = install.error {
-        Label(error, systemImage: "exclamationmark.triangle")
-          .font(.callout)
-          .fixedSize(horizontal: false, vertical: true)
-      } else if install.isFinished {
-        Label("MiniMax H3 Image is installed.", systemImage: "checkmark.circle")
-          .font(.callout)
-      }
-
-      HStack {
-        Spacer()
-        // While it downloads, Cancel stops the download (kept for next time); otherwise it closes.
-        Button(install.isFinished ? "Done" : "Cancel", role: install.isFinished ? nil : .cancel) {
-          if install.isRunning { library.cancelH3ImageDownload() } else { dismiss() }
-        }
-        .keyboardShortcut(install.isFinished ? .defaultAction : .cancelAction)
-        .disabled(install.isRunning && install.stage != .downloading)
-      }
     }
-    .sheetPadding()
-    .sheetFrame(width: 520)
-    .interactiveDismissDisabled(install.isRunning)
-    .onAppear {
-      library.resetH3ImageInstall()
-      // Opened to add a copy: start on a format that isn't installed yet.
-      if installedFormats.contains(format),
-         let missing = ModelLibrary.h3ImageFormats.first(where: { !installedFormats.contains($0) })
-      {
-        format = missing
-      }
-    }
-    .fileImporter(
-      isPresented: $choosing,
-      allowedContentTypes: [UTType(filenameExtension: "safetensors") ?? .data],
-      allowsMultipleSelection: true
-    ) { result in
-      guard case .success(let urls) = result, !urls.isEmpty else { return }
-      picked = urls.map { ModelLibrary.ModelImport(source: $0) }
-    }
-    .fileDialogDefaultDirectory(FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first)
   }
 
   /// The format isn't installed yet, and no install has run in this sheet.

@@ -15,6 +15,8 @@ struct LoRAsView: View {
     /// The selection when Select mode began: the inspector follows it rather than each tap, so
     /// in a narrow window it doesn't open over the list until Done.
     @State private var selectionBeforeSelecting: Set<String> = []
+    /// Whether the table has room for the Size and Folder columns beside a readable Name.
+    @State private var showsSizeAndFolder = true
   #endif
   @State private var dropTargeted = false
   @State private var linkRequest: LinkSheetRequest?
@@ -99,6 +101,7 @@ struct LoRAsView: View {
   private var selectableContent: some View {
     #if os(iOS)
       content.environment(\.editMode, $editMode)
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 670 } action: { showsSizeAndFolder = $0 }
     #else
       content
     #endif
@@ -250,6 +253,9 @@ struct LoRAsView: View {
           }
           .help(lora.file)
         }
+        #if os(iOS)
+        .width(min: 200, ideal: 260)
+        #endif
         TableColumn("For", value: \.family) { row in
           Text(row.family).foregroundStyle(.secondary)
         }
@@ -258,15 +264,11 @@ struct LoRAsView: View {
           Text(row.trigger).foregroundStyle(.secondary)
         }
         .width(min: 60, ideal: 120)
-        TableColumn("Size", value: \.size) { row in
-          Text(row.lora.size.map(ModelsView.bytes) ?? "").monospacedDigit()
-            .foregroundStyle(.secondary)
-        }
-        .width(min: 60, ideal: 80)
-        TableColumn("Folder", value: \.folder) { row in
-          Text(row.folder).foregroundStyle(.secondary)
-        }
-        .width(min: 70, ideal: 110)
+        #if os(iOS)
+          if showsSizeAndFolder { sizeAndFolder }
+        #else
+          sizeAndFolder
+        #endif
       }
       .contextMenu(forSelectionType: String.self) { files in
         if files.count > 1 {
@@ -295,6 +297,20 @@ struct LoRAsView: View {
         }
       }
     }
+  }
+
+  /// Both are in the detail panel too, so an iPad table too narrow for them leaves them out.
+  @TableColumnBuilder<LoRATableRow, KeyPathComparator<LoRATableRow>>
+  private var sizeAndFolder: some TableColumnContent<LoRATableRow, KeyPathComparator<LoRATableRow>> {
+    TableColumn("Size", value: \.size) { row in
+      Text(row.lora.size.map(ModelsView.bytes) ?? "").monospacedDigit()
+        .foregroundStyle(.secondary)
+    }
+    .width(min: 60, ideal: 80)
+    TableColumn("Folder", value: \.folder) { row in
+      Text(row.folder).foregroundStyle(.secondary)
+    }
+    .width(min: 70, ideal: 110)
   }
 
   private func chooseFiles() {
