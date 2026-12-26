@@ -219,9 +219,13 @@ enum ToolPointer {
   case standard, hidden, crosshair, columnResize
 }
 
+/// The sidebar's width in an iPad window wide enough to show it beside the screen. Declared for the
+/// Mac too, where `CreatePanels`'s tests run.
+nonisolated let iPadSidebarWidth: CGFloat = 210
+
 extension View {
   /// A screen's detail pane, beside its list. Always shown on the Mac and in wide iPad windows;
-  /// in a narrower iPad window it opens when you pick something (over the list, or as a sheet in
+  /// in a narrower iPad window it opens when you pick something (over the list, or under it in
   /// compact width), and closing it clears the selection.
   func detailInspector<Selection: Equatable, Detail: View>(
     selection: Selection, isEmpty: Bool, clearSelection: @escaping () -> Void,
@@ -235,10 +239,12 @@ extension View {
   /// A side panel a screen's work is done from (Edit's settings, the Video Editor's clips), which
   /// follows no selection. Always shown on the Mac. On iPad a button at the end of the toolbar
   /// shows and hides it: `rememberedAs` is the setting that keeps the choice, except in a narrow
-  /// window, where the panel starts hidden and leaves the screen less room, or in compact width
-  /// opens as a sheet under it.
-  func panelInspector<Panel: View>(rememberedAs key: String, @ViewBuilder panel: () -> Panel) -> some View {
-    modifier(PanelInspector(key: key, panel: panel()))
+  /// window, where the panel starts hidden and leaves the screen less room, beside it or in compact
+  /// width under it. `title` names it there.
+  func panelInspector<Panel: View>(
+    _ title: String, rememberedAs key: String, @ViewBuilder panel: () -> Panel
+  ) -> some View {
+    modifier(PanelInspector(title: title, key: key, panel: panel()))
   }
 }
 
@@ -252,26 +258,28 @@ private struct DetailInspector<Selection: Equatable, Detail: View>: ViewModifier
     /// even when the binding turns false right after.
     @State private var wide: Bool?
     @State private var opened = false
+    @Environment(\.horizontalSizeClass) private var sizeClass
   #endif
 
   func body(content: Content) -> some View {
     #if os(macOS)
       content.inspector(isPresented: .constant(true)) { detail }
     #else
+      // The size class changes before the width is measured.
+      let beside = wide == true && sizeClass != .compact
       content
-        .inspector(
+        .adaptiveInspector(
+          "Details",
           isPresented: Binding(
-            get: { wide == true || opened },
+            get: { beside || opened },
             set: { shown in
               guard wide == false else { return }
               opened = shown
               if !shown { clearSelection() }
-            })
+            }),
+          becameCompact: { opened = false }
         ) {
-          detail.inspectorSheet {
-            opened = false
-            clearSelection()
-          }
+          detail
         }
         // Measured outside the inspector, so showing it doesn't change the answer.
         .onGeometryChange(for: Bool.self) { $0.size.width >= iPadInspectorMinimumWidth } action: {
@@ -285,6 +293,7 @@ private struct DetailInspector<Selection: Equatable, Detail: View>: ViewModifier
 }
 
 private struct PanelInspector<Panel: View>: ViewModifier {
+  let title: String
   let panel: Panel
   #if os(iOS)
     @AppStorage private var shown: Bool
@@ -292,11 +301,11 @@ private struct PanelInspector<Panel: View>: ViewModifier {
     @State private var shownWhileNarrow = false
     /// The panel stays closed until the width is known, as `DetailInspector`'s does.
     @State private var measured = false
-    @State private var windowHeight: CGFloat = 0
     @Environment(\.horizontalSizeClass) private var sizeClass
   #endif
 
-  init(key: String, panel: Panel) {
+  init(title: String, key: String, panel: Panel) {
+    self.title = title
     self.panel = panel
     #if os(iOS)
       _shown = AppStorage(wrappedValue: true, key, store: RunDefaults.store)
@@ -307,35 +316,38 @@ private struct PanelInspector<Panel: View>: ViewModifier {
     #if os(macOS)
       content.inspector(isPresented: .constant(true)) { panel }
     #else
+      // The size class changes before the width is measured.
+      let isNarrow = narrow || sizeClass == .compact
       // Read here, in the body, rather than in the getter, so a change redraws the view.
-      let presented = measured && (narrow ? shownWhileNarrow : shown)
-      let isPresented = Binding(get: { presented }, set: { if narrow { shownWhileNarrow = $0 } else { shown = $0 } })
+      let presented = measured && (isNarrow ? shownWhileNarrow : shown)
+      let isPresented = Binding(get: { presented }, set: { if isNarrow { shownWhileNarrow = $0 } else { shown = $0 } })
       // In a regular-width window the system's inspector would cover the screen and dim it where the
       // two don't fit at the inspector's own width, and what the panel changes couldn't be judged.
-      let hasOwnColumn = narrow && sizeClass != .compact
+      let hasOwnColumn = isNarrow && sizeClass != .compact
       HStack(spacing: 0) {
         content
-          // Above the half-height sheet, which floats a little over half the window up. A short
-          // window leaves too little there: the sheet covers the bottom of the screen instead.
-          .padding(.bottom, presented && sizeClass == .compact && windowHeight >= 800 ? windowHeight * 0.53 : 0)
         if presented, hasOwnColumn {
           Divider()
           panel.frame(width: 280)
         }
       }
-        .inspector(
+        .adaptiveInspector(
+          title,
           isPresented: Binding(
             get: { presented && !hasOwnColumn },
-            set: { if !hasOwnColumn { isPresented.wrappedValue = $0 } })
+            // Never the saved choice: the system's inspector sets this off and on by itself as the
+            // window is resized.
+            set: { if !$0, !hasOwnColumn { shownWhileNarrow = false } }),
+          isElsewhere: hasOwnColumn,
+          becameCompact: { shownWhileNarrow = false }
         ) {
-          panel.inspectorSheet(besideScreen: true) { isPresented.wrappedValue = false }
+          panel
         }
         .onGeometryChange(for: Bool.self) { $0.size.width < iPadInspectorMinimumWidth } action: {
           narrow = $0
           shownWhileNarrow = false
           measured = true
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height + $0.safeAreaInsets.top + $0.safeAreaInsets.bottom } action: { windowHeight = $0 }
         .toolbar {
           ToolbarSpacer(.fixed, placement: .primaryAction)
           ToolbarItem(placement: .primaryAction) {
@@ -353,41 +365,99 @@ private struct PanelInspector<Panel: View>: ViewModifier {
 
 #if os(iOS)
   extension View {
-    /// An inspector's content for a compact window, where iPadOS shows the inspector as a sheet: a
-    /// bar with a Done button, and Open and Save panels of its own, as the window can't present
-    /// its own over a sheet. Anywhere else, the content as it is.
+    /// An inspector, or in a compact window a panel at the bottom of the screen, laid out with it
+    /// rather than presented: iPadOS shows an inspector there as a sheet, over which neither the
+    /// screen's own sheets and dialogs nor the window's Open and Save panels can open.
     ///
-    /// With `besideScreen`, the sheet opens at half height with the screen above it in use, for
-    /// settings whose effect shows there.
-    func inspectorSheet(besideScreen: Bool = false, close: @escaping () -> Void) -> some View {
-      modifier(InspectorSheet(besideScreen: besideScreen, close: close))
+    /// `isElsewhere` leaves `panel` out while the caller shows it in a place of its own, so there's
+    /// only ever one to present its sheets and popovers. `becameCompact` closes the panel as the
+    /// window becomes compact, where what stood beside the screen would take half of it.
+    func adaptiveInspector<Panel: View>(
+      _ title: String, isPresented: Binding<Bool>, isElsewhere: Bool = false, becameCompact: @escaping () -> Void,
+      @ViewBuilder panel: () -> Panel
+    ) -> some View {
+      modifier(
+        AdaptiveInspector(
+          title: title, isPresented: isPresented, isElsewhere: isElsewhere, becameCompact: becameCompact,
+          panel: panel()))
+    }
+
+    /// A bar over a sheet's content with a Done button. Not a toolbar, which needs a
+    /// navigation stack around the content.
+    func doneBar(close: @escaping () -> Void) -> some View {
+      safeAreaBar(edge: .top) {
+        Button("Done", action: close)
+          .fontWeight(.semibold)
+          .frame(maxWidth: .infinity, alignment: .trailing)
+          .padding(.horizontal, 20)
+          .padding(.top, 18)
+          .padding(.bottom, 8)
+      }
     }
   }
 
-  private struct InspectorSheet: ViewModifier {
-    let besideScreen: Bool
-    let close: () -> Void
+  private struct AdaptiveInspector<Panel: View>: ViewModifier {
+    let title: String
+    @Binding var isPresented: Bool
+    let isElsewhere: Bool
+    let becameCompact: () -> Void
+    let panel: Panel
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var fileDialogs = FileDialogs()
+    /// The size class after `becameCompact` has had its say, so the panel isn't shown before that.
+    @State private var isCompact: Bool?
+    /// The room for the screen and the panel, and how much of it the keyboard covers.
+    @State private var height: CGFloat = 0
+    @State private var heightOverKeyboard: CGFloat = 0
+    /// A field in the panel is being edited.
+    @FocusState private var isEditing: Bool
 
     func body(content: Content) -> some View {
-      if sizeClass == .compact {
+      let compact = sizeClass == .compact
+      let shown = compact && isCompact == true && isPresented
+      let keyboard = max(height - heightOverKeyboard, 0)
+      // Half of a short window is too little for either, and so is what the keyboard leaves of half.
+      let covers = height < 600 || (isEditing && keyboard > 0)
+      ZStack(alignment: .bottom) {
         content
-          // Not a toolbar: an inspector's toolbar items go in the window's, sheet or not.
-          .safeAreaBar(edge: .top) {
-            Button("Done", action: close)
-              .fontWeight(.semibold)
-              .frame(maxWidth: .infinity, alignment: .trailing)
-              .padding(.horizontal, 20)
-              .padding(.top, 18)
-              .padding(.bottom, 8)
+          .padding(.bottom, shown && !covers ? max(height / 2 - keyboard, 0) : 0)
+          .accessibilityHidden(shown && covers)
+        if shown {
+          VStack(spacing: 0) {
+            Divider()
+            ZStack {
+              Text(title).font(.headline)
+              Button("Done") { isPresented = false }
+                .fontWeight(.semibold)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            panel.frame(maxWidth: .infinity, maxHeight: .infinity)
           }
-          .environment(fileDialogs)
-          .fileDialogs(fileDialogs)
-          .presentationDetents(besideScreen ? [.medium, .large] : [.large])
-          .presentationBackgroundInteraction(besideScreen ? .enabled(upThrough: .medium) : .automatic)
-      } else {
-        content
+          .focused($isEditing)
+          .frame(height: covers ? nil : height / 2)
+          .background(.background, ignoresSafeAreaEdges: .bottom)
+          // Editing something in the screen, the keyboard goes over the panel.
+          .ignoresSafeArea(.keyboard, edges: covers ? [] : .bottom)
+        }
+      }
+      .environment(\.horizontalSizeClass, sizeClass)
+      // Not a binding with closures of its own: `inspector` updates without end given one here.
+      .inspector(isPresented: compact ? .constant(false) : $isPresented) {
+        if !compact, !isElsewhere { panel }
+      }
+      // Never compact to the inspector: one that's open as the window becomes compact turns into a
+      // sheet before it's told to close, and stays up.
+      .environment(\.horizontalSizeClass, .regular)
+      .onChange(of: compact, initial: true) {
+        if compact, isCompact == false { becameCompact() }
+        isCompact = compact
+      }
+      .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heightOverKeyboard = $0 }
+      .background {
+        Color.clear
+          .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+          .ignoresSafeArea(.keyboard)
       }
     }
   }

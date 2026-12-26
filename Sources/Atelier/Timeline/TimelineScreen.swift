@@ -27,6 +27,9 @@ struct TimelineScreen: View {
   @State private var renaming: Timeline?
   @State private var newName = ""
   @State private var editingSettings = false
+  #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+  #endif
   @State private var pendingDelete: Timeline?
 
   /// The timeline as shown, with a trim being dragged applied.
@@ -63,7 +66,7 @@ struct TimelineScreen: View {
         }
     }
     .toolbar { toolbar(layout) }
-    .panelInspector(rememberedAs: "videoEditorClipsShown") {
+    .panelInspector("Clips", rememberedAs: "videoEditorClipsShown") {
       TimelineBin(append: { store.append([$0], undoManager: undoManager) })
         .inspectorColumnWidth(min: 220, ideal: 260, max: 400)
     }
@@ -201,7 +204,10 @@ struct TimelineScreen: View {
             TimelineSettings(timeline: timeline, layout: layout) { change in
               store.edit(timeline.id, "Timeline Settings", undoManager: undoManager, change)
             }
-            .environment(\.colorScheme, colorScheme)
+            #if os(iOS)
+              .settingsDoneBar(isSheet: sizeClass == .compact) { editingSettings = false }
+            #endif
+              .environment(\.colorScheme, colorScheme)
           }
         }
     }
@@ -740,6 +746,16 @@ private struct TimelineVideo: View {
   }
 }
 
+#if os(iOS)
+  private extension View {
+    /// A Done button where a compact window shows the settings popover as a sheet. Told by the
+    /// screen, as a popover's own content is in compact width in any window.
+    @ViewBuilder func settingsDoneBar(isSheet: Bool, close: @escaping () -> Void) -> some View {
+      if isSheet { doneBar(close: close) } else { self }
+    }
+  }
+#endif
+
 /// Play/pause, frame steps, the time and the clip and frame under the playhead, loop and mute.
 private struct TimelineTransport: View {
   let playback: TimelinePlayback
@@ -749,8 +765,6 @@ private struct TimelineTransport: View {
   var stacksTexts = false
 
   var body: some View {
-    let texts = stacksTexts
-      ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 10))
     HStack(spacing: 10) {
       Button("Previous Frame", systemImage: "backward.frame.fill") { step(-1) }
         .touchTarget()
@@ -760,17 +774,18 @@ private struct TimelineTransport: View {
       .touchTarget()
       Button("Next Frame", systemImage: "forward.frame.fill") { step(1) }
         .touchTarget()
-      texts {
-        Text(Self.time(playback.time) + " / " + Self.time(layout.duration))
-          .font(.caption.monospacedDigit())
-        if let playhead {
-          Text("Clip \(playhead.index + 1), frame \(playhead.frame + 1)")
-            .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+      #if os(macOS)
+        texts
+      #else
+        let arrangement = stacksTexts
+          ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 10))
+        // As wide as its longest texts, so the bar's arrangement (`ViewThatFits`) can't change as
+        // the timeline plays, which would close the settings popover anchored in it.
+        ZStack(alignment: .leading) {
+          arrangement { longestTexts }.hidden()
+          arrangement { texts }
         }
-      }
-      #if os(iOS)
-      .fixedSize()
+        .fixedSize()
       #endif
       Toggle(isOn: Binding(get: { playback.isLooping }, set: { playback.isLooping = $0 })) {
         Label("Loop", systemImage: "repeat")
@@ -791,6 +806,28 @@ private struct TimelineTransport: View {
     .padding(.vertical, 6)
     .glassEffect(in: .capsule)
   }
+
+  @ViewBuilder private var texts: some View {
+    Text(Self.time(playback.time) + " / " + Self.time(layout.duration))
+      .font(.caption.monospacedDigit())
+    if let playhead {
+      Text("Clip \(playhead.index + 1), frame \(playhead.frame + 1)")
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(.secondary)
+    }
+  }
+
+  #if os(iOS)
+    /// `texts` at their widest anywhere on this timeline.
+    @ViewBuilder private var longestTexts: some View {
+      Text(Self.time(layout.duration) + " / " + Self.time(layout.duration))
+        .font(.caption.monospacedDigit())
+      if let frame = layout.segments.map(\.entry.end).max() {
+        Text("Clip \(layout.segments.count), frame \(frame)")
+          .font(.caption.monospacedDigit())
+      }
+    }
+  #endif
 
   /// Moves the playhead one frame of the clip under it.
   private func step(_ frames: Int) {

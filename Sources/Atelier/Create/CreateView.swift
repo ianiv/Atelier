@@ -52,8 +52,8 @@ nonisolated struct CreatePanels: Equatable {
   /// Whether the sidebar and the inspector, where there's room for them, leave the canvas under
   /// 700 points. Judged by the window alone, so opening and closing those doesn't move the moodboard.
   static func moodboardStartsClosed(windowWidth: CGFloat, inspectorMinimumWidth: CGFloat) -> Bool {
-    let sidebar: CGFloat = 180, inspector: CGFloat = 340
-    return (windowWidth < inspectorMinimumWidth ? windowWidth : windowWidth - sidebar - inspector) < 700
+    let inspector: CGFloat = 340
+    return (windowWidth < inspectorMinimumWidth ? windowWidth : windowWidth - iPadSidebarWidth - inspector) < 700
   }
 }
 
@@ -71,6 +71,7 @@ struct CreateView: View {
     /// What the window has room for; nil until it's measured.
     @State private var room: Room?
     @State private var panels = CreatePanels()
+    @Environment(\.horizontalSizeClass) private var sizeClass
     /// The prompt box's heights the composer has room for.
     @State private var promptLimits = PromptSplitter.lines
 
@@ -79,6 +80,23 @@ struct CreateView: View {
       let narrow: Bool
       /// The layout editor and the inspector together would leave the canvas under about 400 points.
       let layoutCrowdsInspector: Bool
+      let moodboardStartsClosed: Bool
+
+      init(_ proxy: GeometryProxy) {
+        let width = proxy.size.width
+        narrow = width < iPadInspectorMinimumWidth
+        layoutCrowdsInspector = width - LayoutPanel.width - 340 < 400
+        // The screen ends where the window does, whatever is beside it.
+        moodboardStartsClosed = CreatePanels.moodboardStartsClosed(
+          windowWidth: proxy.frame(in: .global).maxX, inspectorMinimumWidth: iPadInspectorMinimumWidth)
+      }
+    }
+
+    /// What there's height for over the inspector, where that's under the canvas; nil until it's
+    /// measured.
+    @State private var headroom: Headroom?
+
+    private nonisolated struct Headroom: Equatable {
       /// So short (a small window, or a keyboard on an iPad mini) that the recent strip would
       /// take the canvas's last room.
       let short: Bool
@@ -87,24 +105,18 @@ struct CreateView: View {
       /// How many lines of prompt leave the canvas about 160 points, with the composer's controls
       /// beside the prompt. At most the splitter's own limit.
       let promptLines: Int
-      let moodboardStartsClosed: Bool
 
-      init(_ proxy: GeometryProxy) {
-        let size = proxy.size
-        narrow = size.width < iPadInspectorMinimumWidth
-        layoutCrowdsInspector = size.width - LayoutPanel.width - 340 < 400
-        short = size.height < 450
-        tight = size.height < 560
-        promptLines = min(max(Int((size.height - 320) / 22), 1), PromptSplitter.lines.upperBound)
-        // The screen ends where the window does, whatever is beside it.
-        moodboardStartsClosed = CreatePanels.moodboardStartsClosed(
-          windowWidth: proxy.frame(in: .global).maxX, inspectorMinimumWidth: iPadInspectorMinimumWidth)
+      init(height: CGFloat) {
+        short = height < 450
+        tight = height < 560
+        promptLines = min(max(Int((height - 320) / 22), 1), PromptSplitter.lines.upperBound)
       }
     }
 
     private var inspectorPlace: CreatePanels.InspectorPlace {
       if model.layout != nil, room?.layoutCrowdsInspector == true { return .overLayout }
-      return room?.narrow == true ? .overCanvas : .beside
+      // The size class changes before the room is measured.
+      return room?.narrow == true || sizeClass == .compact ? .overCanvas : .beside
     }
   #endif
 
@@ -173,21 +185,39 @@ struct CreateView: View {
           PromptComposer()
         #else
           PromptSplitter(limits: promptLimits)
-          if room?.short != true { RecentStrip() }
+          if headroom?.short != true { RecentStrip() }
           StatusBar()
           PromptComposer(
-            mostLines: room?.promptLines ?? PromptSplitter.lines.upperBound, isShort: room?.tight == true,
+            mostLines: headroom?.promptLines ?? PromptSplitter.lines.upperBound, isShort: headroom?.tight == true,
             lineLimits: $promptLimits)
         #endif
       }
     }
-    .inspector(isPresented: inspectorPresented) {
-      InspectorView()
-        .inspectorColumnWidth(min: 300, ideal: 340, max: 460)
-      #if os(iOS)
-        .inspectorSheet { inspectorPresented.wrappedValue = false }
-      #endif
-    }
+    #if os(macOS)
+      .inspector(isPresented: inspectorPresented) {
+        InspectorView()
+          .inspectorColumnWidth(min: 300, ideal: 340, max: 460)
+      }
+    #else
+      .onGeometryChange(for: Headroom.self) { Headroom(height: $0.size.height) } action: { headroom = $0 }
+      .adaptiveInspector(
+        "Inspector",
+        isPresented: Binding(
+          get: { inspectorPresented.wrappedValue },
+          // Never the saved choice: the system's inspector sets this off and on by itself as the
+          // window is resized.
+          set: {
+            if !$0, inspectorPlace != .beside { panels.showInspector(false, inspectorPlace, saved: &inspectorShown) }
+          }),
+        becameCompact: {
+          panels.inspectorOverCanvas = false
+          panels.inspectorOverLayout = false
+        }
+      ) {
+        InspectorView()
+          .inspectorColumnWidth(min: 300, ideal: 340, max: 460)
+      }
+    #endif
     #if DEBUG
       // The inspector a narrow iPad window starts without.
       .debugPresents("inspector", inspectorPresented)
