@@ -107,8 +107,10 @@ struct ContentView: View {
         }
         .tag(section)
       }
+      #if os(macOS)
       .navigationSplitViewColumnWidth(min: 160, ideal: 180)
-      #if os(iOS)
+      #else
+      .navigationSplitViewColumnWidth(min: 210, ideal: 210)
         // iPad has no Settings window: Settings is a sheet from the sidebar.
         .toolbar {
           ToolbarItem {
