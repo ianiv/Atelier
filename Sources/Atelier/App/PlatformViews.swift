@@ -323,7 +323,10 @@ private struct PanelInspector<Panel: View>: ViewModifier {
       let isNarrow = narrow || sizeClass == .compact
       // Read here, in the body, rather than in the getter, so a change redraws the view.
       let presented = measured && (isNarrow ? shownWhileNarrow : shown)
-      let isPresented = Binding(get: { presented }, set: { if isNarrow { shownWhileNarrow = $0 } else { shown = $0 } })
+      let isPresented = Binding(
+        get: { presented },
+        // Judged as it's set: `debugPresents` keeps the binding from before the width was measured.
+        set: { if narrow || sizeClass == .compact { shownWhileNarrow = $0 } else { shown = $0 } })
       // In a regular-width window the system's inspector would cover the screen and dim it where the
       // two don't fit at the inspector's own width, and what the panel changes couldn't be judged.
       let hasOwnColumn = isNarrow && sizeClass != .compact
