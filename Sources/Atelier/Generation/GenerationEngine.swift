@@ -163,15 +163,17 @@ actor GenerationEngine {
   private var waiting: [CheckedContinuation<Void, Never>] = []
 
   private func waitForTurn() async {
-    guard isRunning else {
+    if isRunning {
+      await withCheckedContinuation { waiting.append($0) }
+    } else {
       isRunning = true
-      return
     }
-    await withCheckedContinuation { waiting.append($0) }
+    await CompiledPipelines.shared.open()
   }
 
   /// Hands the engine to the next waiting run, if any.
   private func endTurn() {
+    CompiledPipelines.shared.saveNew()
     if waiting.isEmpty {
       isRunning = false
     } else {

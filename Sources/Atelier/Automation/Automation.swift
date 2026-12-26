@@ -39,6 +39,10 @@ import SwiftUI
 /// `--lora` adds LoRAs from the models folder; whether they merge follows Settings ▸ Merge LoRA,
 /// which a launch argument such as `-performance.merge_lora 0` overrides for one run.
 ///
+/// `--pipeline-cache DIR` keeps the compiled Metal pipelines (`CompiledPipelines`) in that temporary
+/// folder, to compare a first run with a later one, and `--pipeline-cache off` runs without them;
+/// by default a scripted run starts with none and discards its own.
+///
 /// `--show history` opens that sidebar section at launch. `--project NAME` saves to (and reads
 /// history from) that project instead of the user's current one.
 ///
