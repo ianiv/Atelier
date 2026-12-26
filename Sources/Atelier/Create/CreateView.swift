@@ -2,18 +2,77 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Create's side panels in an iPad window: the choices saved for every window, and what this one
+/// makes of them, by its size and what's been opened in it. Built for the Mac too, where its tests run.
+nonisolated struct CreatePanels: Equatable {
+  /// Where the inspector goes.
+  enum InspectorPlace {
+    /// Beside the canvas, as the saved choice has it.
+    case beside
+    /// Over a canvas too narrow to share the window, closed until it's opened there.
+    case overCanvas
+    /// Over the room the layout editor left the canvas, closed until it's opened there.
+    case overLayout
+  }
+
+  var inspectorOverCanvas = false
+  var inspectorOverLayout = false
+  /// The moodboard would cover much of the canvas, so it's closed until it's opened here.
+  var moodboardStartsClosed = false
+  /// Open or closed as last set in this window, which holds however the window changes; nil until
+  /// it's set.
+  private(set) var moodboard: Bool?
+
+  func showsInspector(_ place: InspectorPlace, saved: Bool) -> Bool {
+    switch place {
+    case .beside: saved
+    case .overCanvas: inspectorOverCanvas
+    case .overLayout: inspectorOverLayout
+    }
+  }
+
+  mutating func showInspector(_ shown: Bool, _ place: InspectorPlace, saved: inout Bool) {
+    switch place {
+    case .beside: saved = shown
+    case .overCanvas: inspectorOverCanvas = shown
+    case .overLayout: inspectorOverLayout = shown
+    }
+  }
+
+  func showsMoodboard(saved: Bool) -> Bool {
+    moodboard ?? (saved && !moodboardStartsClosed)
+  }
+
+  mutating func showMoodboard(_ shown: Bool, saved: inout Bool) {
+    moodboard = shown
+    // Opened or closed over a narrow canvas says nothing about a wide one.
+    if !moodboardStartsClosed { saved = shown }
+  }
+
+  /// Whether the sidebar and the inspector, where there's room for them, leave the canvas under
+  /// 700 points. Judged by the window alone, so opening and closing those doesn't move the moodboard.
+  static func moodboardStartsClosed(windowWidth: CGFloat, inspectorMinimumWidth: CGFloat) -> Bool {
+    let sidebar: CGFloat = 180, inspector: CGFloat = 340
+    return (windowWidth < inspectorMinimumWidth ? windowWidth : windowWidth - sidebar - inspector) < 700
+  }
+}
+
+extension FocusedValues {
+  /// Create's panels as the window shows them, for the View menu.
+  @Entry var createInspectorShown: Binding<Bool>?
+  @Entry var createMoodboardShown: Binding<Bool>?
+}
+
 struct CreateView: View {
   @Environment(CreateModel.self) private var model
   @AppStorage("inspectorShown", store: RunDefaults.store) private var inspectorShown = true
+  @AppStorage("moodboardShown", store: RunDefaults.store) private var moodboardShown = true
   #if os(iOS)
     /// What the window has room for; nil until it's measured.
     @State private var room: Room?
-    @State private var shownWhileNarrow = false
-    /// The inspector was opened beside the layout editor, over the canvas's room.
-    @State private var shownWithLayout = false
-    /// Too narrow a canvas for the moodboard column to start open over it.
-    @State private var canvasIsNarrow = false
-    @State private var moodboardChoice: Bool?
+    @State private var panels = CreatePanels()
+    /// The prompt box's heights the composer has room for.
+    @State private var promptLimits = PromptSplitter.lines
 
     private nonisolated struct Room: Equatable {
       /// Too narrow for the canvas beside the inspector.
@@ -28,17 +87,25 @@ struct CreateView: View {
       /// How many lines of prompt leave the canvas about 160 points, with the composer's controls
       /// beside the prompt. At most the splitter's own limit.
       let promptLines: Int
+      let moodboardStartsClosed: Bool
 
-      init(_ size: CGSize) {
+      init(_ proxy: GeometryProxy) {
+        let size = proxy.size
         narrow = size.width < iPadInspectorMinimumWidth
         layoutCrowdsInspector = size.width - LayoutPanel.width - 340 < 400
         short = size.height < 450
         tight = size.height < 560
         promptLines = min(max(Int((size.height - 320) / 22), 1), PromptSplitter.lines.upperBound)
+        // The screen ends where the window does, whatever is beside it.
+        moodboardStartsClosed = CreatePanels.moodboardStartsClosed(
+          windowWidth: proxy.frame(in: .global).maxX, inspectorMinimumWidth: iPadInspectorMinimumWidth)
       }
     }
 
-    private var layoutCrowdsInspector: Bool { model.layout != nil && room?.layoutCrowdsInspector == true }
+    private var inspectorPlace: CreatePanels.InspectorPlace {
+      if model.layout != nil, room?.layoutCrowdsInspector == true { return .overLayout }
+      return room?.narrow == true ? .overCanvas : .beside
+    }
   #endif
 
   /// Whether the inspector shows: the saved choice, or in a narrow iPad window, only once opened.
@@ -47,20 +114,21 @@ struct CreateView: View {
       // Read here, in the body, rather than in the getter, so a change redraws the view.
       // Closed until the width is known: an inspector opened over the canvas in the first layout
       // pass stays open even when the binding turns false right after.
-      let presented = room != nil && (layoutCrowdsInspector ? shownWithLayout : room?.narrow == true ? shownWhileNarrow : inspectorShown)
-      return Binding(
-        get: { presented },
-        set: {
-          if layoutCrowdsInspector {
-            shownWithLayout = $0
-          } else if room?.narrow == true {
-            shownWhileNarrow = $0
-          } else {
-            inspectorShown = $0
-          }
-        })
+      let presented = room != nil && panels.showsInspector(inspectorPlace, saved: inspectorShown)
+      return Binding(get: { presented }, set: { panels.showInspector($0, inspectorPlace, saved: &inspectorShown) })
     #else
       $inspectorShown
+    #endif
+  }
+
+  /// Whether the moodboard column is open: the saved choice, or over a narrow iPad canvas, only once
+  /// opened.
+  private var moodboardOpen: Binding<Bool> {
+    #if os(iOS)
+      let open = panels.showsMoodboard(saved: moodboardShown)
+      return Binding(get: { open }, set: { panels.showMoodboard($0, saved: &moodboardShown) })
+    #else
+      $moodboardShown
     #endif
   }
 
@@ -72,7 +140,7 @@ struct CreateView: View {
     @Bindable var model = model
     #if os(iOS)
       // Read here rather than in the overlay's closure, whose reads don't redraw it.
-      let narrowCanvas = canvasIsNarrow, moodboard = showsMoodboard
+      let moodboardOpen = moodboardOpen, moodboard = showsMoodboard
     #endif
     HStack(spacing: 0) {
       if model.layout != nil {
@@ -82,17 +150,16 @@ struct CreateView: View {
       CanvasView()
       #if os(macOS)
         .overlay(alignment: .topTrailing) {
-          if showsMoodboard { MoodboardColumn().padding(12) }
+          if showsMoodboard { MoodboardColumn(shown: moodboardOpen).padding(12) }
         }
       #else
         .overlayPreferenceValue(ToolBarHeight.self, alignment: .topTrailing) { toolBarHeight in
           if moodboard {
-            MoodboardColumn(canvasIsNarrow: narrowCanvas, choice: $moodboardChoice)
+            MoodboardColumn(shown: moodboardOpen)
               .padding(12)
               .padding(.bottom, toolBarHeight)
           }
         }
-        .onGeometryChange(for: Bool.self) { $0.size.width < 700 } action: { canvasIsNarrow = $0 }
       #endif
     }
     // A safe-area bar rather than a stacked view: the canvas runs underneath it and the system
@@ -105,11 +172,12 @@ struct CreateView: View {
           StatusBar()
           PromptComposer()
         #else
-          let lines = room?.promptLines ?? PromptSplitter.lines.upperBound
-          PromptSplitter(most: lines)
+          PromptSplitter(limits: promptLimits)
           if room?.short != true { RecentStrip() }
           StatusBar()
-          PromptComposer(mostLines: lines, isShort: room?.tight == true)
+          PromptComposer(
+            mostLines: room?.promptLines ?? PromptSplitter.lines.upperBound, isShort: room?.tight == true,
+            lineLimits: $promptLimits)
         #endif
       }
     }
@@ -131,7 +199,7 @@ struct CreateView: View {
           model.moodboard.add(image)
         }
         #if os(iOS)
-          moodboardChoice = true
+          moodboardOpen.wrappedValue = true
         #endif
       }
     #endif
@@ -139,21 +207,17 @@ struct CreateView: View {
       // In a window too narrow for the canvas beside the inspector, the inspector would cover the
       // canvas: it starts hidden there (the toolbar button still opens it), and the window's
       // saved choice applies again once it's wider.
-      .onGeometryChange(for: Room.self) { Room($0.size) } action: { new in
-        if new.narrow != room?.narrow { shownWhileNarrow = false }
-        if new.layoutCrowdsInspector != room?.layoutCrowdsInspector { shownWithLayout = false }
+      .onGeometryChange(for: Room.self) { Room($0) } action: { new in
+        if new.narrow != room?.narrow { panels.inspectorOverCanvas = false }
+        if new.layoutCrowdsInspector != room?.layoutCrowdsInspector { panels.inspectorOverLayout = false }
+        panels.moodboardStartsClosed = new.moodboardStartsClosed
         room = new
       }
       // Each time the layout editor opens or closes, the inspector starts over: out of the
       // editor's way, then as it was before.
-      .onChange(of: model.layout != nil) { shownWithLayout = false }
-      .onChange(of: inspectorShown) {
-        if layoutCrowdsInspector {
-          shownWithLayout = inspectorShown
-        } else if room?.narrow == true {
-          shownWhileNarrow = inspectorShown
-        }
-      }
+      .onChange(of: model.layout != nil) { panels.inspectorOverLayout = false }
+      .focusedSceneValue(\.createInspectorShown, inspectorPresented)
+      .focusedSceneValue(\.createMoodboardShown, moodboardOpen)
     #endif
       // A plain toolbar, not a customizable `.toolbar(id:)`: AppKit crashes ("NSToolbarItemViewer's
       // min/max size is nan") switching between a customizable toolbar and the other sections'
@@ -1638,10 +1702,23 @@ struct LiveThumbnail: View {
 struct PromptSplitter: View {
   static let linesKey = "promptLines"
   nonisolated static let lines = 1...30
-  /// The most lines the window has room for.
-  var most = lines.upperBound
+  /// The heights the prompt box can show here.
+  var limits = lines
   @AppStorage(linesKey, store: RunDefaults.store) private var promptLines = 3
   @State private var startLines: Int?
+
+  private var shownLines: Int { Self.clamped(promptLines, to: limits) }
+
+  nonisolated static func clamped(_ lines: Int, to limits: ClosedRange<Int>) -> Int {
+    min(max(lines, limits.lowerBound), limits.upperBound)
+  }
+
+  /// Keeps `lines` only when the box changes with it: the saved height may be one that only larger
+  /// windows have room for.
+  private func resize(to lines: Int) {
+    let lines = Self.clamped(lines, to: limits)
+    if lines != shownLines { promptLines = lines }
+  }
 
   var body: some View {
     Capsule()
@@ -1654,15 +1731,14 @@ struct PromptSplitter: View {
       .gesture(
         DragGesture(minimumDistance: 1, coordinateSpace: .global)
           .onChanged { value in
-            let start = startLines ?? min(promptLines, most)
+            let start = startLines ?? shownLines
             startLines = start
             // About one body-text line per 16 pt dragged; up makes the box taller.
-            let lines = start + Int((-value.translation.height / 16).rounded())
-            promptLines = min(max(lines, Self.lines.lowerBound), most)
+            resize(to: start + Int((-value.translation.height / 16).rounded()))
           }
           .onEnded { _ in startLines = nil }
       )
-      .onTapGesture(count: 2) { promptLines = 3 }
+      .onTapGesture(count: 2) { resize(to: 3) }
       .help("Drag to resize the prompt box. Double-click for the default size.")
   }
 }
@@ -1848,6 +1924,8 @@ struct PromptComposer: View {
     var mostLines = PromptSplitter.lines.upperBound
     /// Little height for the canvas: the controls are smaller.
     var isShort = false
+    /// Set to the heights the prompt box can show, for the splitter.
+    @Binding var lineLimits: ClosedRange<Int>
   #endif
   @Environment(CreateModel.self) private var model
   /// For a Select selection Generate adds to the mask first (one undo step).
@@ -1881,11 +1959,19 @@ struct PromptComposer: View {
     #if os(macOS)
       promptLines
     #else
-      // Beside the prompt, the controls' two rows are four lines tall (three when smaller); under
-      // it, they take the height of about seven more.
-      fit == .under ? min(promptLines, max(mostLines - 7, 1)) : max(min(promptLines, mostLines), isTight ? 3 : 4)
+      PromptSplitter.clamped(promptLines, to: shownLimits)
     #endif
   }
+
+  #if os(iOS)
+    /// Beside the prompt, the controls' two rows are four lines tall (three when smaller); under
+    /// it, they take the height of about seven more.
+    private var shownLimits: ClosedRange<Int> {
+      if fit == .under { return 1...max(mostLines - 7, 1) }
+      let least = isTight ? 3 : 4
+      return least...max(mostLines, least)
+    }
+  #endif
 
   var body: some View {
     @Bindable var model = model
@@ -1939,6 +2025,7 @@ struct PromptComposer: View {
         fit = $0
       }
       .onGeometryChange(for: Bool.self) { $0.size.width < 380 } action: { isTiny = $0 }
+      .onChange(of: shownLimits, initial: true) { lineLimits = shownLimits }
     #endif
   }
 
