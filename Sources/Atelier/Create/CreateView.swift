@@ -15,6 +15,9 @@ nonisolated struct CreatePanels: Equatable {
     case overLayout
   }
 
+  /// Still beside the canvas though the saved choice is closed: it was open as the sidebar was
+  /// hidden.
+  var inspectorHeldBeside = false
   var inspectorOverCanvas = false
   var inspectorOverLayout = false
   /// The moodboard would cover much of the canvas, so it's closed until it's opened here.
@@ -25,7 +28,7 @@ nonisolated struct CreatePanels: Equatable {
 
   func showsInspector(_ place: InspectorPlace, saved: Bool) -> Bool {
     switch place {
-    case .beside: saved
+    case .beside: saved || inspectorHeldBeside
     case .overCanvas: inspectorOverCanvas
     case .overLayout: inspectorOverLayout
     }
@@ -33,9 +36,20 @@ nonisolated struct CreatePanels: Equatable {
 
   mutating func showInspector(_ shown: Bool, _ place: InspectorPlace, saved: inout Bool) {
     switch place {
-    case .beside: saved = shown
+    case .beside:
+      saved = shown
+      inspectorHeldBeside = false
     case .overCanvas: inspectorOverCanvas = shown
     case .overLayout: inspectorOverLayout = shown
+    }
+  }
+
+  /// Opens it at `place` for now, leaving the saved choice.
+  mutating func holdInspector(_ place: InspectorPlace) {
+    switch place {
+    case .beside: inspectorHeldBeside = true
+    case .overCanvas: inspectorOverCanvas = true
+    case .overLayout: inspectorOverLayout = true
     }
   }
 
@@ -70,25 +84,23 @@ struct CreateView: View {
   #if os(iOS)
     /// What the window has room for; nil until it's measured.
     @State private var room: Room?
+    @State private var windowWidth: CGFloat?
     @State private var panels = CreatePanels()
     @Environment(\.horizontalSizeClass) private var sizeClass
     /// The prompt box's heights the composer has room for.
     @State private var promptLimits = PromptSplitter.lines
 
     private nonisolated struct Room: Equatable {
-      /// Too narrow for the canvas beside the inspector.
-      let narrow: Bool
+      let panel: PanelRoom
       /// The layout editor and the inspector together would leave the canvas under about 400 points.
       let layoutCrowdsInspector: Bool
       let moodboardStartsClosed: Bool
 
-      init(_ proxy: GeometryProxy) {
-        let width = proxy.size.width
-        narrow = width < iPadInspectorMinimumWidth
+      init(width: CGFloat, windowWidth: CGFloat) {
+        panel = PanelRoom(screenWidth: width)
         layoutCrowdsInspector = width - LayoutPanel.width - 340 < 400
-        // The screen ends where the window does, whatever is beside it.
         moodboardStartsClosed = CreatePanels.moodboardStartsClosed(
-          windowWidth: proxy.frame(in: .global).maxX, inspectorMinimumWidth: iPadInspectorMinimumWidth)
+          windowWidth: windowWidth, inspectorMinimumWidth: iPadInspectorMinimumWidth)
       }
     }
 
@@ -113,10 +125,12 @@ struct CreateView: View {
       }
     }
 
-    private var inspectorPlace: CreatePanels.InspectorPlace {
+    private var inspectorPlace: CreatePanels.InspectorPlace { inspectorPlace(in: room) }
+
+    private func inspectorPlace(in room: Room?) -> CreatePanels.InspectorPlace {
       if model.layout != nil, room?.layoutCrowdsInspector == true { return .overLayout }
       // The size class changes before the room is measured.
-      return room?.narrow == true || sizeClass == .compact ? .overCanvas : .beside
+      return (room?.panel ?? .wide) != .wide || sizeClass == .compact ? .overCanvas : .beside
     }
   #endif
 
@@ -209,6 +223,7 @@ struct CreateView: View {
           set: {
             if !$0, inspectorPlace != .beside { panels.showInspector(false, inspectorPlace, saved: &inspectorShown) }
           }),
+        isUnder: room?.panel == .under || sizeClass == .compact,
         becameCompact: {
           panels.inspectorOverCanvas = false
           panels.inspectorOverLayout = false
@@ -237,9 +252,16 @@ struct CreateView: View {
       // In a window too narrow for the canvas beside the inspector, the inspector would cover the
       // canvas: it starts hidden there (the toolbar button still opens it), and the window's
       // saved choice applies again once it's wider.
-      .onGeometryChange(for: Room.self) { Room($0) } action: { new in
-        if new.narrow != room?.narrow { panels.inspectorOverCanvas = false }
+      .onPanelRoomChange(windowWidth: $windowWidth) { width, newWindowWidth, windowResized in
+        let new = Room(width: width, windowWidth: newWindowWidth)
+        guard new != room else { return }
+        let staysOpen = room != nil && !windowResized && panels.showsInspector(inspectorPlace, saved: inspectorShown)
+        if (new.panel == .wide) != (room?.panel == .wide) {
+          panels.inspectorOverCanvas = false
+          panels.inspectorHeldBeside = false
+        }
         if new.layoutCrowdsInspector != room?.layoutCrowdsInspector { panels.inspectorOverLayout = false }
+        if staysOpen { panels.holdInspector(inspectorPlace(in: new)) }
         panels.moodboardStartsClosed = new.moodboardStartsClosed
         room = new
       }

@@ -192,6 +192,30 @@ struct CreatePanelsTests {
     #expect(!panels.showsInspector(.beside, saved: saved))
   }
 
+  @Test func inspectorHeldBesideTheCanvasLeavesTheSavedChoice() {
+    var panels = CreatePanels()
+    var saved = false
+    panels.holdInspector(.beside)
+    #expect(panels.showsInspector(.beside, saved: saved))
+    #expect(!saved)
+    panels.showInspector(false, .beside, saved: &saved)
+    #expect(!panels.showsInspector(.beside, saved: saved))
+  }
+
+  @Test(arguments: [(450, PanelRoom.under), (549, .under), (639, .under), (640, .narrow), (799, .narrow), (800, .wide)])
+  func panelRoomByScreenWidth(width: Int, room: PanelRoom) {
+    #expect(PanelRoom(screenWidth: CGFloat(width)) == room)
+  }
+
+  @Test func sidebarMovesAnOpenPanelAndAResizeStartsOver() {
+    #expect(PanelRoom.staysOpen(from: .wide, to: .under, windowResized: false))
+    #expect(PanelRoom.staysOpen(from: .under, to: .wide, windowResized: false))
+    #expect(!PanelRoom.staysOpen(from: .wide, to: .narrow, windowResized: true))
+    #expect(!PanelRoom.staysOpen(from: .under, to: .wide, windowResized: true))
+    #expect(PanelRoom.staysOpen(from: .narrow, to: .under, windowResized: true))
+    #expect(!PanelRoom.staysOpen(from: nil, to: .narrow, windowResized: true))
+  }
+
   @Test func promptHeightStaysWithinItsLimits() {
     #expect(PromptSplitter.clamped(10, to: 4...6) == 6)
     #expect(PromptSplitter.clamped(3, to: 4...6) == 4)

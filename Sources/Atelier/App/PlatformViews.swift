@@ -223,10 +223,36 @@ enum ToolPointer {
 /// Mac too, where `CreatePanels`'s tests run.
 nonisolated let iPadSidebarWidth: CGFloat = 210
 
+/// The narrowest iPad screen that fits beside its inspector; narrower, the inspector would cover it.
+nonisolated let iPadInspectorMinimumWidth: CGFloat = 800
+
+/// The room an iPad screen has for its side panel: by the screen's own width, since the sidebar may
+/// be beside it. Declared for the Mac too, where its tests run.
+nonisolated enum PanelRoom: Equatable {
+  /// For the system's inspector beside the screen, as the saved choice has it.
+  case wide
+  /// For a narrower column, or an inspector over the screen.
+  case narrow
+  /// For neither: the panel goes under the screen.
+  case under
+
+  init(screenWidth: CGFloat) {
+    self = screenWidth >= iPadInspectorMinimumWidth ? .wide : screenWidth >= 640 ? .narrow : .under
+  }
+
+  /// Whether an open panel is still open as the room goes from `old` to `new`. A window resized
+  /// between wide and narrower starts over, with the saved choice or closed; showing or hiding the
+  /// sidebar only moves the panel.
+  static func staysOpen(from old: PanelRoom?, to new: PanelRoom, windowResized: Bool) -> Bool {
+    guard let old else { return false }
+    return !windowResized || (old != .wide && new != .wide)
+  }
+}
+
 extension View {
   /// A screen's detail pane, beside its list. Always shown on the Mac and in wide iPad windows;
-  /// in a narrower iPad window it opens when you pick something (over the list, or under it in
-  /// compact width), and closing it clears the selection. `picks` counts the taps that pick, for
+  /// in a narrower iPad window it opens when you pick something (over the list, or under it where
+  /// there's too little room), and closing it clears the selection. `picks` counts the taps that pick, for
   /// one on what's still selected after a resize closed its details.
   func detailInspector<Selection: Equatable, Detail: View>(
     selection: Selection, picks: Int = 0, isEmpty: Bool, clearSelection: @escaping () -> Void,
@@ -258,7 +284,8 @@ private struct DetailInspector<Selection: Equatable, Detail: View>: ViewModifier
   #if os(iOS)
     /// Nil until measured: an inspector opened over the screen in the first layout pass stays open
     /// even when the binding turns false right after.
-    @State private var wide: Bool?
+    @State private var room: PanelRoom?
+    @State private var windowWidth: CGFloat?
     @State private var opened = false
     @Environment(\.horizontalSizeClass) private var sizeClass
   #endif
@@ -268,25 +295,29 @@ private struct DetailInspector<Selection: Equatable, Detail: View>: ViewModifier
       content.inspector(isPresented: .constant(true)) { detail }
     #else
       // The size class changes before the width is measured.
-      let beside = wide == true && sizeClass != .compact
+      let beside = room == .wide && sizeClass != .compact
       content
         .adaptiveInspector(
           "Details",
           isPresented: Binding(
             get: { beside || opened },
             set: { shown in
-              guard wide == false else { return }
+              guard let room, room != .wide else { return }
               opened = shown
               if !shown { clearSelection() }
             }),
+          isUnder: room == .under || sizeClass == .compact,
           becameCompact: { opened = false }
         ) {
           detail
         }
         // Measured outside the inspector, so showing it doesn't change the answer.
-        .onGeometryChange(for: Bool.self) { $0.size.width >= iPadInspectorMinimumWidth } action: {
-          wide = $0
-          opened = false
+        .onPanelRoomChange(windowWidth: $windowWidth) { width, _, windowResized in
+          let new = PanelRoom(screenWidth: width)
+          guard new != room else { return }
+          let isOpen = room == .wide || opened
+          opened = isOpen && !isEmpty && PanelRoom.staysOpen(from: room, to: new, windowResized: windowResized)
+          room = new
         }
         // Picking something opens it; a selection already there when the screen appears doesn't.
         .onChange(of: selection) { opened = !isEmpty }
@@ -300,10 +331,12 @@ private struct PanelInspector<Panel: View>: ViewModifier {
   let panel: Panel
   #if os(iOS)
     @AppStorage private var shown: Bool
-    @State private var narrow = false
-    @State private var shownWhileNarrow = false
-    /// The panel stays closed until the width is known, as `DetailInspector`'s does.
-    @State private var measured = false
+    /// Nil until measured; the panel stays closed until then, as `DetailInspector`'s does.
+    @State private var room: PanelRoom?
+    @State private var windowWidth: CGFloat?
+    /// Open whatever the saved choice: opened in a narrow window, or open as the sidebar was shown
+    /// or hidden.
+    @State private var opened = false
     @Environment(\.horizontalSizeClass) private var sizeClass
   #endif
 
@@ -320,16 +353,21 @@ private struct PanelInspector<Panel: View>: ViewModifier {
       content.inspector(isPresented: .constant(true)) { panel }
     #else
       // The size class changes before the width is measured.
-      let isNarrow = narrow || sizeClass == .compact
+      let isUnder = room == .under || sizeClass == .compact
+      let isWide = room == .wide && !isUnder
       // Read here, in the body, rather than in the getter, so a change redraws the view.
-      let presented = measured && (isNarrow ? shownWhileNarrow : shown)
+      let presented = room != nil && (opened || (isWide && shown))
       let isPresented = Binding(
         get: { presented },
         // Judged as it's set: `debugPresents` keeps the binding from before the width was measured.
-        set: { if narrow || sizeClass == .compact { shownWhileNarrow = $0 } else { shown = $0 } })
+        set: {
+          let savesChoice = room == .wide && sizeClass != .compact
+          if savesChoice { shown = $0 }
+          opened = $0 && !savesChoice
+        })
       // In a regular-width window the system's inspector would cover the screen and dim it where the
       // two don't fit at the inspector's own width, and what the panel changes couldn't be judged.
-      let hasOwnColumn = isNarrow && sizeClass != .compact
+      let hasOwnColumn = !isWide && !isUnder
       HStack(spacing: 0) {
         content
         if presented, hasOwnColumn {
@@ -341,18 +379,21 @@ private struct PanelInspector<Panel: View>: ViewModifier {
           title,
           isPresented: Binding(
             get: { presented && !hasOwnColumn },
-            // Never the saved choice: the system's inspector sets this off and on by itself as the
-            // window is resized.
-            set: { if !$0, !hasOwnColumn { shownWhileNarrow = false } }),
+            // Only Done: the system's inspector sets this off and on by itself as the window is
+            // resized.
+            set: { if !$0, isUnder { opened = false } }),
+          isUnder: isUnder,
           isElsewhere: hasOwnColumn,
-          becameCompact: { shownWhileNarrow = false }
+          becameCompact: { opened = false }
         ) {
           panel
         }
-        .onGeometryChange(for: Bool.self) { $0.size.width < iPadInspectorMinimumWidth } action: {
-          narrow = $0
-          shownWhileNarrow = false
-          measured = true
+        .onPanelRoomChange(windowWidth: $windowWidth) { width, _, windowResized in
+          let new = PanelRoom(screenWidth: width)
+          guard new != room else { return }
+          let isOpen = opened || (room == .wide && shown)
+          opened = isOpen && PanelRoom.staysOpen(from: room, to: new, windowResized: windowResized)
+          room = new
         }
         .toolbar {
           ToolbarSpacer(.fixed, placement: .primaryAction)
@@ -371,21 +412,37 @@ private struct PanelInspector<Panel: View>: ViewModifier {
 
 #if os(iOS)
   extension View {
-    /// An inspector, or in a compact window a panel at the bottom of the screen, laid out with it
-    /// rather than presented: iPadOS shows an inspector there as a sheet, over which neither the
-    /// screen's own sheets and dialogs nor the window's Open and Save panels can open.
+    /// An inspector, or where the screen is too narrow (`isUnder`) a panel at its bottom, laid out
+    /// with it rather than presented: in a compact window iPadOS shows an inspector as a sheet, over
+    /// which neither the screen's own sheets and dialogs nor the window's Open and Save panels can
+    /// open.
     ///
     /// `isElsewhere` leaves `panel` out while the caller shows it in a place of its own, so there's
     /// only ever one to present its sheets and popovers. `becameCompact` closes the panel as the
     /// window becomes compact, where what stood beside the screen would take half of it.
     func adaptiveInspector<Panel: View>(
-      _ title: String, isPresented: Binding<Bool>, isElsewhere: Bool = false, becameCompact: @escaping () -> Void,
+      _ title: String, isPresented: Binding<Bool>, isUnder: Bool, isElsewhere: Bool = false,
+      becameCompact: @escaping () -> Void,
       @ViewBuilder panel: () -> Panel
     ) -> some View {
       modifier(
         AdaptiveInspector(
-          title: title, isPresented: isPresented, isElsewhere: isElsewhere, becameCompact: becameCompact,
-          panel: panel()))
+          title: title, isPresented: isPresented, isUnder: isUnder, isElsewhere: isElsewhere,
+          becameCompact: becameCompact, panel: panel()))
+    }
+
+    /// Calls `action` with the screen's width and its window's, and whether the window was resized
+    /// rather than its sidebar shown or hidden. `windowWidth` is the caller's to keep.
+    func onPanelRoomChange(
+      windowWidth: Binding<CGFloat?>,
+      _ action: @escaping (_ width: CGFloat, _ windowWidth: CGFloat, _ windowResized: Bool) -> Void
+    ) -> some View {
+      // The screen ends where the window does, whatever is beside it.
+      onGeometryChange(for: [CGFloat].self) { [$0.size.width, $0.frame(in: .global).maxX] } action: { measured in
+        let resized = windowWidth.wrappedValue.map { abs($0 - measured[1]) > 0.25 } ?? true
+        windowWidth.wrappedValue = measured[1]
+        action(measured[0], measured[1], resized)
+      }
     }
 
     /// A bar over a sheet's content with a Done button. Not a toolbar, which needs a
@@ -405,6 +462,7 @@ private struct PanelInspector<Panel: View>: ViewModifier {
   private struct AdaptiveInspector<Panel: View>: ViewModifier {
     let title: String
     @Binding var isPresented: Bool
+    let isUnder: Bool
     let isElsewhere: Bool
     let becameCompact: () -> Void
     let panel: Panel
@@ -419,7 +477,7 @@ private struct PanelInspector<Panel: View>: ViewModifier {
 
     func body(content: Content) -> some View {
       let compact = sizeClass == .compact
-      let shown = compact && isCompact == true && isPresented
+      let shown = isUnder && isPresented && (!compact || isCompact == true)
       let keyboard = max(height - heightOverKeyboard, 0)
       // Half of a short window is too little for either, and so is what the keyboard leaves of half.
       let covers = height < 600 || (isEditing && keyboard > 0)
@@ -447,10 +505,13 @@ private struct PanelInspector<Panel: View>: ViewModifier {
           .ignoresSafeArea(.keyboard, edges: covers ? [] : .bottom)
         }
       }
+      // Takes the width it's given, however wide the screen would rather be, so that's what the
+      // callers measure.
+      .frame(minWidth: 0, maxWidth: .infinity)
       .environment(\.horizontalSizeClass, sizeClass)
       // Not a binding with closures of its own: `inspector` updates without end given one here.
-      .inspector(isPresented: compact ? .constant(false) : $isPresented) {
-        if !compact, !isElsewhere { panel }
+      .inspector(isPresented: isUnder ? .constant(false) : $isPresented) {
+        if !isUnder, !isElsewhere { panel }
       }
       // Never compact to the inspector: one that's open as the window becomes compact turns into a
       // sheet before it's told to close, and stays up.
@@ -557,12 +618,6 @@ let inspectorPopoverEdge: Edge? = {
     nil
   #endif
 }()
-
-#if os(iOS)
-  /// The narrowest iPad window area that fits a screen beside its inspector; narrower, the
-  /// inspector would cover the screen.
-  nonisolated let iPadInspectorMinimumWidth: CGFloat = 800
-#endif
 
 #if !(os(iOS) && DEBUG)
   /// The window's content as it is; iPad debug builds can draw it at a set size instead
