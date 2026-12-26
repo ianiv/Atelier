@@ -141,6 +141,26 @@ extension View {
     #endif
   }
 
+  /// A text field on its own in a sheet: with the Mac's border; on iPad, where the default field is
+  /// drawn as plain text, with a rounded one.
+  func sheetFieldStyle() -> some View {
+    #if os(macOS)
+      self
+    #else
+      textFieldStyle(.roundedBorder)
+    #endif
+  }
+
+  /// A screen's title in the Mac's window. iPad's screens have none: the sidebar names them, and a
+  /// title there takes a row of its own under the toolbar.
+  func windowTitle(_ title: String) -> some View {
+    #if os(macOS)
+      navigationTitle(title)
+    #else
+      self
+    #endif
+  }
+
   /// A Settings path field's width: wide on the Mac; on iPad it takes what the row leaves, since
   /// a narrow window has no room for a fixed width.
   func settingsFieldWidth() -> some View {
@@ -211,6 +231,15 @@ extension View {
       DetailInspector(
         selection: selection, isEmpty: isEmpty, clearSelection: clearSelection, detail: detail()))
   }
+
+  /// A side panel a screen's work is done from (Edit's settings, the Video Editor's clips), which
+  /// follows no selection. Always shown on the Mac. On iPad a button at the end of the toolbar
+  /// shows and hides it: `rememberedAs` is the setting that keeps the choice, except in a narrow
+  /// window, where the panel starts hidden and leaves the screen less room, or in compact width
+  /// opens as a sheet under it.
+  func panelInspector<Panel: View>(rememberedAs key: String, @ViewBuilder panel: () -> Panel) -> some View {
+    modifier(PanelInspector(key: key, panel: panel()))
+  }
 }
 
 private struct DetailInspector<Selection: Equatable, Detail: View>: ViewModifier {
@@ -219,7 +248,9 @@ private struct DetailInspector<Selection: Equatable, Detail: View>: ViewModifier
   let clearSelection: () -> Void
   let detail: Detail
   #if os(iOS)
-    @State private var wide = true
+    /// Nil until measured: an inspector opened over the screen in the first layout pass stays open
+    /// even when the binding turns false right after.
+    @State private var wide: Bool?
     @State private var opened = false
   #endif
 
@@ -230,13 +261,18 @@ private struct DetailInspector<Selection: Equatable, Detail: View>: ViewModifier
       content
         .inspector(
           isPresented: Binding(
-            get: { wide || opened },
+            get: { wide == true || opened },
             set: { shown in
-              guard !wide else { return }
+              guard wide == false else { return }
               opened = shown
               if !shown { clearSelection() }
             })
-        ) { detail }
+        ) {
+          detail.inspectorSheet {
+            opened = false
+            clearSelection()
+          }
+        }
         // Measured outside the inspector, so showing it doesn't change the answer.
         .onGeometryChange(for: Bool.self) { $0.size.width >= iPadInspectorMinimumWidth } action: {
           wide = $0
@@ -247,6 +283,115 @@ private struct DetailInspector<Selection: Equatable, Detail: View>: ViewModifier
     #endif
   }
 }
+
+private struct PanelInspector<Panel: View>: ViewModifier {
+  let panel: Panel
+  #if os(iOS)
+    @AppStorage private var shown: Bool
+    @State private var narrow = false
+    @State private var shownWhileNarrow = false
+    /// The panel stays closed until the width is known, as `DetailInspector`'s does.
+    @State private var measured = false
+    @State private var windowHeight: CGFloat = 0
+    @Environment(\.horizontalSizeClass) private var sizeClass
+  #endif
+
+  init(key: String, panel: Panel) {
+    self.panel = panel
+    #if os(iOS)
+      _shown = AppStorage(wrappedValue: true, key, store: RunDefaults.store)
+    #endif
+  }
+
+  func body(content: Content) -> some View {
+    #if os(macOS)
+      content.inspector(isPresented: .constant(true)) { panel }
+    #else
+      // Read here, in the body, rather than in the getter, so a change redraws the view.
+      let presented = measured && (narrow ? shownWhileNarrow : shown)
+      let isPresented = Binding(get: { presented }, set: { if narrow { shownWhileNarrow = $0 } else { shown = $0 } })
+      // In a regular-width window the system's inspector would cover the screen and dim it where the
+      // two don't fit at the inspector's own width, and what the panel changes couldn't be judged.
+      let hasOwnColumn = narrow && sizeClass != .compact
+      HStack(spacing: 0) {
+        content
+          // Above the half-height sheet, which floats a little over half the window up. A short
+          // window leaves too little there: the sheet covers the bottom of the screen instead.
+          .padding(.bottom, presented && sizeClass == .compact && windowHeight >= 800 ? windowHeight * 0.53 : 0)
+        if presented, hasOwnColumn {
+          Divider()
+          panel.frame(width: 280)
+        }
+      }
+        .inspector(
+          isPresented: Binding(
+            get: { presented && !hasOwnColumn },
+            set: { if !hasOwnColumn { isPresented.wrappedValue = $0 } })
+        ) {
+          panel.inspectorSheet(besideScreen: true) { isPresented.wrappedValue = false }
+        }
+        .onGeometryChange(for: Bool.self) { $0.size.width < iPadInspectorMinimumWidth } action: {
+          narrow = $0
+          shownWhileNarrow = false
+          measured = true
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height + $0.safeAreaInsets.top + $0.safeAreaInsets.bottom } action: { windowHeight = $0 }
+        .toolbar {
+          ToolbarSpacer(.fixed, placement: .primaryAction)
+          ToolbarItem(placement: .primaryAction) {
+            Button("Inspector", systemImage: "sidebar.trailing") { isPresented.wrappedValue.toggle() }
+              .help(presented ? "Hide Inspector" : "Show Inspector")
+          }
+        }
+        // The panel, and what's opened from it, in the narrow windows that start without it.
+        .debugPresents("inspector", isPresented)
+        .debugPresents("editStepPicker", isPresented)
+        .debugPresents("profileName", isPresented)
+    #endif
+  }
+}
+
+#if os(iOS)
+  extension View {
+    /// An inspector's content for a compact window, where iPadOS shows the inspector as a sheet: a
+    /// bar with a Done button, and Open and Save panels of its own, as the window can't present
+    /// its own over a sheet. Anywhere else, the content as it is.
+    ///
+    /// With `besideScreen`, the sheet opens at half height with the screen above it in use, for
+    /// settings whose effect shows there.
+    func inspectorSheet(besideScreen: Bool = false, close: @escaping () -> Void) -> some View {
+      modifier(InspectorSheet(besideScreen: besideScreen, close: close))
+    }
+  }
+
+  private struct InspectorSheet: ViewModifier {
+    let besideScreen: Bool
+    let close: () -> Void
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @State private var fileDialogs = FileDialogs()
+
+    func body(content: Content) -> some View {
+      if sizeClass == .compact {
+        content
+          // Not a toolbar: an inspector's toolbar items go in the window's, sheet or not.
+          .safeAreaBar(edge: .top) {
+            Button("Done", action: close)
+              .fontWeight(.semibold)
+              .frame(maxWidth: .infinity, alignment: .trailing)
+              .padding(.horizontal, 20)
+              .padding(.top, 18)
+              .padding(.bottom, 8)
+          }
+          .environment(fileDialogs)
+          .fileDialogs(fileDialogs)
+          .presentationDetents(besideScreen ? [.medium, .large] : [.large])
+          .presentationBackgroundInteraction(besideScreen ? .enabled(upThrough: .medium) : .automatic)
+      } else {
+        content
+      }
+    }
+  }
+#endif
 
 extension View {
   /// Exposes something that only responds to a tap as one button to VoiceOver and Full Keyboard
