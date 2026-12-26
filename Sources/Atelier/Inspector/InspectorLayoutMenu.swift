@@ -83,7 +83,7 @@ struct CustomizeInspectorSheet: View {
       HStack {
         Text("Customize Inspector").font(.headline)
         Spacer()
-        TextField("Layout name", text: $name).frame(width: 200)
+        TextField("Layout name", text: $name).sheetFieldStyle().frame(width: 200)
       }
       .padding()
       Divider()

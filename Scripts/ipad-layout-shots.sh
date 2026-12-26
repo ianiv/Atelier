@@ -109,9 +109,11 @@ edit|Edit||edit
 edit-crop|Edit||edit=crop
 edit-heal|Edit||edit=heal
 edit-compare|Edit||edit,compare=sideBySide
+edit-inspector|Edit|inspector|edit
 editStepPicker|Edit|editStepPicker|edit
 profileName|Edit|profileName|edit
 timeline|Video Editor||timeline
+timeline-inspector|Video Editor|inspector|timeline
 timelineSettings|Video Editor|timelineSettings|timeline
 exportVideo|Video Editor|exportVideo|timeline
 models|Models||selectModels
@@ -142,7 +144,6 @@ while read -r size width height; do
     [ -n "$shot" ] || continue
     if [ -n "$SHOTS" ]; then case " $SHOTS " in *" $shot "*) ;; *) continue ;; esac fi
     xcrun simctl terminate "$DEVICE" "$BUNDLE" 2>/dev/null || true
-    xcrun simctl spawn "$DEVICE" defaults write "$BUNDLE" section "$section"
     # Start each shot with the inspector's default (shown), from the app's own preferences.
     prefs="$DATA/Library/Preferences/$BUNDLE.plist"
     [ -f "$prefs" ] && plutil -remove inspectorShown "$prefs" >/dev/null 2>&1 || true
@@ -154,7 +155,7 @@ while read -r size width height; do
     # Sample images in a project of their own (SampleData.swift) and every model in Models.
     # shellcheck disable=SC2086
     xcrun simctl launch "$DEVICE" "$BUNDLE" "${window[@]}" \
-      --project "Layout Sample" -AtelierSampleData YES -modelsFilter All -stylesGrid YES \
+      --project "Layout Sample" -section "$section" -AtelierSampleData YES -modelsFilter All -stylesGrid YES \
       -AtelierShow "${show:-none}" -AtelierStage "${stage:-}" $extra $EXTRA_ARGS >/dev/null
     sleep "${WAIT:-6}"
     xcrun simctl io "$DEVICE" screenshot "$OUT/$shot-$size.png" >/dev/null 2>&1

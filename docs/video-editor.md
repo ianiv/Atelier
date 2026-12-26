@@ -45,4 +45,4 @@ Deleting a video in History that's on a timeline takes it off the timeline too. 
 
 ## On iPad
 
-Everything above works on iPad. Touch and hold a clip or the viewer for its menu, and drag a clip's edge to trim it. **Export ▸ Save to Photos** saves the timeline to Photos, as it is.
+Everything above works on iPad. The last toolbar button shows and hides the list of clips; in a narrow window it starts hidden, and in a very narrow one it opens as a sheet under the track. Touch and hold a clip or the viewer for its menu, and drag a clip's edge to trim it. **Export ▸ Save to Photos** saves the timeline to Photos, as it is.

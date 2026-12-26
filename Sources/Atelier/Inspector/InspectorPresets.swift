@@ -227,7 +227,7 @@ struct SavePresetSheet: View {
     let candidates = candidates
     VStack(alignment: .leading, spacing: 12) {
       Text("Save Preset").font(.headline)
-      TextField("Name", text: $name)
+      TextField("Name", text: $name).sheetFieldStyle()
       Toggle("Only for \(model.selectedModelInfo?.name ?? "this model")", isOn: $forThisModel)
       Toggle("Use as this model's defaults", isOn: $makeDefault)
         .help("Applied whenever you switch to this model, and used by Reset.")
