@@ -854,6 +854,33 @@ extension Automation {
     for _ in 0..<100 where model.moodboard.items.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
     let back = await model.moodboard.items.first?.full?.stored()
     check(back?.record == full.record && back?.png == full.png, "a Moodboard entry brings the picture back at full size")
+
+    // A copy finished after its project was renamed and another opened.
+    let (gate, open) = AsyncStream.makeStream(of: Void.self)
+    let making = FullPicture(nil) {
+      for await _ in gate {}
+      return full
+    }
+    model.moodboard.removeAll()
+    model.moodboard.add(item.image, full: making)
+    await model.flushEntries()
+    let late = history.currentItem
+    let renamed = "\(projectName) renamed"
+    do {
+      _ = try await history.renameCurrent(to: renamed)
+      await history.open("\(projectName) other")
+      open.finish()
+      await history.fullPicturesLanded()
+      await history.open(renamed)
+      await history.reload()
+      var kept: [FullPicture.Record] = []
+      if let late { kept = await history.moodboard(of: late).map { Array($0.fullPictures.values) } ?? [] }
+      check(kept == [full.record], "a copy finished after its project was renamed and closed goes in the entry it's for")
+      _ = try await history.renameCurrent(to: projectName)
+    } catch {
+      open.finish()
+      check(false, "the project could be renamed and back: \(error.localizedDescription)")
+    }
     model.moodboard.removeAll()
     await model.flushEntries()
   }

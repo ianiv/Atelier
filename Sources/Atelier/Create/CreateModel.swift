@@ -5566,6 +5566,7 @@ extension CreateModel {
     }
     rememberCanvasMask()
     await flushEntries()
+    await history.fullPicturesLanded()
     // Compacting closes and reopens it: the next lookup finds the new one.
     pinnedProjects[history.project.name] = nil
     return try await history.compactCurrent()
@@ -5923,10 +5924,12 @@ extension CreateModel {
         && (current == input.parent || current == before || current == lastEntryKey)
       let parent = followsCurrent ? current : input.parent
       input.parent = parent
-      // Nor when something was picked or restored while it was being written.
+      // Nor when another step was picked or something restored while it was being written. A run's
+      // result saved meanwhile doesn't count: a Generate waiting for the entry has to follow it.
+      let picks = history.picks
       let becomesCurrent = { [weak self] () -> Bool in
         guard let self else { return false }
-        return followsCurrent && restoreCount == restores && history.currentTensorId == current
+        return followsCurrent && restoreCount == restores && (history.currentTensorId == current || history.picks == picks)
       }
       // Taken from the pending ones just before it's written, once its tensors are made (off the
       // main actor, which quitting may hold meanwhile): from then on quitting waits for this write.

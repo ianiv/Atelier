@@ -192,6 +192,8 @@ final class HistoryStore {
   private(set) var tree = ProjectTree()
   /// The current step's image; nil until the project loads (then the recorded or newest step).
   private(set) var currentTensorId: Int64?
+  /// How many times a step was picked (`setCurrent`), which a run's result becoming current isn't.
+  @ObservationIgnored private(set) var picks = 0
   /// Each generated step's nearest generated ancestor, and the reverse (newest first). Steps
   /// that aren't generated (Imported and Other inputs) aren't listed, so they collapse.
   private var visibleParents: [StepID: StepID] = [:]
@@ -234,6 +236,9 @@ final class HistoryStore {
   /// A rename has the current project closed and its files moving (`endMove`), and the reads waiting
   /// for it to be open again (`readThroughRename`).
   @ObservationIgnored private var isMoving = false
+  /// The renames made (`renameCurrent`), in order, for work begun before one to find its project by
+  /// (`CreateModel.following`).
+  @ObservationIgnored private var renames: [(old: String, new: String)] = []
   @ObservationIgnored private var moveWaiters: [CheckedContinuation<Void, Never>] = []
   /// The current project was renamed from the first name to the second, its files moved: what's
   /// queued for it follows at once (`CreateModel.projectRenamed`), before a job can look it up by
@@ -497,6 +502,7 @@ final class HistoryStore {
         }
       }
       project = Project(url: target)
+      renames.append((oldName, name))
       endMove()
       // And any started while the workspace closed.
       for write in videoWrites(ofProject: oldName) {
@@ -1090,7 +1096,7 @@ final class HistoryStore {
     if input.reason != .imported, Self.isDuplicate(signature(of: input), of: parent.flatMap(entry(key:))) {
       return nil
     }
-    let project = project
+    let project = project, renamesBefore = renames.count
     let shuffles = moodboardShuffles
     let moods = input.moodboard.filter(\.isImage).map {
       (id: $0.id, image: $0.image, weight: $0.weight, shuffleId: shuffles[$0.id], full: $0.full)
@@ -1110,7 +1116,7 @@ final class HistoryStore {
     let appended = try await Self.appendEntry(
       to: project, reason: input.reason, canvas: canvas, mask: input.mask, moodboard: made.moodboard, media: made.media,
       thumbnail: made.thumbnail, input: input, after: parent, write: write)
-    landFullPictures(made.unfinished, of: appended, in: project)
+    landFullPictures(made.unfinished, of: appended, in: project, renamesBefore: renamesBefore)
     guard project === self.project else { return nil }
     noteMoodboardShuffles(moods.map(\.id), appended.shuffleIds)
     noteMoodboardAudio(appended.media, of: input.moodboard, project: project.name)
@@ -1126,8 +1132,12 @@ final class HistoryStore {
   @ObservationIgnored private var fullPictureLanding: Task<Void, Never>?
   @ObservationIgnored private var entriesLanding = 0
 
-  /// Adds `pictures`, by their places among the moodboard images of `entry`, to it once they're made.
-  private func landFullPictures(_ pictures: [(index: Int, full: FullPicture)], of entry: Project.AppendedEntry, in project: Project) {
+  /// Adds `pictures`, by their places among the moodboard images of `entry`, to it once they're made:
+  /// in `project`, whatever it's called by then (`renamesBefore` had been made when it was found) and
+  /// whether or not it's still the current one.
+  private func landFullPictures(
+    _ pictures: [(index: Int, full: FullPicture)], of entry: Project.AppendedEntry, in project: Project, renamesBefore: Int
+  ) {
     guard !pictures.isEmpty else { return }
     for (index, full) in pictures where entry.shuffleIds.indices.contains(index) { landingFullPictures[entry.shuffleIds[index]] = full }
     entriesLanding += 1
@@ -1140,10 +1150,12 @@ final class HistoryStore {
       }
       if !made.isEmpty {
         let made = made
-        // In a save's turn, so a rename can't close the project halfway. One renamed since is the
-        // current project's file, and no other project has the entry's key.
+        // In a save's turn, so a rename can't close the project halfway.
         try? await (whileNotSaving ?? { try await $0() }) { [self] in
-          await (project.isOpen ? project : self.project).addFullPictures(made, toEntry: entry.key)
+          // Closed by a rename or a compaction, it's open again as another object; by a delete, gone.
+          let name = CreateModel.following(project.name, renames: renames.dropFirst(renamesBefore))
+          guard let into = project.isOpen ? project : self.project(named: name) else { return }
+          await into.addFullPictures(made, toEntry: entry.key)
         }
       }
       entriesLanding -= 1
@@ -1151,7 +1163,8 @@ final class HistoryStore {
     }
   }
 
-  /// Waits for the full-size copies on their way to entries (`landFullPictures`), for checks and tests.
+  /// Waits for the full-size copies on their way to entries (`landFullPictures`): before the project
+  /// closes to be compacted, and for checks and tests.
   func fullPicturesLanded() async {
     await fullPictureLanding?.value
   }
@@ -1714,6 +1727,7 @@ final class HistoryStore {
     let tensorId = exact ? tensorId : byTensor[tensorId].map(Self.tip(of:)) ?? tensorId
     guard tree.step(tensorId: tensorId) != nil, tensorId != currentTensorId else { return }
     currentTensorId = tensorId
+    picks += 1
     recordCurrent()
   }
 

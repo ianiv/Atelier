@@ -1487,9 +1487,11 @@ final nonisolated class Project: Sendable {
   }
 
   /// Adds `pictures`, full-size copies by their moodboard rows, to the entry `key` finds: those still
-  /// being made when it was written. Adds nothing when the entry isn't there.
+  /// being made when it was written. Writes nothing when the entry isn't there.
   @concurrent func addFullPictures(_ pictures: [(index: Int, picture: FullPicture.Stored)], toEntry key: Int64) async {
-    guard isOpen, let last = pictures.map(\.index).max(), last < ProjectMapping.FullPictureRecord.maximumCount else { return }
+    guard isOpen, let last = pictures.map(\.index).max(), last < ProjectMapping.FullPictureRecord.maximumCount,
+          tree(items: false).step(tensorId: key) != nil
+    else { return }
     var rows = [FullPicture.Stored?](repeating: nil, count: last + 1)
     for (index, picture) in pictures { rows[index] = picture }
     var written: [String] = []

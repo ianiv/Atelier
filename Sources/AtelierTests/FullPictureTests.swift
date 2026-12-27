@@ -63,11 +63,13 @@ struct FullPictureTests {
     }
     let data = bits == 16 ? values.withUnsafeBytes { Data($0) } : Data(values.map { UInt8($0 >> 8) })
     let order = bits == 16 ? CGBitmapInfo.byteOrder16Little.rawValue : 0
+    let colorSpace = try #require(CGColorSpace(name: space))
+    let provider = try #require(CGDataProvider(data: data as CFData))
     let image = try #require(
       CGImage(
         width: width, height: height, bitsPerComponent: bits, bitsPerPixel: bits * components, bytesPerRow: width * components * bits / 8,
-        space: #require(CGColorSpace(name: space)), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue | order),
-        provider: #require(CGDataProvider(data: data as CFData)), decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        space: colorSpace, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue | order),
+        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent))
     let file = NSMutableData()
     let destination = try #require(CGImageDestinationCreateWithData(file, type.identifier as CFString, 1, nil))
     let properties = [kCGImagePropertyOrientation: orientation.rawValue, kCGImageDestinationLossyCompressionQuality: 1] as [CFString: Any]
@@ -453,6 +455,13 @@ struct FullPictureTests {
       try await project.delete(tensorId: entry.key)
       #expect(await Self.kept(project).isEmpty)
 
+      // Gone before the copy is written, nothing is.
+      let isPlaced = Mutex(false)
+      await Project.$interruption.withValue({ _ in isPlaced.withLock { $0 = true } }) {
+        await project.addFullPictures([(index: 1, picture: full)], toEntry: entry.key)
+      }
+      #expect(!isPlaced.withLock { $0 })
+
       let going = try await Self.entry(project, nil, after: nil)
       await Project.$interruption.withValue({ point in
         if point == .placed { _ = try? await project.delete(tensorId: going.key) }
@@ -487,7 +496,7 @@ struct FullPictureTests {
     func close() async {
       await model.flushEntries()
       await history.fullPicturesLanded()
-      await project.close()
+      await history.project.close()
       try? FileManager.default.removeItem(at: folder)
     }
   }
@@ -510,6 +519,55 @@ struct FullPictureTests {
     screen.model.moodboard.add(smallImage())
     await screen.model.flushEntries()
     #expect(history.currentItem?.entryReason == .moodboard && history.currentTensorId != entry.tensorId)
+    await screen.close()
+  }
+
+  /// A run's result saved while an entry is being written leaves the entry current, for a Generate
+  /// waiting for it to follow.
+  @MainActor @Test func anEntryIsCurrentOverAResultSavedMeanwhile() async throws {
+    let screen = try await Screen()
+    let history = screen.history
+    let request = try await Self.request(KeepUnchangedPixelsTests.model(.flux2_4b, .kontext))
+    let isSaved = Mutex(false)
+    screen.model.moodboard.add(smallImage())
+    await Project.$interruption.withValue({ point in
+      // Saving the result passes the same point.
+      guard point == .placed, isSaved.withLock({ let first = !$0; $0 = true; return first }) else { return }
+      await Self.land(request, in: history)
+    }) { await screen.model.flushEntries() }
+    let results = history.items.filter { !$0.isEntry }
+    #expect(results.count == 3, "the two steps and the result")
+    #expect(history.currentItem?.entryReason == .moodboard)
+    await screen.close()
+  }
+
+  /// Saves a result of `request` as a run ending does, which makes it current.
+  @MainActor private static func land(_ request: GenerationEngine.Request, in history: HistoryStore) async {
+    guard let frame = try? tensor() else { return }
+    let item = try? await history.save(GenerationEngine.Output(frames: [frame]), request: request, startedAt: Date(), finishedAt: Date())
+    #expect(item != nil && history.currentTensorId == item?.tensorId)
+  }
+
+  /// Compact Project… waits for a copy on its way to an entry, which has it afterwards.
+  @MainActor @Test(.timeLimit(.minutes(1))) func compactingWaitsForACopy() async throws {
+    let stored = try #require(await FullPicture(Self.picture())?.stored())
+    let screen = try await Screen()
+    let history = screen.history, model = screen.model
+    let (gate, open) = AsyncStream.makeStream(of: Void.self)
+    let making = FullPicture(nil) {
+      for await _ in gate {}
+      return stored
+    }
+    model.moodboard.add(smallImage(), full: making)
+    let compacting = Task { _ = try await model.compactProject() }
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(screen.project.isOpen && history.project === screen.project)
+    open.finish()
+    try await compacting.value
+    #expect(history.project !== screen.project)
+    let entry = try #require(history.items.first { $0.entryReason == .moodboard })
+    let kept = await history.moodboard(of: entry)?.fullPictures
+    #expect(kept.map { Array($0.values) } == [stored.record])
     await screen.close()
   }
 
