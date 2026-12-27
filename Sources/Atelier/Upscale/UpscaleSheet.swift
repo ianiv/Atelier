@@ -232,7 +232,7 @@ struct ImageUpscaleSheet: View {
           .pickerStyle(.segmented)
           .disabled(offered.isEmpty)
         }
-        GridRow {
+        GridRow(alignment: ColorMatchSheet.sliderRowAlignment) {
           Text("Creativity")
           creativityControl
         }

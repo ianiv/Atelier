@@ -687,7 +687,7 @@ nonisolated enum MoodboardDrop {
 struct MoodboardColumn: View {
   @Environment(CreateModel.self) private var model
   @Environment(FileDialogs.self) private var fileDialogs
-  @AppStorage("moodboardShown", store: RunDefaults.store) private var shown = true
+  @Binding var shown: Bool
   @State private var isTargeted = false
 
   private static let thumbnail: CGFloat = 72
@@ -759,16 +759,25 @@ struct MoodboardColumn: View {
               RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(.tertiary, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
         } else {
-          ScrollView {
-            VStack(spacing: 10) {
-              ForEach(Array(moodboard.items.enumerated()), id: \.element.id) { index, item in
-                MoodboardThumbnail(
-                  item: item, size: Self.thumbnail, role: role(of: item, at: index, roles: roles),
-                  isUsed: isUsed(item, at: index))
-              }
+          let items = VStack(spacing: 10) {
+            ForEach(Array(moodboard.items.enumerated()), id: \.element.id) { index, item in
+              MoodboardThumbnail(
+                item: item, size: Self.thumbnail, role: role(of: item, at: index, roles: roles),
+                isUsed: isUsed(item, at: index))
             }
           }
-          .scrollIndicators(.never)
+          let scrolling = ScrollView { items }.scrollIndicators(.never)
+          Group {
+            #if os(macOS)
+              scrolling
+            #else
+              // As tall as its items; a ScrollView alone takes all the height there is.
+              ViewThatFits(in: .vertical) {
+                items
+                scrolling
+              }
+            #endif
+          }
           .frame(width: Self.thumbnail)
         }
         if !model.usesReferences {
@@ -885,6 +894,14 @@ private struct MoodboardThumbnail: View {
   @State private var hovering = false
   @State private var editing = false
 
+  /// Puts the weight popover over the canvas, away from the window's edge: the Mac names the side
+  /// it opens on, iPad the side of the popover its arrow is on.
+  #if os(macOS)
+    private static let popoverEdge = Edge.leading
+  #else
+    private static let popoverEdge = Edge.trailing
+  #endif
+
   private var kindLabel: String {
     switch item.kind {
     case .image: "Moodboard image"
@@ -958,7 +975,7 @@ private struct MoodboardThumbnail: View {
         .frame(width: size)
     }
     .help(help)
-    .popover(isPresented: $editing, arrowEdge: .leading) {
+    .popover(isPresented: $editing, arrowEdge: Self.popoverEdge) {
       MoodboardWeightEditor(item: item)
     }
     .debugPresents(item.id == moodboard.items.first?.id ? "moodboardWeight" : "", $editing)

@@ -164,7 +164,11 @@ nonisolated enum PerformanceSetting: String, CaseIterable, Identifiable {
   var detail: String {
     switch self {
     case .jitWeightsLoading:
-      "Loads weights only when they're needed. Saves RAM on smaller Macs at some cost in speed."
+      #if os(macOS)
+        "Loads weights only when they're needed. Saves RAM on smaller Macs at some cost in speed."
+      #else
+        "Loads weights only when they're needed. Saves RAM on iPads with less memory at some cost in speed."
+      #endif
     case .weightsCacheSize:
       "Keeps copies of model weights in memory so large models reload in under a second instead of several. Lower it to use less RAM."
     case .metalFlashAttention:

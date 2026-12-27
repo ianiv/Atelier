@@ -9,12 +9,16 @@ struct LoRAsView: View {
   @Environment(FileDialogs.self) private var fileDialogs
   @State private var pendingTrash: ModelLibrary.TrashBatch?
   @State private var pendingMove: ModelLibrary.MoveBatch?
+  /// Counts the rows picked on iPad outside Select mode, the selected one again included.
+  @State private var picks = 0
   #if os(iOS)
     /// Select mode, for picking several rows by touch (a pointer's ⌘- and ⇧-click work anyway).
     @State private var editMode = EditMode.inactive
     /// The selection when Select mode began: the inspector follows it rather than each tap, so
     /// in a narrow window it doesn't open over the list until Done.
     @State private var selectionBeforeSelecting: Set<String> = []
+    /// Whether the table has room for the Size and Folder columns beside a readable Name.
+    @State private var showsSizeAndFolder = true
   #endif
   @State private var dropTargeted = false
   @State private var linkRequest: LinkSheetRequest?
@@ -73,6 +77,19 @@ struct LoRAsView: View {
     return selected.count == 1 ? selected[0] : nil
   }
 
+  private var tableSelection: Binding<Set<String>> {
+    #if os(iOS)
+      Binding(
+        get: { selection },
+        set: {
+          selection = $0
+          if !editMode.isEditing { picks += 1 }
+        })
+    #else
+      screen.loraScreen.selection
+    #endif
+  }
+
   /// What the inspector follows: on iPad in Select mode, the selection as it was.
   private var inspectorSelection: Set<String> {
     #if os(iOS)
@@ -99,6 +116,7 @@ struct LoRAsView: View {
   private var selectableContent: some View {
     #if os(iOS)
       content.environment(\.editMode, $editMode)
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 670 } action: { showsSizeAndFolder = $0 }
     #else
       content
     #endif
@@ -156,7 +174,7 @@ struct LoRAsView: View {
       }
       .searchable(text: screen.loraScreen.search, placement: .toolbar, prompt: "Filter LoRAs")
       .detailInspector(
-        selection: inspectorSelection, isEmpty: selectedLoRAs.isEmpty, clearSelection: { selection = [] }
+        selection: inspectorSelection, picks: picks, isEmpty: selectedLoRAs.isEmpty, clearSelection: { selection = [] }
       ) {
         Group {
           let selectedLoRAs = selectedLoRAs
@@ -195,6 +213,8 @@ struct LoRAsView: View {
         }
         .padding(.horizontal, 12)
       }
+      .debugPresents(
+        "loraLink", Binding(get: { linkRequest != nil }, set: { if $0 { linkRequest = LinkSheetRequest(kind: .lora) } }))
       .debugPresents("loraImport", .constant(false)) {
         library.prepareImport([URL(fileURLWithPath: "/tmp/Example LoRA.safetensors")])
       }
@@ -235,7 +255,7 @@ struct LoRAsView: View {
     } else if filtered.isEmpty {
       ContentUnavailableView.search(text: search)
     } else {
-      Table(tableRows, selection: screen.loraScreen.selection, sortOrder: screen.loraScreen.sortOrder) {
+      Table(tableRows, selection: tableSelection, sortOrder: screen.loraScreen.sortOrder) {
         TableColumn("Name", value: \.name) { row in
           let lora = row.lora
           HStack(spacing: 6) {
@@ -248,6 +268,9 @@ struct LoRAsView: View {
           }
           .help(lora.file)
         }
+        #if os(iOS)
+        .width(min: 200, ideal: 260)
+        #endif
         TableColumn("For", value: \.family) { row in
           Text(row.family).foregroundStyle(.secondary)
         }
@@ -256,15 +279,11 @@ struct LoRAsView: View {
           Text(row.trigger).foregroundStyle(.secondary)
         }
         .width(min: 60, ideal: 120)
-        TableColumn("Size", value: \.size) { row in
-          Text(row.lora.size.map(ModelsView.bytes) ?? "").monospacedDigit()
-            .foregroundStyle(.secondary)
-        }
-        .width(min: 60, ideal: 80)
-        TableColumn("Folder", value: \.folder) { row in
-          Text(row.folder).foregroundStyle(.secondary)
-        }
-        .width(min: 70, ideal: 110)
+        #if os(iOS)
+          if showsSizeAndFolder { sizeAndFolder }
+        #else
+          sizeAndFolder
+        #endif
       }
       .contextMenu(forSelectionType: String.self) { files in
         if files.count > 1 {
@@ -293,6 +312,20 @@ struct LoRAsView: View {
         }
       }
     }
+  }
+
+  /// Both are in the detail panel too, so an iPad table too narrow for them leaves them out.
+  @TableColumnBuilder<LoRATableRow, KeyPathComparator<LoRATableRow>>
+  private var sizeAndFolder: some TableColumnContent<LoRATableRow, KeyPathComparator<LoRATableRow>> {
+    TableColumn("Size", value: \.size) { row in
+      Text(row.lora.size.map(ModelsView.bytes) ?? "").monospacedDigit()
+        .foregroundStyle(.secondary)
+    }
+    .width(min: 60, ideal: 80)
+    TableColumn("Folder", value: \.folder) { row in
+      Text(row.folder).foregroundStyle(.secondary)
+    }
+    .width(min: 70, ideal: 110)
   }
 
   private func chooseFiles() {

@@ -27,6 +27,9 @@ struct TimelineScreen: View {
   @State private var renaming: Timeline?
   @State private var newName = ""
   @State private var editingSettings = false
+  #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+  #endif
   @State private var pendingDelete: Timeline?
 
   /// The timeline as shown, with a trim being dragged applied.
@@ -63,11 +66,11 @@ struct TimelineScreen: View {
         }
     }
     .toolbar { toolbar(layout) }
-    .detailInspector(selection: 0, isEmpty: false, clearSelection: {}) {
+    .panelInspector("Clips", rememberedAs: "videoEditorClipsShown") {
       TimelineBin(append: { store.append([$0], undoManager: undoManager) })
         .inspectorColumnWidth(min: 220, ideal: 260, max: 400)
     }
-    .navigationTitle("Video Editor")
+    .windowTitle("Video Editor")
     .onChange(of: history.project.name, initial: true) {
       store.load()
       selectedEntry = nil
@@ -148,16 +151,39 @@ struct TimelineScreen: View {
           .glassEffect(in: .rect(cornerRadius: 12))
         }
         if composition != nil {
-          HStack(spacing: 10) {
-            TimelineTransport(playback: playback, layout: layout, playhead: playhead)
-            editingTools(layout)
-          }
+          controls(layout)
         }
       }
       .padding(10)
       // Over black video, whatever the app's appearance.
       .environment(\.colorScheme, .dark)
     }
+  }
+
+  /// The transport and the editing tools. On iPad, the narrower the window: in one row, with the
+  /// clip and frame under the time, then with the tools under the transport.
+  private func controls(_ layout: TimelineLayout) -> some View {
+    #if os(macOS)
+      HStack(spacing: 10) {
+        TimelineTransport(playback: playback, layout: layout, playhead: playhead)
+        editingTools(layout)
+      }
+    #else
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 10) {
+          TimelineTransport(playback: playback, layout: layout, playhead: playhead)
+          editingTools(layout)
+        }
+        HStack(spacing: 10) {
+          TimelineTransport(playback: playback, layout: layout, playhead: playhead, stacksTexts: true)
+          editingTools(layout)
+        }
+        VStack(spacing: 8) {
+          TimelineTransport(playback: playback, layout: layout, playhead: playhead, stacksTexts: true)
+          editingTools(layout)
+        }
+      }
+    #endif
   }
 
   /// Split and the timeline's size and frame rate, beside the transport.
@@ -172,12 +198,16 @@ struct TimelineScreen: View {
         .disabled(store.selected == nil)
         .help("The size and frame rate the timeline plays and exports at")
         .touchTarget()
+        .debugPresents("timelineSettings", $editingSettings)
         .popover(isPresented: $editingSettings) {
           if let timeline = store.selected {
             TimelineSettings(timeline: timeline, layout: layout) { change in
               store.edit(timeline.id, "Timeline Settings", undoManager: undoManager, change)
             }
-            .environment(\.colorScheme, colorScheme)
+            #if os(iOS)
+              .settingsDoneBar(isSheet: sizeClass == .compact) { editingSettings = false }
+            #endif
+              .environment(\.colorScheme, colorScheme)
           }
         }
     }
@@ -320,6 +350,7 @@ struct TimelineScreen: View {
       }
       .disabled(composition == nil || exportProgress != nil)
       .help("Export the timeline as one MP4, as it is or upscaled")
+      .debugPresents("exportVideo", $choosingExport)
       .sheet(isPresented: $choosingExport) {
         if let composition {
           VideoExportSheet(
@@ -715,11 +746,23 @@ private struct TimelineVideo: View {
   }
 }
 
+#if os(iOS)
+  private extension View {
+    /// A Done button where a compact window shows the settings popover as a sheet. Told by the
+    /// screen, as a popover's own content is in compact width in any window.
+    @ViewBuilder func settingsDoneBar(isSheet: Bool, close: @escaping () -> Void) -> some View {
+      if isSheet { doneBar(close: close) } else { self }
+    }
+  }
+#endif
+
 /// Play/pause, frame steps, the time and the clip and frame under the playhead, loop and mute.
 private struct TimelineTransport: View {
   let playback: TimelinePlayback
   let layout: TimelineLayout
   let playhead: (index: Int, frame: Int)?
+  /// The clip and frame go under the time rather than after it.
+  var stacksTexts = false
 
   var body: some View {
     HStack(spacing: 10) {
@@ -731,13 +774,19 @@ private struct TimelineTransport: View {
       .touchTarget()
       Button("Next Frame", systemImage: "forward.frame.fill") { step(1) }
         .touchTarget()
-      Text(Self.time(playback.time) + " / " + Self.time(layout.duration))
-        .font(.caption.monospacedDigit())
-      if let playhead {
-        Text("Clip \(playhead.index + 1), frame \(playhead.frame + 1)")
-          .font(.caption.monospacedDigit())
-          .foregroundStyle(.secondary)
-      }
+      #if os(macOS)
+        texts
+      #else
+        let arrangement = stacksTexts
+          ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: 10))
+        // As wide as its longest texts, so the bar's arrangement (`ViewThatFits`) can't change as
+        // the timeline plays, which would close the settings popover anchored in it.
+        ZStack(alignment: .leading) {
+          arrangement { longestTexts }.hidden()
+          arrangement { texts }
+        }
+        .fixedSize()
+      #endif
       Toggle(isOn: Binding(get: { playback.isLooping }, set: { playback.isLooping = $0 })) {
         Label("Loop", systemImage: "repeat")
       }
@@ -757,6 +806,28 @@ private struct TimelineTransport: View {
     .padding(.vertical, 6)
     .glassEffect(in: .capsule)
   }
+
+  @ViewBuilder private var texts: some View {
+    Text(Self.time(playback.time) + " / " + Self.time(layout.duration))
+      .font(.caption.monospacedDigit())
+    if let playhead {
+      Text("Clip \(playhead.index + 1), frame \(playhead.frame + 1)")
+        .font(.caption.monospacedDigit())
+        .foregroundStyle(.secondary)
+    }
+  }
+
+  #if os(iOS)
+    /// `texts` at their widest anywhere on this timeline.
+    @ViewBuilder private var longestTexts: some View {
+      Text(Self.time(layout.duration) + " / " + Self.time(layout.duration))
+        .font(.caption.monospacedDigit())
+      if let frame = layout.segments.map(\.entry.end).max() {
+        Text("Clip \(layout.segments.count), frame \(frame)")
+          .font(.caption.monospacedDigit())
+      }
+    }
+  #endif
 
   /// Moves the playhead one frame of the clip under it.
   private func step(_ frames: Int) {
@@ -821,7 +892,12 @@ private struct TimelineSettings: View {
         .foregroundStyle(.secondary)
     }
     .formStyle(.grouped)
-    .frame(width: 340)
+    #if os(macOS)
+      .frame(width: 340)
+    #else
+      // A grouped Form there is a scroll view, with no height of its own to give a popover.
+      .frame(idealWidth: 360, maxWidth: .infinity, idealHeight: 240, maxHeight: .infinity)
+    #endif
   }
 
   private func rate(_ fps: Double) -> String {

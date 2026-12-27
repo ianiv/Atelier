@@ -37,6 +37,7 @@ struct EditInspector: View {
       .padding(10)
       .disabled(!edit.hasSource)
     }
+    .debugPresents("editStepPicker", $choosingStep)
     .sheet(isPresented: $choosingStep) {
       EditStepPicker { item in
         Task { await chooseReference(item) }
@@ -155,6 +156,7 @@ private struct ProfileNameSheet: View {
     VStack(alignment: .leading, spacing: 12) {
       Text(title).font(.headline)
       TextField("Name", text: $name)
+        .sheetFieldStyle()
         .onSubmit(commit)
       // Always there, so the sheet doesn't change size as the name changes.
       Text(replaces ? "Replaces the profile “\(trimmed)” in your library." : "There's already a profile named “\(trimmed)”.")
@@ -169,8 +171,13 @@ private struct ProfileNameSheet: View {
           .disabled(!canCommit)
       }
     }
-    .padding()
-    .frame(width: 320)
+    #if os(macOS)
+      .padding()
+      .frame(width: 320)
+    #else
+      .sheetPadding()
+      .sheetFrame(width: 360)
+    #endif
   }
 
   private func commit() {
@@ -192,6 +199,13 @@ private struct EditLookSection: View {
   @State private var addingToLibrary = false
   @State private var renaming = false
   @State private var confirmingDelete = false
+
+  #if os(macOS)
+  private static let buttonAlignment = Alignment.center
+  #else
+  /// iPad's have no border, so their titles line up with the rows around them.
+  private static let buttonAlignment = Alignment.leading
+  #endif
 
   var body: some View {
     let _ = EditViewCounts.note("EditInspector Look")
@@ -234,13 +248,13 @@ private struct EditLookSection: View {
       // Equal columns, so no button is cut short in a narrow inspector.
       Grid(horizontalSpacing: 6, verticalSpacing: 6) {
         GridRow {
-          Button { openProfile() } label: { Text("Open Profile…").frame(maxWidth: .infinity) }
+          Button { openProfile() } label: { Text("Open Profile…").frame(maxWidth: .infinity, alignment: Self.buttonAlignment) }
             .help("Open a .grain.json profile from anywhere, such as one saved by another copy of Atelier")
-          Button { saveProfile() } label: { Text("Save Profile…").frame(maxWidth: .infinity) }
+          Button { saveProfile() } label: { Text("Save Profile…").frame(maxWidth: .infinity, alignment: Self.buttonAlignment) }
             .help("Save the whole look, with its LUT, as a .grain.json profile")
         }
         GridRow {
-          Button { addingToLibrary = true } label: { Text("Add to Library…").frame(maxWidth: .infinity) }
+          Button { addingToLibrary = true } label: { Text("Add to Library…").frame(maxWidth: .infinity, alignment: Self.buttonAlignment) }
             .help("Add the whole look, with its LUT, to your profile library, so it's in the Profile menu")
           Color.clear.gridCellUnsizedAxes([.horizontal, .vertical])
         }
@@ -278,6 +292,7 @@ private struct EditLookSection: View {
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.bottom, 4)
     }
+    .debugPresents("profileName", $addingToLibrary)
     .sheet(isPresented: $addingToLibrary) {
       ProfileNameSheet(title: "Add to Library", action: "Add", name: edit.profiles.unusedName(edit.profileToSave.name), replaces: true) { name in
         do { try edit.addProfileToLibrary(named: name) } catch { self.error = error.localizedDescription }
@@ -504,15 +519,19 @@ private struct EditMatchSection: View, Equatable {
       EditStageHeader(stage: .match, isOn: isOn, help: "Moves the image's colours and tones toward a reference or the step's input.")
     } content: {
       Group {
-        InspectorRow {
-          Text("Match to").lineLimit(1).fixedSize().help(EditInspector.matchToHelp)
-        } control: {
-          MatchTargetControl(
-            target: Binding(get: { match.target }, set: { edit.setMatchTarget($0) }),
-            hasReference: edit.reference != nil, hasInput: edit.original != nil)
-            .help(EditInspector.matchToHelp)
-            .accessibilityHint(EditInspector.matchToHelp)
-        }
+        #if os(macOS)
+          matchToRow
+        #else
+          // iPad's larger control doesn't fit beside its label at the column's usual width.
+          ViewThatFits(in: .horizontal) {
+            matchToRow
+            VStack(alignment: .leading, spacing: 6) {
+              matchToLabel
+              matchToControl(fillsWidth: true)
+            }
+            .padding(.vertical, 4)
+          }
+        #endif
         Text(noLab ? (match.target == .reference ? "Choose a reference to match to." : "This image wasn't made from an input image.") : "Moves the colours toward \(target?.name ?? "it").")
           .font(.caption).foregroundStyle(.secondary)
           .lineLimit(2, reservesSpace: true)
@@ -542,6 +561,22 @@ private struct EditMatchSection: View, Equatable {
       }
       .disabled(!isOn)
     }
+  }
+
+  private var matchToRow: some View {
+    InspectorRow { matchToLabel } control: { matchToControl() }
+  }
+
+  private var matchToLabel: some View {
+    Text("Match to").lineLimit(1).fixedSize().help(EditInspector.matchToHelp)
+  }
+
+  private func matchToControl(fillsWidth: Bool = false) -> some View {
+    MatchTargetControl(
+      target: Binding(get: { match.target }, set: { edit.setMatchTarget($0) }),
+      hasReference: edit.reference != nil, hasInput: edit.original != nil, fillsWidth: fillsWidth)
+      .help(EditInspector.matchToHelp)
+      .accessibilityHint(EditInspector.matchToHelp)
   }
 }
 
@@ -885,7 +920,11 @@ private struct EditStepPicker: View {
       }
     }
     .sheetPadding()
-    .frame(minWidth: 520, minHeight: 420)
+    #if os(macOS)
+      .frame(minWidth: 520, minHeight: 420)
+    #else
+      .sheetFrame(width: 540, height: 480)
+    #endif
   }
 }
 
@@ -896,6 +935,8 @@ private struct MatchTargetControl: View {
   @Binding var target: EditOptions.Match.Target
   let hasReference: Bool
   let hasInput: Bool
+  /// Takes the width it's given, in equal segments, rather than its titles'.
+  var fillsWidth = false
   @Environment(\.colorScheme) private var colorScheme
   @Environment(\.isEnabled) private var isEnabled
 
@@ -906,7 +947,7 @@ private struct MatchTargetControl: View {
     }
     .padding(2)
     .background(.fill.tertiary, in: .capsule)
-    .fixedSize()
+    .fixedSize(horizontal: !fillsWidth, vertical: true)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("Match to")
   }
@@ -918,6 +959,7 @@ private struct MatchTargetControl: View {
       .lineLimit(1)
       .padding(.horizontal, Self.horizontalPadding)
       .padding(.vertical, Self.verticalPadding)
+      .frame(maxWidth: fillsWidth ? .infinity : nil)
       .foregroundStyle(enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.tertiary))
       .background {
         if selected {

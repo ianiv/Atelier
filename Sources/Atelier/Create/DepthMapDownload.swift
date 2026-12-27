@@ -115,7 +115,7 @@ struct DepthModelSheet: View {
 
   var body: some View {
     let size = ByteCountFormatter.string(fromByteCount: DepthMap.modelBytes, countStyle: .file)
-    let folder = download.destination?.path ?? "the models folder"
+    let folder = download.destination.map(Self.name) ?? "the models folder"
     VStack(alignment: .leading, spacing: 14) {
       Text(download.isInstalled ? "Depth Model Ready" : "Download the Depth Model?")
         .font(.headline)
@@ -162,10 +162,19 @@ struct DepthModelSheet: View {
         .disabled(download.isDownloading || (!download.isInstalled && download.destination == nil))
       }
     }
-    .padding(20)
-    .frame(width: 440)
+    .sheetPadding()
+    .sheetFrame(width: 440)
     .interactiveDismissDisabled(download.isDownloading)
     .onAppear { download.refresh() }
+  }
+
+  /// The folder as the text names it: its path, or on iPad where Files shows it.
+  private static func name(_ folder: URL) -> String {
+    #if os(iOS)
+      FolderSetting.location(of: folder.path)
+    #else
+      folder.path
+    #endif
   }
 
   /// Queues the depth map of `item`, a step of `project`, once the model is in, unless the

@@ -14,7 +14,6 @@ struct AutoMaskBar: View {
   @State private var modePickerWidth: Double = 0
 
   var body: some View {
-    // One row when the canvas is wide enough, else two (an iPad in portrait, a narrow window).
     ToolBarPanel(help: model.autoMask.selectMode.gestureHelp) {
       selecting
     } second: {
@@ -58,13 +57,13 @@ struct AutoMaskBar: View {
     }
     .help(hoveredMode?.help ?? "What a drag selects: Smart, Rectangle or Lasso")
     .disabled(!paints)
-    Divider().frame(height: 18)
+    ToolBarDivider()
     Button("Select Subject", systemImage: "person.crop.rectangle") {
       model.autoMask.selectSubject(model: model, undoManager: undoManager)
     }
     .help("Selects the image's main subjects, with Apple's subject detection. Nothing to download.")
     .disabled(!paints || session.isBusy)
-    Divider().frame(height: 18)
+    ToolBarDivider()
     Menu {
       Picker(
         "SAM 2.1 Size",
@@ -135,7 +134,7 @@ struct AutoMaskBar: View {
     }
     .disabled(!edits || !session.canAdjust(by: session.growStep))
     .help("Move the selection's edge out by \(session.growStep) px. \(Self.growState(session.grow))")
-    Divider().frame(height: 18)
+    ToolBarDivider()
     ForEach(AutoMaskMode.allCases, id: \.self) { mode in
       Button(mode.title) {
         model.commitAutoMaskPreview(mode: mode, undoManager: undoManager)
