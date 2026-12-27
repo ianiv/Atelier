@@ -729,8 +729,11 @@ final class HistoryStore {
       }
       parentTensorId = inputTensorId ?? parentTensorId
     }
-    let moodboard = request.moodboard.compactMap { entry in
-      ImageTensor.tensor(from: entry.image).map { Project.MoodboardTensor(tensor: $0, weight: entry.weight) }
+    var moodboard: [Project.MoodboardTensor] = []
+    for (index, entry) in request.moodboard.enumerated() {
+      guard let tensor = ImageTensor.tensor(from: entry.image) else { continue }
+      let full = await Snapback.fullPicture(of: request, at: index)?.stored()
+      moodboard.append(Project.MoodboardTensor(tensor: tensor, weight: entry.weight, full: full))
     }
     let item: HistoryItem
     var clipFrames: [Tensor<FloatType>] = []
@@ -911,11 +914,13 @@ final class HistoryStore {
     return nil
   }
 
-  /// A step's moodboard images, clips and audio files (`Project.moodboard(at:key:)`), all empty when
+  /// A step's moodboard images, clips and audio files, and which of the images have full-size copies
+  /// (`Project.moodboard(at:key:)`), all empty when
   /// it had none; nil when it's no longer there.
   func moodboard(of item: HistoryItem) async -> (
     images: [(image: CGImage, weight: Float, shuffleId: Int64)],
-    media: [(record: ProjectMapping.MoodboardMediaRecord, audio: Tensor<Float>?)]
+    media: [(record: ProjectMapping.MoodboardMediaRecord, audio: Tensor<Float>?)],
+    fullPictures: [Int64: FullPicture.Record]
   )? {
     let id = item.id, key = item.tensorId
     return await readThroughRename { $0.moodboard(at: id, key: key) } ?? nil
@@ -1061,7 +1066,9 @@ final class HistoryStore {
     }
     let project = project
     let shuffles = moodboardShuffles
-    let moods = input.moodboard.filter(\.isImage).map { (id: $0.id, image: $0.image, weight: $0.weight, shuffleId: shuffles[$0.id]) }
+    let moods = input.moodboard.filter(\.isImage).map {
+      (id: $0.id, image: $0.image, weight: $0.weight, shuffleId: shuffles[$0.id], full: $0.full)
+    }
     let made = await Self.entryContents(
       canvas: input.canvas, moodboard: moods, media: Self.entryMediaSources(input.moodboard, project: project.name),
       collage: input.moodboard.map(\.image), canvasImage: input.canvasImage)
@@ -1124,10 +1131,12 @@ final class HistoryStore {
       defer { done.signal() }
       // The project's own map: an earlier write at quit may have added to it.
       let shuffles = project.moodboardShuffles
-      let moods = input.moodboard.filter(\.isImage).map { (id: $0.id, image: $0.image, weight: $0.weight, shuffleId: shuffles[$0.id]) }
+      let moods = input.moodboard.filter(\.isImage).map {
+        (id: $0.id, image: $0.image, weight: $0.weight, shuffleId: shuffles[$0.id], full: $0.full)
+      }
       let made = await Self.entryContents(
         canvas: input.canvas, moodboard: moods, media: Self.entryMediaSources(input.moodboard, project: project.name),
-        collage: input.moodboard.map(\.image), canvasImage: input.canvasImage)
+        collage: input.moodboard.map(\.image), canvasImage: input.canvasImage, waitsForFullPictures: false)
       let canvas: Project.EntryCanvas
       switch input.canvas {
       case .empty: canvas = .empty
@@ -1159,15 +1168,18 @@ final class HistoryStore {
 
   /// An entry's tensors and thumbnail, made off the main actor: the canvas image's tensor when it's
   /// new, each moodboard image's, and the thumbnail (the canvas, else the moodboard's collage, else
-  /// a blank tile).
+  /// a blank tile). Without `waitsForFullPictures`, a full-size copy still being made is left out.
   @concurrent private nonisolated static func entryContents(
-    canvas: EntryInput.Canvas, moodboard: [(id: UUID, image: CGImage, weight: Float, shuffleId: Int64?)],
-    media: [EntryMediaSource], collage: [CGImage], canvasImage: CGImage?
+    canvas: EntryInput.Canvas, moodboard: [(id: UUID, image: CGImage, weight: Float, shuffleId: Int64?, full: FullPicture?)],
+    media: [EntryMediaSource], collage: [CGImage], canvasImage: CGImage?, waitsForFullPictures: Bool = true
   ) async -> (image: Tensor<FloatType>?, moodboard: [Project.EntryMood], media: [Project.EntryMedia], thumbnail: CGImage?) {
     var image: Tensor<FloatType>?
     if case .image(let new) = canvas { image = ImageTensor.tensor(from: new) }
-    let moods = moodboard.compactMap { mood in
-      ImageTensor.tensor(from: mood.image).map { Project.EntryMood(shuffleId: mood.shuffleId, tensor: $0, weight: mood.weight) }
+    var moods: [Project.EntryMood] = []
+    for mood in moodboard {
+      guard let tensor = ImageTensor.tensor(from: mood.image) else { continue }
+      let full = waitsForFullPictures ? await mood.full?.stored() : mood.full?.ready
+      moods.append(Project.EntryMood(shuffleId: mood.shuffleId, tensor: tensor, weight: mood.weight, full: full))
     }
     let media = media.compactMap { source -> Project.EntryMedia? in
       switch source {

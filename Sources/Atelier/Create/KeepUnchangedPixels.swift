@@ -376,8 +376,11 @@ nonisolated extension Snapback {
 
   /// Why the `picture`-sized moodboard picture an image was made from can't be compared with it,
   /// nil when it can: as it is at the image's size, or resized to it when it has the same shape
-  /// within `referenceSlack` and isn't smaller, since enlarging it would put back blur.
-  static func lineUp(picture: (width: Int, height: Int), image: (width: Int, height: Int), maxSide: Int = SizePreset.largeMaxSide) -> Failure? {
+  /// within `referenceSlack` and isn't smaller, since enlarging it would put back blur. `isFull` says
+  /// the picture is as it came in.
+  static func lineUp(
+    picture: (width: Int, height: Int), image: (width: Int, height: Int), isFull: Bool = true, maxSide: Int = SizePreset.largeMaxSide
+  ) -> Failure? {
     if picture == image { return nil }
     guard matchesShape(picture: picture, image: image) else {
       let suggested = suggestedSize(picture: picture, near: image, maxSide: maxSide)
@@ -385,7 +388,9 @@ nonisolated extension Snapback {
         picture: (picture.width, picture.height), image: (image.width, image.height), suggested: suggested.map { ($0.width, $0.height) })
     }
     guard isLargeEnough(picture: picture, image: image) else {
-      return .referenceTooSmall(picture: (picture.width, picture.height), image: (image.width, image.height))
+      return .referenceTooSmall(
+        picture: (picture.width, picture.height), image: (image.width, image.height),
+        mayBeLarger: !isFull && max(picture.width, picture.height) == Moodboard.maxSide)
     }
     return nil
   }
@@ -423,11 +428,20 @@ nonisolated extension Snapback {
     return best
   }
 
+  /// `reference` of the moodboard picture `full`, or of `picture`, the moodboard's copy of it, when
+  /// there's no full-size one.
+  @concurrent static func reference(
+    _ picture: CGImage, full: FullPicture.Stored?, width: Int, height: Int
+  ) async throws(Failure) -> CGImage {
+    if let image = full.flatMap(FullPicture.image) { return try await reference(image, width: width, height: height) }
+    return try await reference(picture, isFull: false, width: width, height: height)
+  }
+
   /// The moodboard `picture` as the original an image of `width` × `height` made from it is
   /// compared with: untouched at that size, else resized to it. Throws when they don't line up
   /// (`lineUp`), or the picture has transparent areas.
-  @concurrent static func reference(_ picture: CGImage, width: Int, height: Int) async throws(Failure) -> CGImage {
-    if let failure = lineUp(picture: (picture.width, picture.height), image: (width, height)) { throw failure }
+  @concurrent static func reference(_ picture: CGImage, isFull: Bool = true, width: Int, height: Int) async throws(Failure) -> CGImage {
+    if let failure = lineUp(picture: (picture.width, picture.height), image: (width, height), isFull: isFull) { throw failure }
     guard let pixels = rgb8(picture) else { throw .unreadable }
     guard pixels.isOpaque else { throw .transparentReference }
     if picture.width == width, picture.height == height { return picture }
@@ -660,7 +674,9 @@ nonisolated extension Snapback {
     case sizeMismatch(original: (Int, Int), image: (Int, Int))
     /// A moodboard picture of another shape, with the size nearest the image's that would line up.
     case referenceMismatch(picture: (Int, Int), image: (Int, Int), suggested: (Int, Int)?)
-    case referenceTooSmall(picture: (Int, Int), image: (Int, Int))
+    /// One smaller than the image; `mayBeLarger` when it's the moodboard's own copy, at the size
+    /// larger pictures are scaled down to.
+    case referenceTooSmall(picture: (Int, Int), image: (Int, Int), mayBeLarger: Bool)
     case transparentReference
     case projectMissing(String), stepMissing(String), failed(String)
 
@@ -680,8 +696,9 @@ nonisolated extension Snapback {
       case .referenceMismatch(let picture, let image, let suggested):
         "The moodboard picture is \(picture.0)×\(picture.1) and this image \(image.0)×\(image.1), so they don't line up."
           + (suggested.map { " A size of \($0.0)×\($0.1) would." } ?? "")
-      case .referenceTooSmall(let picture, let image):
+      case .referenceTooSmall(let picture, let image, let mayBeLarger):
         "The moodboard picture is \(picture.0)×\(picture.1), smaller than this image (\(image.0)×\(image.1))."
+          + (mayBeLarger ? " If your picture is larger, add it to the moodboard again, which keeps it at full size, and generate again." : "")
       case .transparentReference: "The moodboard picture has transparent areas, so there's nothing to put back there."
       case .projectMissing(let name): "The project “\(name)” the image was in is no longer there."
       case .stepMissing(let name): "The image is no longer in the project “\(name)”."

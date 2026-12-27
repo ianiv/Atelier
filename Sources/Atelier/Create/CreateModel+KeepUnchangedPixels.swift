@@ -124,8 +124,8 @@ extension CreateModel {
     }
     let id = step.id, key = step.tensorId
     guard let picture = await project.read({ $0.firstReference(at: id, key: key) }) else { throw .unreadable }
-    let image = try await Snapback.reference(picture.image, width: edited.width, height: edited.height)
-    return (image, GenerationEngine.Reference(image: picture.image, weight: picture.weight))
+    let image = try await Snapback.reference(picture.image, full: picture.full, width: edited.width, height: edited.height)
+    return (image, GenerationEngine.Reference(image: picture.image, weight: picture.weight, full: picture.full.map { FullPicture($0) }))
   }
 
   /// Queues Keep Unchanged Pixels on `item`, a step of the current project, with `options`

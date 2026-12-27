@@ -3,7 +3,8 @@ import Foundation
 
 /// The waiting jobs (and the one running) kept across a quit, in
 /// ~/Library/Application Support/Atelier/Queue/: index.json plus each job's canvas and moodboard
-/// images as PNG. They come back paused. Agents' jobs aren't kept: nobody waits for them anymore.
+/// images as PNG, with the full-size copy its step keeps (`FullPicture`). They come back paused.
+/// Agents' jobs aren't kept: nobody waits for them anymore.
 /// Each entry names its own project (`JobQueue.Job.project`), so it comes back into that project
 /// with its step ids, whichever project is open at the next launch.
 nonisolated enum SavedQueue {
@@ -26,6 +27,9 @@ nonisolated enum SavedQueue {
     var canvasTensorId: Int64?
     var canvasIsImported: Bool
     var moodboardWeights: [Float]
+    /// The full-size copy of its first moodboard picture with weight (`Snapback.fullPicture`), in
+    /// the folder.
+    var fullPicture: FullPicture.Record?
     /// The audio file's copy (`AudioClip.snapshot`), kept where it is.
     var audio: URL?
     /// Where a run from a timeline frame goes (`TimelinePlacement`).
@@ -227,10 +231,18 @@ nonisolated enum SavedQueue {
         }
         if failure == nil { mergeRecord = merge.record }
       }
+      var fullPicture: FullPicture.Record?
       for (index, reference) in request.moodboard.enumerated() {
         Log.attempt(Log.queue, "Saving a queued job's moodboard") {
           try ImageTensor.png(reference.image)?.write(to: folder.appending(path: "\(job.id)-moodboard-\(index).png"))
         }
+        // Only when it's made already: quitting doesn't wait for it.
+        guard let full = Snapback.fullPicture(of: request, at: index)?.ready else { continue }
+        let file = folder.appending(path: full.record.fileName)
+        let failure = manager.fileExists(atPath: file.path) ? nil : Log.attempt(Log.queue, "Saving a queued job's full-size picture") {
+          try full.png.write(to: file, options: .atomic)
+        }
+        if failure == nil { fullPicture = full.record }
       }
       entries.append(
         Entry(
@@ -239,7 +251,7 @@ nonisolated enum SavedQueue {
           settings: JSONValue.fields(of: settings), project: project,
           parentTensorId: request.parentTensorId, hasCanvas: request.canvas != nil,
           canvasTensorId: request.canvasTensorId, canvasIsImported: request.canvasIsImported,
-          moodboardWeights: request.moodboard.map(\.weight), audio: request.audio,
+          moodboardWeights: request.moodboard.map(\.weight), fullPicture: fullPicture, audio: request.audio,
           placement: request.placement, upscale: request.upscale, imageUpscale: request.imageUpscale,
           target: job.target, hasMask: request.mask != nil, merge: mergeRecord,
           canvasSourceMask: request.canvasSourceMask, colorMatch: request.colorMatch, edit: request.edit,
@@ -301,9 +313,12 @@ nonisolated enum SavedQueue {
       if entry.hasMask == true, mask == nil { return nil }
       let mergeSource = entry.merge != nil ? ImageLoader.image(at: folder.appending(path: "\(entry.id)-source.png")) : nil
       if entry.merge != nil, mergeSource == nil { return nil }
+      // Its file is mapped here, before the folder goes.
+      let full = entry.fullPicture.flatMap { FullPicture($0, in: folder) }
+      let first = entry.moodboardWeights.firstIndex { $0 > 0 }
       let moodboard = entry.moodboardWeights.enumerated().compactMap { index, weight in
         ImageLoader.image(at: folder.appending(path: "\(entry.id)-moodboard-\(index).png"))
-          .map { GenerationEngine.Reference(image: $0, weight: weight) }
+          .map { GenerationEngine.Reference(image: $0, weight: weight, full: index == first ? full : nil) }
       }
       let settings = entry.keepUnchangedPixelsForAnyModel == nil
         ? Snapback.legacySettings(entry.settings, model: entry.model) : entry.settings

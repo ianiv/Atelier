@@ -109,8 +109,12 @@ actor GenerationEngine {
   }
 
   nonisolated struct Reference: Sendable {
+    /// What the engine gets.
     var image: CGImage
     var weight: Float
+    /// The picture as it came in, which the step keeps for Keep Unchanged Pixels
+    /// (`Snapback.fullPicture`). The engine and servers never get it.
+    var full: FullPicture?
   }
 
   nonisolated enum Progress: Sendable {

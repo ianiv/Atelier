@@ -982,8 +982,8 @@ final class AgentTools {
       }
       let weight = Float(Self.double(object?["weight"]) ?? 1)
       guard weight > 0 else { continue }
-      let image = ImageLoader.fitted(try Self.loadImage(source), maxSide: Moodboard.maxSide)
-      request.moodboard.append(.init(image: image, weight: min(weight, 1)))
+      let item = Moodboard.item(try Self.loadImage(source), weight: min(weight, 1))
+      request.moodboard.append(.init(image: item.image, weight: item.weight, full: item.full))
     }
     if !request.moodboard.isEmpty, !takesReferences {
       notes.append("\(model) doesn't take reference images; they were sent anyway and likely ignored.")

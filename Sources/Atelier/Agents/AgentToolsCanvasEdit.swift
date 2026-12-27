@@ -527,7 +527,7 @@ extension AgentTools {
         position = given
       }
       added.append(
-        (MoodboardItem(image: ImageLoader.fitted(image, maxSide: Moodboard.maxSide), weight: try weight(object?["weight"], default: 1)), position))
+        (Moodboard.item(image, weight: try weight(object?["weight"], default: 1)), position))
     }
 
     await Self.settleUndo()

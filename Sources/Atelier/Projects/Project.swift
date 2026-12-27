@@ -564,22 +564,32 @@ final nonisolated class Project: Sendable {
   /// The whole moodboard of the step `id`, which `key` finds (its image, or an input entry's key):
   /// its images (`moodboardImages(at:)`) and its clips and audio files (`moodboardMedia(at:)`). A
   /// save can renumber steps at any time (`append`), so where `id` isn't that step it's looked up
-  /// by `key` in the whole tree, in the snapshot its rows are read in. Nil when it's gone.
+  /// by `key` in the whole tree, in the snapshot its rows are read in. `fullPictures` are the
+  /// images' full-size copies, by `shuffle_<id>` (`fullPicture(_:)` reads them). Nil when it's gone.
   func moodboard(at id: StepID, key: Int64) -> (
     images: [(image: CGImage, weight: Float, shuffleId: Int64)],
-    media: [(record: ProjectMapping.MoodboardMediaRecord, audio: Tensor<Float>?)]
+    media: [(record: ProjectMapping.MoodboardMediaRecord, audio: Tensor<Float>?)],
+    fullPictures: [Int64: FullPicture.Record]
   )? {
     // The tensors keep their names, so they're read outside the snapshot.
     guard let found = moodboardRecord(at: id, key: key) else { return nil }
-    return (moodboardImages(of: found.rows), moodboardMedia(of: found.records))
+    var fullPictures: [Int64: FullPicture.Record] = [:]
+    for full in found.fullPictures where found.rows.indices.contains(full.index) {
+      fullPictures[found.rows[full.index].shuffleId] = full.picture
+    }
+    return (moodboardImages(of: found.rows), moodboardMedia(of: found.records), fullPictures)
   }
 
   /// What's recorded of the moodboard of the step `key` finds, `id` when that's still it.
   private func moodboardRecord(at id: StepID, key: Int64) -> (
-    rows: [(shuffleId: Int64, weight: Float)], records: [ProjectMapping.MoodboardMediaRecord]
+    rows: [(shuffleId: Int64, weight: Float)], records: [ProjectMapping.MoodboardMediaRecord],
+    fullPictures: [ProjectMapping.FullPictureRecord]
   )? {
     workspace.fetchWithinASnapshot {
-      () -> (rows: [(shuffleId: Int64, weight: Float)], records: [ProjectMapping.MoodboardMediaRecord])? in
+      () -> (
+        rows: [(shuffleId: Int64, weight: Float)], records: [ProjectMapping.MoodboardMediaRecord],
+        fullPictures: [ProjectMapping.FullPictureRecord]
+      )? in
       let here = ProjectTree(
         nodes: Array(
           workspace.fetch(for: TensorHistoryNode.self).where(
@@ -588,16 +598,37 @@ final nonisolated class Project: Sendable {
         items: false)
       guard let step = here.steps(tensorId: key).contains(id) ? id : readTree(items: false).step(tensorId: key)
       else { return nil }
-      return (moodboardRows(at: step), moodboardRecords(at: step))
+      return (moodboardRows(at: step), moodboardRecords(at: step), fullPictureRecords(at: step))
     }
   }
 
   /// The first moodboard picture with weight the step `id` went in with, which `key` finds as
-  /// `moodboard(at:key:)` does; nil when there's none, or that very picture can't be read: the next
-  /// one isn't what the step was made from.
-  func firstReference(at id: StepID, key: Int64) -> (image: CGImage, weight: Float)? {
-    guard let row = moodboardRecord(at: id, key: key)?.rows.first(where: { $0.weight > 0 }) else { return nil }
-    return moodboardImages(of: [row]).first.map { ($0.image, $0.weight) }
+  /// `moodboard(at:key:)` does, with its full-size copy when the project has it; nil when there's
+  /// none, or that very picture can't be read: the next one isn't what the step was made from.
+  func firstReference(at id: StepID, key: Int64) -> (image: CGImage, weight: Float, full: FullPicture.Stored?)? {
+    guard let found = moodboardRecord(at: id, key: key), let index = found.rows.firstIndex(where: { $0.weight > 0 }),
+          let row = moodboardImages(of: [found.rows[index]]).first
+    else { return nil }
+    let record = found.fullPictures.first { $0.index == index }
+    return (row.image, row.weight, record.flatMap { fullPicture($0.picture) })
+  }
+
+  /// The full-size moodboard picture `record` names (`ProjectMapping.FullPictureRecord`); nil when
+  /// it's gone, or isn't the one recorded.
+  func fullPicture(_ record: FullPicture.Record) -> FullPicture.Stored? {
+    let name = ProjectMapping.FullPictureRecord.tensorName(record)
+    let png = storeAccess.withLock { _ -> Data? in
+      var png: Data?
+      graph.openStore(url.path, flags: [.readOnly]) { store in
+        // Its size first, which reads none of it.
+        guard let shape = store.read(like: name)?.shape, shape.count == 1, (1...FullPicture.maximumBytes).contains(shape[0]),
+              let tensor = store.read(name).map({ Tensor<UInt8>($0) }), tensor.shape == shape
+        else { return }
+        png = tensor.withUnsafeBytes { Data($0.prefix(shape[0])) }
+      }
+      return png
+    }
+    return png.map(FullPicture.mapped).flatMap { FullPicture.validated($0, record) }
   }
 
   /// The item's image: an entry's is its canvas's, none for an empty one. A sketch's has its
@@ -1009,10 +1040,11 @@ final nonisolated class Project: Sendable {
   /// The file an imported video's record names; nil for a name this app doesn't write.
   func mediaURL(_ record: Media.Record) -> URL? { Media.url(of: record, inProject: url) }
 
-  /// A moodboard image going into a step.
+  /// A moodboard image going into a step, with its full-size copy when the step keeps it.
   struct MoodboardTensor: Sendable {
     var tensor: Tensor<FloatType>
     var weight: Float
+    var full: FullPicture.Stored?
   }
 
   /// A video run's clip, beyond its frames.
@@ -1060,6 +1092,8 @@ final nonisolated class Project: Sendable {
     var shuffleId: Int64?
     var tensor: Tensor<FloatType>
     var weight: Float
+    /// The picture at its full size, shared by content (`placeFullPictures`).
+    var full: FullPicture.Stored?
   }
 
   /// A clip or audio file going into an entry's moodboard (`ProjectMapping.MoodboardMediaRecord`),
@@ -1103,7 +1137,7 @@ final nonisolated class Project: Sendable {
     settings: [String: JSONValue], createdAt: Date, after parentKey: Int64?, sketch: Bool = false
   ) async throws -> AppendedEntry {
     for sharing in [true, false] {
-      let moods = sharing ? moodboard : moodboard.map { EntryMood(shuffleId: nil, tensor: $0.tensor, weight: $0.weight) }
+      let moods = sharing ? moodboard : moodboard.map { EntryMood(shuffleId: nil, tensor: $0.tensor, weight: $0.weight, full: $0.full) }
       if let appended = try await appendEntryOnce(
         reason: reason, keyed: keyed, canvas: canvas, mask: mask, moodboard: moods, media: media, sharingAudio: sharing,
         thumbnail: thumbnail, model: model,
@@ -1167,6 +1201,7 @@ final nonisolated class Project: Sendable {
       removeTensors(written)
       throw error
     }
+    let fullPictures = placeFullPictures(moodboard.map(\.full), written: &written)
     var moodboardPreview: Int64 = 0
     for (entry, shuffleId) in zip(moodboard, shuffleIds) {
       moodboardPreview &+= shuffleId &* Int64((entry.weight * 1000).rounded())
@@ -1193,7 +1228,7 @@ final nonisolated class Project: Sendable {
         }
         // So are the audio tensors shared: some entry still names each.
         if !placed.reused.isEmpty {
-          let named = Set(rows.nodes.flatMap(Self.boardAudioNames(of:)))
+          let named = Set(rows.nodes.flatMap(Self.sharedBoardNames(of:)))
           guard Set(placed.reused.map { "audio_\($0)" }).isSubset(of: named) else {
             lostShared = true
             return
@@ -1251,7 +1286,7 @@ final nonisolated class Project: Sendable {
           negativePrompt: negativePrompt, seed: seed, tensorId: imageTensorId ?? 0, previewId: previewId,
           wallClock: wallClock, generationTime: 0, reason: reason, generated: false,
           moodboardCount: moodboard.count, parentTensorId: parent.flatMap { tree.steps[$0]?.key },
-          layerCount: Int32(layers.count),
+          fullPictures: fullPictures, layerCount: Int32(layers.count),
           contentOffset: layered ? source.map { ($0.contentOffsetX, $0.contentOffsetY) } : nil,
           canvasScale: layered ? source?.scaleFactorBy120 : nil, entryKey: key, entryMask: mask, isEntry: true,
           isSketch: sketch && reason == .imported, moodboardMedia: placed.records)
@@ -1291,6 +1326,7 @@ final nonisolated class Project: Sendable {
       removeTensors(written)
       throw writeFailure
     }
+    putBackFullPictures(moodboard.compactMap(\.full))
     // As `append`: the new step is the newest.
     setCurrentStep(nil)
     return appended
@@ -1367,6 +1403,75 @@ final nonisolated class Project: Sendable {
     return profile.moodboardMedia ?? profile.ref2vaReferences.map(ProjectMapping.Ref2VAReferenceRecord.boardMedia) ?? []
   }
 
+  /// The full-size moodboard pictures a step names, read without decoding the profile of a step that
+  /// names none.
+  private static func fullPictures(of node: TensorHistoryNode) -> [ProjectMapping.FullPictureRecord] {
+    guard contains(node.profileData, "moodboard_full") else { return [] }
+    return ProjectMapping.Profile(node.profileData)?.moodboardFull ?? []
+  }
+
+  private func fullPictureRecords(at id: StepID) -> [ProjectMapping.FullPictureRecord] {
+    workspace.fetch(for: TensorHistoryNode.self).where(
+      TensorHistoryNode.lineage == id.lineage && TensorHistoryNode.logicalTime == id.logicalTime
+    ).first.map { Self.fullPictures(of: $0) } ?? []
+  }
+
+  /// Writes the full-size copies of a step's moodboard pictures, each by its digest unless the store
+  /// has it, and returns their records (`pictures` by row); names it wrote are added to `written`.
+  /// One that can't be written is left out: the step still has the smaller picture.
+  private func placeFullPictures(_ pictures: [FullPicture.Stored?], written: inout [String]) -> [ProjectMapping.FullPictureRecord] {
+    guard pictures.contains(where: { $0 != nil }) else { return [] }
+    var records: [ProjectMapping.FullPictureRecord] = []
+    var added: [String] = []
+    storeAccess.withLock { _ in
+      _ = withWritableStore { store in
+        for (index, picture) in pictures.prefix(ProjectMapping.FullPictureRecord.maximumCount).enumerated() {
+          guard let picture else { continue }
+          let record = ProjectMapping.FullPictureRecord(index: index, picture: picture.record)
+          if Self.holds(store, picture) {
+            records.append(record)
+          } else if Self.write(picture, to: store) {
+            records.append(record)
+            added.append(record.tensorName)
+          }
+        }
+      }
+    }
+    written += added
+    return records
+  }
+
+  /// Writes back any of `pictures` the store no longer has, as `putBackSounds` does, while a step
+  /// still names it: one let go with its last step stays gone.
+  private func putBackFullPictures(_ pictures: [FullPicture.Stored]) {
+    guard !pictures.isEmpty else { return }
+    storeAccess.withLock { _ in
+      _ = withWritableStore { store in
+        let gone = pictures.filter { !Self.holds(store, $0) }
+        guard !gone.isEmpty else { return }
+        let named = Set(workspace.fetch(for: TensorHistoryNode.self).all().flatMap(Self.sharedBoardNames(of:)))
+        for picture in gone where named.contains(ProjectMapping.FullPictureRecord.tensorName(picture.record)) {
+          _ = Self.write(picture, to: store)
+        }
+      }
+    }
+  }
+
+  private static func holds(_ store: DynamicGraph.Store, _ picture: FullPicture.Stored) -> Bool {
+    guard let shape = store.read(like: ProjectMapping.FullPictureRecord.tensorName(picture.record))?.shape else { return false }
+    return shape.count == 1 && shape[0] == picture.png.count
+  }
+
+  /// Uncompressed: a PNG already is.
+  private static func write(_ picture: FullPicture.Stored, to store: DynamicGraph.Store) -> Bool {
+    var tensor = Tensor<UInt8>(.CPU, .C(picture.png.count))
+    tensor.withUnsafeMutableBytes { _ = picture.png.copyBytes(to: $0) }
+    let failure = Log.attempt(Log.history, "Saving a moodboard picture's full-size copy") {
+      try store.write(ProjectMapping.FullPictureRecord.tensorName(picture.record), tensor: tensor, strict: true)
+    }
+    return failure == nil
+  }
+
   /// Whether `bytes` hold `marker`'s UTF-8.
   private static func contains(_ bytes: [UInt8], _ marker: String) -> Bool {
     let marker = Array(marker.utf8)
@@ -1374,13 +1479,16 @@ final nonisolated class Project: Sendable {
     return (0...(bytes.count - marker.count)).contains { bytes[$0] == marker[0] && Array(bytes[$0..<($0 + marker.count)]) == marker }
   }
 
-  /// The moodboard `audio_<id>` tensors a step names: an entry's or an H3 Ref2VA run's, which
-  /// share them by content (`placeMoodboardAudio`) and let one go with the last step naming it.
-  fileprivate static func boardAudioNames(of node: TensorHistoryNode) -> [String] {
+  /// The moodboard tensors a step names that steps share by content, each of which goes with the last
+  /// step naming it: an entry's or an H3 Ref2VA run's `audio_<id>` (`placeMoodboardAudio`), and
+  /// the full-size copies of its pictures (`placeFullPictures`).
+  fileprivate static func sharedBoardNames(of node: TensorHistoryNode) -> [String] {
     let bytes = node.profileData
-    guard contains(bytes, "moodboard_media") || contains(bytes, "ref2va_references"), let profile = ProjectMapping.Profile(bytes)
+    guard ["moodboard_media", "ref2va_references", "moodboard_full"].contains(where: { contains(bytes, $0) }),
+          let profile = ProjectMapping.Profile(bytes)
     else { return [] }
     return (profile.moodboardMedia ?? []).compactMap(\.audioTensorName) + (profile.ref2vaReferences ?? []).compactMap(\.audioTensorName)
+      + (profile.moodboardFull ?? []).map(\.tensorName)
   }
 
   /// A run's references going into its step (`ProjectMapping.Ref2VAReferenceRecord`): a record as
@@ -1506,6 +1614,7 @@ final nonisolated class Project: Sendable {
     let layered = refined?.layers.flatMap { layeredRefine($0, frameTensorId: tensorIds[0]) }
     // The record as saved, naming its data's tensors.
     var edit: Edit.Record?
+    var fullPictures: [ProjectMapping.FullPictureRecord] = []
     // H3 Ref2VA's references as saved, naming their sound's tensors.
     var runReferences: (records: [ProjectMapping.Ref2VAReferenceRecord], sounds: [String: Tensor<Float>])?
     var written: [String] = []
@@ -1536,6 +1645,7 @@ final nonisolated class Project: Sendable {
         edit = try storeEditBlobs(editToSave.record, editToSave.blobs, written: &written)
       }
       if !references.isEmpty { runReferences = try placeRunReferences(references, written: &written) }
+      fullPictures = placeFullPictures(moodboard.map(\.full), written: &written)
     } catch {
       removeTensors(written)
       throw error
@@ -1600,6 +1710,7 @@ final nonisolated class Project: Sendable {
             edit: index == 0 ? edit : nil,
             depthMap: index == 0 ? depthMap : nil,
             snapback: index == 0 ? snapback : nil,
+            fullPictures: index == 0 ? fullPictures : [],
             layerCount: index == 0 ? layered.map { Int32($0.rows.count) } : nil,
             contentOffset: index == 0 ? layered.map { ($0.rows.last!.x, $0.rows.last!.y) } : nil,
             canvasScale: index == 0 ? layered.map { $0.rows.last!.scaleFactorBy120 } : nil,
@@ -1659,6 +1770,7 @@ final nonisolated class Project: Sendable {
     // check above and this step's commit: put back what's gone.
     if let edit, let editToSave { _ = try? storeEditBlobs(edit, editToSave.blobs, written: &written) }
     if let runReferences { putBackSounds(runReferences.sounds) }
+    putBackFullPictures(moodboard.compactMap(\.full))
     // As pushHistory: the new step is the newest, which is where an open starts by default.
     setCurrentStep(nil)
     return HistoryItem(
@@ -1947,10 +2059,10 @@ final nonisolated class Project: Sendable {
           let otherInputAudio = Set(others.compactMap { ProjectMapping.Profile($0.profileData)?.inputAudioId })
           names += inputAudio.subtracting(otherInputAudio).map { "audio_\($0)" }
         }
-        // An entry's moodboard audio goes with the last entry naming it.
-        let boardAudio = Set(nodes.flatMap(Self.boardAudioNames(of:)))
-        if !boardAudio.isEmpty {
-          names += boardAudio.subtracting(others.flatMap(Self.boardAudioNames(of:)))
+        // Moodboard audio and full-size pictures go with the last step naming them.
+        let boardData = Set(nodes.flatMap(Self.sharedBoardNames(of:)))
+        if !boardData.isEmpty {
+          names += boardData.subtracting(others.flatMap(Self.sharedBoardNames(of:)))
         }
         // An edit's data goes with the last step naming it, as an input's audio does.
         let editData = Set(nodes.flatMap { ProjectMapping.Profile($0.profileData)?.edit?.tensorNames ?? [] })
@@ -2166,11 +2278,11 @@ final nonisolated class Project: Sendable {
         {
           names.append("audio_\(inputAudioId)")
         }
-        // An entry's moodboard audio goes with the last entry naming it.
-        let boardAudio = Self.boardAudioNames(of: node)
-        if !boardAudio.isEmpty {
-          let otherAudio = Set(others.flatMap(Self.boardAudioNames(of:)))
-          names += boardAudio.filter { !otherAudio.contains($0) }
+        // Moodboard audio and full-size pictures go with the last step naming them.
+        let boardData = Self.sharedBoardNames(of: node)
+        if !boardData.isEmpty {
+          let otherData = Set(others.flatMap(Self.sharedBoardNames(of:)))
+          names += Set(boardData).filter { !otherData.contains($0) }
         }
         // An edit's data goes with the last step naming it, as an input's audio does.
         if let editData = profile?.edit?.tensorNames, !editData.isEmpty {
@@ -2717,15 +2829,15 @@ final nonisolated class Project: Sendable {
     if !written { throw writeFailure }
   }
 
-  /// Removes tensors, but never a moodboard sound (`MoodboardMediaRecord.audioIds`) a committed
-  /// step names now: a delete decides to let one go in its transaction, and a run or entry saved
-  /// after it may share that very sound before the delete gets here (`removable`).
+  /// Removes tensors, but never a moodboard sound (`MoodboardMediaRecord.audioIds`) or full-size
+  /// picture a committed step names now: a delete decides to let one go in its transaction, and a
+  /// run or entry saved after it may share that very one before the delete gets here (`removable`).
   private func removeTensors(_ names: [String]) {
     guard !names.isEmpty else { return }
     storeAccess.withLock { _ in
       var removing = names
-      if names.contains(where: Self.isBoardAudioName) {
-        let named = Set(workspace.fetch(for: TensorHistoryNode.self).all().flatMap(Self.boardAudioNames(of:)))
+      if names.contains(where: Self.isSharedBoardName) {
+        let named = Set(workspace.fetch(for: TensorHistoryNode.self).all().flatMap(Self.sharedBoardNames(of:)))
         removing = Self.removable(names, named: named)
       }
       _ = withWritableStore { store in
@@ -2741,10 +2853,17 @@ final nonisolated class Project: Sendable {
     return ProjectMapping.MoodboardMediaRecord.audioIds.contains(id)
   }
 
-  /// `names` without the moodboard sounds in `named` (what committed steps name when they're
-  /// removed): any other tensor goes as asked.
+  /// Whether `name` is a tensor steps share by content (`sharedBoardNames`): a moodboard sound's or
+  /// full-size picture's.
+  nonisolated static func isSharedBoardName(_ name: String) -> Bool {
+    let prefix = ProjectMapping.FullPictureRecord.tensorPrefix
+    return isBoardAudioName(name) || name.hasPrefix(prefix) && FullPicture.isDigest(name.dropFirst(prefix.count))
+  }
+
+  /// `names` without the moodboard sounds and full-size pictures in `named` (what committed steps
+  /// name when they're removed): any other tensor goes as asked.
   nonisolated static func removable(_ names: [String], named: Set<String>) -> [String] {
-    names.filter { !(isBoardAudioName($0) && named.contains($0)) }
+    names.filter { !(isSharedBoardName($0) && named.contains($0)) }
   }
 
   /// Opens the tensor store by path to write, the caller holding `storeAccess`: only while the

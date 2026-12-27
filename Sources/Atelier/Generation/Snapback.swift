@@ -499,6 +499,16 @@ nonisolated extension Snapback {
     }
   }
 
+  /// The full-size copy of `request`'s moodboard picture at `index`, when the step it makes keeps
+  /// it: only the picture Keep Unchanged Pixels compares the step with (`unavailable`,
+  /// `Project.firstReference`), since each is as large as the step itself.
+  static func fullPicture(of request: GenerationEngine.Request, at index: Int) -> FullPicture? {
+    guard let full = request.moodboard[index].full, index == request.moodboard.firstIndex(where: { $0.weight > 0 }) else { return nil }
+    let isEdit = request.canvas == nil
+      && readsReferences(model: request.model, loras: request.configuration.loras.compactMap(\.file))
+    return isEdit || request.snapback != nil || request.colorMatch != nil ? full : nil
+  }
+
   /// Why Keep Unchanged Pixels wouldn't run on a run of `model` that `sendsCanvas` (an image on the
   /// canvas, in Edit mode), with a mask or transparent areas (`masksCanvas`) and `upscaler`; nil
   /// when it would. The inspector disables its row for the same reasons. `masksCanvas` is asked
