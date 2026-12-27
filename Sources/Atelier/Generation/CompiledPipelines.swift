@@ -18,32 +18,49 @@ final nonisolated class CompiledPipelines: Sendable {
 
   /// Fewer new pipelines than this aren't worth a file of their own; they wait in memory for the
   /// next run's.
-  private static let minimumToSave = 16
+  static let minimumToSave = 16
+
+  /// What ccv does with the archives, apart so tests can do without a GPU.
+  struct Archiver: Sendable {
+    /// Reads from these archives from now on, and collects what's compiled for `write` to save at
+    /// the last path.
+    var use: @Sendable (_ archives: [URL], _ part: URL) -> Void
+    var counts: @Sendable () -> (read: Int, compiled: Int)
+    /// How many pipelines were saved, or nil if they couldn't be: ccv then still has them.
+    var write: @Sendable () -> Int?
+
+    static let ccv = Archiver(
+      use: { DynamicGraph.binaryArtifacts = .init(pathsToRead: $0.map(\.path), pathToWrite: $1.path) },
+      counts: { DynamicGraph.binaryArtifactsCounts },
+      write: { DynamicGraph.writeBinaryArtifacts() })
+  }
 
   private let folder: PipelineArchiveFolder?
+  private let archiver: Archiver
   /// Everything below runs here: `DynamicGraph.binaryArtifacts` isn't safe to set from two threads.
   private let queue = DispatchQueue(label: "Atelier.pipelines", qos: .utility)
   private struct State {
-    var isOpen = false
-    /// Where ccv writes next, named by `PipelineArchiveFolder.newPart`.
+    /// Where ccv writes next, named by `PipelineArchiveFolder.newPart`; nil until `open`.
     var part: URL?
-    /// `DynamicGraph.binaryArtifactsCounts.compiled` as of the last save.
+    /// `Archiver.counts().compiled` as of the last save.
     var saved = 0
+    var hasLoggedFailure = false
   }
 
   private let state = Mutex(State())
 
-  init(folder: PipelineArchiveFolder?) {
+  init(folder: PipelineArchiveFolder?, archiver: Archiver = .ccv) {
     self.folder = folder
+    self.archiver = archiver
   }
 
   /// Has the engine read the kept pipelines, and collect the ones it compiles. Call it before the
   /// engine's first run; later calls do nothing.
   func open() async {
-    guard let folder, !state.withLock({ $0.isOpen }) else { return }
+    guard let folder, state.withLock({ $0.part }) == nil else { return }
     await withCheckedContinuation { continuation in
       queue.async {
-        if !self.state.withLock({ $0.isOpen }) {
+        if self.state.withLock({ $0.part }) == nil {
           let start = Date()
           folder.removeOutdated()
           let archives = folder.archives()
@@ -59,7 +76,7 @@ final nonisolated class CompiledPipelines: Sendable {
   /// caller or the engine. Call it when a run ends.
   func saveNew() {
     guard folder != nil else { return }
-    queue.async { self.save(atLeast: Self.minimumToSave) }
+    queue.async { self.save() }
   }
 
   /// Finishes a save under way before the app quits, and saves what was compiled since. A scripted
@@ -70,21 +87,31 @@ final nonisolated class CompiledPipelines: Sendable {
       if folder.isDiscardedAtQuit {
         try? FileManager.default.removeItem(at: folder.root)
       } else {
-        save(atLeast: Self.minimumToSave)
+        save()
       }
+      guard state.withLock({ $0.part }) != nil else { return }
+      let counts = archiver.counts()
+      Self.log("\(counts.read) from the cache, \(counts.compiled) compiled since launch")
     }
   }
 
-  private func save(atLeast minimum: Int) {
-    let (isOpen, part, saved) = state.withLock { ($0.isOpen, $0.part, $0.saved) }
-    guard let folder, isOpen, let part else { return }
-    let counts = DynamicGraph.binaryArtifactsCounts
-    Self.log("\(counts.read) from the cache, \(counts.compiled) compiled since launch")
-    guard counts.compiled - saved >= minimum else { return }
+  private func save() {
+    let (part, saved) = state.withLock { ($0.part, $0.saved) }
+    guard let folder, let part else { return }
+    let compiled = archiver.counts().compiled
+    guard compiled - saved >= Self.minimumToSave else { return }
     let start = Date()
-    state.withLock { $0.saved = counts.compiled }
-    guard let written = DynamicGraph.writeBinaryArtifacts(), written > 0, let archive = folder.commit(part) else {
+    guard folder.makeWritable(), let written = archiver.write() else {
+      // Not counted as saved, so the next run's end tries again with these too.
       try? FileManager.default.removeItem(at: part)
+      logFailure(in: folder)
+      return
+    }
+    state.withLock { $0.saved = compiled }
+    guard written > 0 else { return }
+    guard let archive = folder.commit(part) else {
+      try? FileManager.default.removeItem(at: part)
+      logFailure(in: folder)
       return
     }
     folder.prune()
@@ -94,31 +121,62 @@ final nonisolated class CompiledPipelines: Sendable {
 
   private func use(_ archives: [URL], in folder: PipelineArchiveFolder) {
     let part = folder.newPart()
-    state.withLock {
-      $0.isOpen = true
-      $0.part = part
-    }
-    DynamicGraph.binaryArtifacts = .init(pathsToRead: archives.map(\.path), pathToWrite: part?.path)
+    state.withLock { $0.part = part }
+    archiver.use(archives, part)
   }
 
-  /// In the app's Caches folder, which iPadOS empties when it needs the room. A scripted run gets
-  /// a temporary folder of its own, `--pipeline-cache DIR` names another temporary folder, and
-  /// `--pipeline-cache off` runs without.
+  /// Once per launch: a folder that can't be written fails after every run.
+  private func logFailure(in folder: PipelineArchiveFolder) {
+    let isFirst = state.withLock { state in
+      defer { state.hasLoggedFailure = true }
+      return !state.hasLoggedFailure
+    }
+    guard isFirst else { return }
+    Log.engine.error("Compiled pipelines: couldn't save in \(folder.folder.path, privacy: .public)")
+    if Automation.hasScriptedRunFlag { print("pipelines: couldn't save in \(folder.folder.path)") }
+  }
+
+  /// In the app's Caches folder, which iPadOS empties when it needs the room. A scripted run's is
+  /// `scriptedFolder`.
   private static var launchFolder: PipelineArchiveFolder? {
     guard let gpu = MTLCreateSystemDefaultDevice()?.architecture.name else { return nil }
     let key = PipelineArchiveFolder.key(system: systemBuild, gpu: gpu)
     guard Automation.isRequested else {
       return PipelineArchiveFolder(root: URL.cachesDirectory.appending(path: "Atelier/Pipelines", directoryHint: .isDirectory), key: key)
     }
-    let arguments = CommandLine.arguments
-    guard let index = arguments.firstIndex(of: "--pipeline-cache"), index + 1 < arguments.count else {
-      return (try? ScratchFolders.make("pipelines")).map { PipelineArchiveFolder(root: $0, key: key, isDiscardedAtQuit: true) }
+    return scriptedFolder(FolderArgument(CommandLine.arguments), key: key)
+  }
+
+  /// `--pipeline-cache`'s value.
+  enum FolderArgument: Equatable {
+    case absent, off, missingValue
+    case folder(String)
+
+    init(_ arguments: [String]) {
+      guard let index = arguments.firstIndex(of: "--pipeline-cache") else {
+        self = .absent
+        return
+      }
+      let value = arguments.dropFirst(index + 1).first
+      switch value {
+      case nil: self = .missingValue
+      case "off": self = .off
+      case let value?: self = value.isEmpty || value.hasPrefix("-") ? .missingValue : .folder(value)
+      }
     }
-    // Files in it can be deleted (`prune`), so like every folder a scripted run changes, it has to
-    // be a temporary one.
-    let path = arguments[index + 1]
-    guard path != "off", ScratchFolders.isTemporary(path) else { return nil }
-    return PipelineArchiveFolder(root: URL(fileURLWithPath: path, isDirectory: true), key: key)
+  }
+
+  /// A temporary folder of the run's own, or the one named: it has to be temporary too, because
+  /// files in it can be deleted (`prune`). `Automation.runIfRequested` refuses any other.
+  static func scriptedFolder(_ argument: FolderArgument, key: String) -> PipelineArchiveFolder? {
+    switch argument {
+    case .absent:
+      (try? ScratchFolders.make("pipelines")).map { PipelineArchiveFolder(root: $0, key: key, isDiscardedAtQuit: true) }
+    case .folder(let path) where ScratchFolders.isTemporary(path):
+      PipelineArchiveFolder(root: URL(fileURLWithPath: path, isDirectory: true), key: key)
+    case .off, .missingValue, .folder:
+      nil
+    }
   }
 
   /// The system's build, e.g. "26C62": an update can bring another shader compiler.
@@ -190,10 +248,16 @@ nonisolated struct PipelineArchiveFolder: Sendable {
     }
   }
 
-  /// A path for ccv to write an archive to before `commit`; nil if the folder can't be made.
-  func newPart() -> URL? {
-    guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return nil }
-    return folder.appending(path: UUID().uuidString).appendingPathExtension("part")
+  /// Makes the folder if it isn't there, or no longer is: Caches can be emptied at any time.
+  /// Returns whether files can be written in it.
+  func makeWritable() -> Bool {
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    return FileManager.default.isWritableFile(atPath: folder.path)
+  }
+
+  /// A path for ccv to write an archive to, after `makeWritable` and before `commit`.
+  func newPart() -> URL {
+    folder.appending(path: UUID().uuidString).appendingPathExtension("part")
   }
 
   /// Makes the archive written at `part` one of `archives`, all at once. Returns where it is now,

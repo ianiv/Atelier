@@ -196,6 +196,17 @@ enum Automation {
     if isRequested, args.contains("--generate"), args.contains("--download") {
       requireScratch([model.modelsDirectory] + model.additionalModelsDirectories, for: "--generate --download")
     }
+    // `CompiledPipelines` deletes old files in the folder it keeps.
+    if isRequested {
+      switch CompiledPipelines.FolderArgument(args) {
+      case .folder(let folder): requireScratch([folder], for: "--pipeline-cache")
+      case .missingValue:
+        print("FAIL --pipeline-cache: pass a temporary folder, or off; nothing was changed")
+        fflush(stdout)
+        exit(2)
+      case .absent, .off: break
+      }
+    }
     // Checks that delete History steps (their own) work in a project named on the command line,
     // never the person's current or default one.
     let deletesSteps = ["--generate", "--create-delete-check", "--input-entries-check", "--edit-tools-check", "--paint-check", "--timeline-check", "--reference-video-check"]
