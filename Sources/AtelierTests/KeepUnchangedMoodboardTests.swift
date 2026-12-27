@@ -95,7 +95,7 @@ struct KeepUnchangedMoodboardTests {
     #expect(failure((1536, 1024), (1540, 1028)) == nil, "within the slack")
     #expect(
       failure((1536, 1024), (1280, 832))?.localizedDescription
-        == "The moodboard picture is 1536×1024 and this image 1280×832, so they don't line up. A size of 1344×896 would.")
+        == "The moodboard picture is 1536×1024 and this image 1280×832, so they don't line up. A size of 1536×1024 would.")
     #expect(
       failure((1536, 1024), (3072, 2048))?.localizedDescription
         == "The moodboard picture is 1536×1024, smaller than this image (3072×2048).")
@@ -107,7 +107,16 @@ struct KeepUnchangedMoodboardTests {
 
   @Test func suggestedSizesLineUp() throws {
     let large = try #require(Snapback.suggestedSize(picture: (6000, 4000), near: (1280, 832), maxSide: 4096))
-    #expect(large == (1344, 896))
+    #expect(large == (1536, 1024), "the nearest one the one-click takes")
+    for (picture, near, expected) in [
+      ((3000, 2000), (1280, 832), (1536, 1024)), ((6000, 4000), (2880, 1856), (2880, 1920)), ((4000, 3000), (1024, 1024), (1536, 1152)),
+    ] {
+      let size = try #require(Snapback.suggestedSize(picture: picture, near: near, maxSide: 4096))
+      #expect(size == expected)
+    }
+    // Every size on the grid is smaller than this picture.
+    let smaller = try #require(Snapback.suggestedSize(picture: (1000, 700), near: (1024, 768), maxSide: 4096))
+    #expect(smaller == (832, 576))
     let limited = try #require(Snapback.suggestedSize(picture: (6000, 4000), near: (6016, 4096), maxSide: 2048))
     #expect(limited.width <= 2048 && limited.height <= 2048)
     for picture in [(1536, 864), (4000, 3000), (1100, 1536), (2048, 877)] {

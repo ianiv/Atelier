@@ -419,24 +419,28 @@ nonisolated extension Snapback {
   }
 
   /// The size on Create's 64-pixel grid nearest `image` that lines up with `picture`, no side past
-  /// `maxSide`; nil when there's none.
+  /// `maxSide`; nil when there's none. One smaller than the model gets the picture at, which may
+  /// drift (`mayDrift`), only when every size is.
   static func suggestedSize(
     picture: (width: Int, height: Int), near image: (width: Int, height: Int), maxSide: Int
   ) -> (width: Int, height: Int)? {
     guard picture.width > 0, picture.height > 0 else { return nil }
-    var best: (width: Int, height: Int)?
-    var nearest = Int.max
+    let scale = min(Double(Moodboard.maxSide) / Double(max(picture.width, picture.height)), 1)
+    let given = (width: Int((Double(picture.width) * scale).rounded()), height: Int((Double(picture.height) * scale).rounded()))
+    var best: (width: Int, height: Int)?, smaller: (width: Int, height: Int)?
+    var nearest = Int.max, nearestSmaller = Int.max
     for width in stride(from: 64, through: min(picture.width + referenceSlack, maxSide), by: 64) {
       let height = SizePreset.snap(Double(width) * Double(picture.height) / Double(picture.width))
       let size = (width: width, height: height)
       guard height <= maxSide, matchesShape(picture: picture, image: size), isLargeEnough(picture: picture, image: size) else { continue }
       let distance = abs(width - image.width) + abs(height - image.height)
-      if distance < nearest {
-        nearest = distance
-        best = size
+      if mayDrift(given: given, image: size) {
+        if distance < nearestSmaller { (smaller, nearestSmaller) = (size, distance) }
+      } else if distance < nearest {
+        (best, nearest) = (size, distance)
       }
     }
-    return best
+    return best ?? smaller
   }
 
   /// `reference` of the moodboard picture `full`, or of `picture`, the moodboard's copy of it, when

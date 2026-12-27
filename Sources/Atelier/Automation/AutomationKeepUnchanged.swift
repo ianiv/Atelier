@@ -772,9 +772,15 @@ extension Automation {
         model.show(step)
         let waited = await reached { model.imageItem?.tensorId == step.tensorId && model.image != nil && !model.isLoadingCanvasImage }
         let count = history.items.count
+        // A double click.
+        model.keepCanvasUnchanged()
         model.keepCanvasUnchanged()
         let saved = await reached { history.items.count > count && !model.isBusy }
-        check(waited && saved, "\(what): the one-click action makes a result (\(model.errorMessage ?? "no error"))")
+        try? await Task.sleep(for: .milliseconds(500))
+        let settled = await reached { !model.isBusy && model.queue.waiting.isEmpty }
+        check(
+          waited && saved && settled && history.items.count == count + 1,
+          "\(what): the one-click action, clicked twice, makes one result (\(history.items.count - count); \(model.errorMessage ?? "no error"))")
       }
 
       let small = try await edit(Snapback.reference(picture, width: 1152, height: 768), moodboard: moodboard)
@@ -809,7 +815,7 @@ extension Automation {
         rgb: Resample.resizeRGB8(pixels, width: width, height: height, toWidth: 1280, height: 832), width: 1280, height: 832)
       else { return check(false, "a stretched picture could be made") }
       let wide = try await edit(stretched, moodboard: moodboard)
-      let expected = "The moodboard picture is 3000×2000 and this image 1280×832, so they don't line up. A size of 1344×896 would."
+      let expected = "The moodboard picture is 3000×2000 and this image 1280×832, so they don't line up. A size of 1536×1024 would."
       if case .failure(let failure) = await model.keepUnchangedPreview(for: wide) {
         check(failure.localizedDescription == expected, "an edit of another shape is refused naming a size: “\(failure.localizedDescription)”")
       } else {
@@ -838,6 +844,7 @@ extension Automation {
     model.moodboard.removeAll()
     model.moodboard.add(picture)
     await model.flushEntries()
+    await history.fullPicturesLanded()
     await history.reload()
     guard let entry = history.currentItem, entry.entryReason == .moodboard else {
       return check(false, "the moodboard is recorded as an entry")
