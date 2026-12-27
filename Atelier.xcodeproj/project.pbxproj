@@ -74,6 +74,7 @@
 		1D46A0000000000000000003 /* Ideogram46Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D46A0000000000000000004 /* Ideogram46Tests.swift */; };
 		1D46A0000000000000000007 /* SnapbackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D46A0000000000000000008 /* SnapbackTests.swift */; };
 		AF7E5B000000000000000008 /* KeepUnchangedPixelsAfterTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF7E5B000000000000000007 /* KeepUnchangedPixelsAfterTests.swift */; };
+		AF7E5C000000000000000002 /* KeepUnchangedMoodboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF7E5C000000000000000001 /* KeepUnchangedMoodboardTests.swift */; };
 		AF7E5B00000000000000000C /* KeepUnchangedPaneTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF7E5B00000000000000000B /* KeepUnchangedPaneTests.swift */; };
 		9C76D2231A1486ABCB1D5607 /* ImageTensorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 284F72DA4803871AC0ADE8D6 /* ImageTensorTests.swift */; };
 		5BAC00000000000000000001 /* KeepUnchangedPixelsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BAC00000000000000000002 /* KeepUnchangedPixelsTests.swift */; };
@@ -553,6 +554,7 @@
 		1D46A0000000000000000004 /* Ideogram46Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Ideogram46Tests.swift; sourceTree = "<group>"; };
 		1D46A0000000000000000008 /* SnapbackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SnapbackTests.swift; sourceTree = "<group>"; };
 		AF7E5B000000000000000007 /* KeepUnchangedPixelsAfterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeepUnchangedPixelsAfterTests.swift; sourceTree = "<group>"; };
+		AF7E5C000000000000000001 /* KeepUnchangedMoodboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeepUnchangedMoodboardTests.swift; sourceTree = "<group>"; };
 		AF7E5B00000000000000000B /* KeepUnchangedPaneTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeepUnchangedPaneTests.swift; sourceTree = "<group>"; };
 		284F72DA4803871AC0ADE8D6 /* ImageTensorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageTensorTests.swift; sourceTree = "<group>"; };
 		5BAC00000000000000000002 /* KeepUnchangedPixelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeepUnchangedPixelsTests.swift; sourceTree = "<group>"; };
@@ -1476,6 +1478,7 @@
 				1D46A0000000000000000004 /* Ideogram46Tests.swift */,
 				1D46A0000000000000000008 /* SnapbackTests.swift */,
 				AF7E5B000000000000000007 /* KeepUnchangedPixelsAfterTests.swift */,
+				AF7E5C000000000000000001 /* KeepUnchangedMoodboardTests.swift */,
 				AF7E5B00000000000000000B /* KeepUnchangedPaneTests.swift */,
 				284F72DA4803871AC0ADE8D6 /* ImageTensorTests.swift */,
 				5BAC00000000000000000002 /* KeepUnchangedPixelsTests.swift */,
@@ -2188,6 +2191,7 @@
 				1D46A0000000000000000003 /* Ideogram46Tests.swift in Sources */,
 				1D46A0000000000000000007 /* SnapbackTests.swift in Sources */,
 				AF7E5B000000000000000008 /* KeepUnchangedPixelsAfterTests.swift in Sources */,
+				AF7E5C000000000000000002 /* KeepUnchangedMoodboardTests.swift in Sources */,
 				AF7E5B00000000000000000C /* KeepUnchangedPaneTests.swift in Sources */,
 				9C76D2231A1486ABCB1D5607 /* ImageTensorTests.swift in Sources */,
 				5BAC00000000000000000001 /* KeepUnchangedPixelsTests.swift in Sources */,

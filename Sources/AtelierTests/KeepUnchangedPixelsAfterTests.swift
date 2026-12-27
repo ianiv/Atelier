@@ -36,13 +36,15 @@ struct KeepUnchangedPixelsAfterTests {
     upscaled.upscaler = "4x_ultrasharp_f16.ckpt"
     #expect(Snapback.unavailable(upscaled) == .upscaled)
 
-    // A Match Colors result runs with an original in the project, never a moodboard image's.
+    // A Match Colors result runs with an original in the project, or a moodboard picture.
     var match = edit(30, input: 20)
     match.strength = 1
     match.colorMatch = ColorMatch.Record(options: .init(), originalTensorId: 10)
     #expect(Snapback.unavailable(match) == nil)
     match.colorMatch = ColorMatch.Record(options: .init(), originalTensorId: nil)
     #expect(Snapback.unavailable(match) == .noOriginal)
+    match.weightedMoodboardCount = 1
+    #expect(Snapback.unavailable(match) == nil)
 
     var own = edit(40, input: 20)
     own.strength = 1

@@ -2,7 +2,8 @@ import CoreGraphics
 import Foundation
 
 /// Keep Unchanged Pixels after a generation: the canvas command that runs `Snapback` on a saved
-/// edit, against the image it was edited from, and saves the result as a new step after it. The
+/// edit, against the image it was edited from (its canvas, or with nothing on the canvas its
+/// moodboard picture), and saves the result as a new step after it. The
 /// same comparison a run makes with the setting on (`keepingUnchangedPixels`), but on any edit
 /// once it's made, with its four settings chosen (the Keep Unchanged Pixels… sheet,
 /// `KeepUnchangedSheet`) or the script's defaults (the one-click item).
@@ -165,8 +166,9 @@ nonisolated extension Snapback {
   /// fields, not profile ones.
   struct Record: Codable, Hashable, Sendable {
     var options: Options
-    /// The original's image tensor.
-    var originalTensorId: Int64
+    /// The original's image tensor; nil when it's the first moodboard picture with weight, which the
+    /// step it was made from holds, and so does this one.
+    var originalTensorId: Int64?
     /// The share of the picture put back exactly, and the share that changed by the threshold or
     /// more.
     var restored: Double?
@@ -174,7 +176,7 @@ nonisolated extension Snapback {
     /// What shade matching moved the changed part by, L, a and b; nil when it didn't.
     var shift: [Float]?
 
-    init(options: Options, originalTensorId: Int64, restored: Double? = nil, changed: Double? = nil, shift: SIMD3<Float>? = nil) {
+    init(options: Options, originalTensorId: Int64?, restored: Double? = nil, changed: Double? = nil, shift: SIMD3<Float>? = nil) {
       self.options = options
       self.originalTensorId = originalTensorId
       self.restored = restored
@@ -182,16 +184,21 @@ nonisolated extension Snapback {
       self.shift = shift.map { [$0.x, $0.y, $0.z] }
     }
 
-    private enum CodingKeys: String, CodingKey { case originalTensorId, restored, changed, shift }
+    private enum CodingKeys: String, CodingKey { case originalTensorId, originalIsMoodboard, restored, changed, shift }
 
-    /// Read from a project file: a record without an original is none; shares outside 0...1, a
+    /// Read from a project file: a record without an original, which one compared with a moodboard
+    /// picture says it is, is none; shares outside 0...1, a
     /// shift that isn't three finite numbers and the like are left out.
     init(from decoder: Decoder) throws {
       let c = try decoder.container(keyedBy: CodingKeys.self)
       options = try Options(from: decoder)
-      let original = try c.decode(Int64.self, forKey: .originalTensorId)
-      guard original > 0 else { throw DecodingError.dataCorruptedError(forKey: .originalTensorId, in: c, debugDescription: "No original") }
-      originalTensorId = original
+      if !c.contains(.originalTensorId), (try? c.decodeIfPresent(Bool.self, forKey: .originalIsMoodboard)) == true {
+        originalTensorId = nil
+      } else {
+        let original = try c.decode(Int64.self, forKey: .originalTensorId)
+        guard original > 0 else { throw DecodingError.dataCorruptedError(forKey: .originalTensorId, in: c, debugDescription: "No original") }
+        originalTensorId = original
+      }
       func share(_ key: CodingKeys) -> Double? {
         let value = (try? c.decodeIfPresent(Double.self, forKey: key)) ?? nil
         return value.flatMap { $0.isFinite && (0...1).contains($0) ? $0 : nil }
@@ -206,7 +213,11 @@ nonisolated extension Snapback {
     func encode(to encoder: Encoder) throws {
       try options.encode(to: encoder)
       var c = encoder.container(keyedBy: CodingKeys.self)
-      try c.encode(originalTensorId, forKey: .originalTensorId)
+      if let originalTensorId {
+        try c.encode(originalTensorId, forKey: .originalTensorId)
+      } else {
+        try c.encode(true, forKey: .originalIsMoodboard)
+      }
       try c.encodeIfPresent(restored, forKey: .restored)
       try c.encodeIfPresent(changed, forKey: .changed)
       try c.encodeIfPresent(shift, forKey: .shift)
@@ -236,8 +247,8 @@ nonisolated extension Snapback {
     /// The step whose image is compared, by the key History lists it by, which stays the same
     /// when steps are renumbered. For a step this made, the step it was made from.
     var sourceTensorId: Int64
-    /// The original's image tensor.
-    var originalTensorId: Int64
+    /// The original's image tensor; nil for the step's first moodboard picture with weight.
+    var originalTensorId: Int64?
     var options: Options
     /// What the saved step records, once the job has run.
     var record: Record?
@@ -262,6 +273,8 @@ nonisolated extension Snapback {
     var isEditScreen = false
     /// The step's input: the canvas image it was made from (an entry's key, sometimes).
     var inputTensorId: Int64?
+    /// How many moodboard pictures with weight above 0 it went in with.
+    var weightedMoodboardCount = 0
     var model = ""
     var loras: [String] = []
     var strength: Float = 1
@@ -281,6 +294,7 @@ nonisolated extension Snapback {
     facts.isDepthMap = item.sidecar.depthMap != nil
     facts.isEditScreen = item.sidecar.edit != nil
     facts.inputTensorId = item.inputTensorId
+    facts.weightedMoodboardCount = item.weightedMoodboardCount
     facts.model = item.sidecar.model
     if case .array(let loras)? = settings["loras"] {
       facts.loras = loras.compactMap {
@@ -297,31 +311,32 @@ nonisolated extension Snapback {
   }
 
   /// Why Keep Unchanged Pixels can't run on `step`, as far as its facts say; nil when it may (its
-  /// images can still not line up: `pixels(edited:original:)`). It runs on an image a model made
-  /// by editing the canvas (`editsCanvas`), on a Match Colors to Original result with an original
-  /// in the project, and on its own results; never on one made with an upscaler, which is larger
-  /// than what it was made from.
+  /// images can still not line up: `pixels(edited:original:)`, `lineUp`). It runs on an image a
+  /// model made by editing the canvas (`editsCanvas`), or its moodboard picture with nothing on the
+  /// canvas (`readsReferences`), on a Match Colors to Original result with an original in the
+  /// project or a moodboard picture, and on its own results; never on one made with an upscaler,
+  /// which is larger than what it was made from.
   static func unavailable(_ step: StepFacts) -> Failure? {
     if step.isVideo { return .video }
     if step.isEntry || step.isDepthMap || step.isEditScreen { return .notAnEdit }
     if step.upscaler != nil { return .upscaled }
     if step.snapback != nil { return step.inputTensorId == nil ? .noOriginal : nil }
-    if let match = step.colorMatch { return match.originalTensorId == nil ? .noOriginal : nil }
-    guard step.inputTensorId != nil, editsCanvas(model: step.model, loras: step.loras, strength: step.strength) else {
-      return .notAnEdit
-    }
-    return nil
+    if let match = step.colorMatch { return match.originalTensorId == nil && step.weightedMoodboardCount == 0 ? .noOriginal : nil }
+    let isEdit = step.inputTensorId != nil
+      ? editsCanvas(model: step.model, loras: step.loras, strength: step.strength)
+      : step.weightedMoodboardCount > 0 && readsReferences(model: step.model, loras: step.loras)
+    return isEdit ? nil : .notAnEdit
   }
 
   /// What a run on `step` compares: the step whose image it takes (a key History lists steps by)
   /// and the original. The original is an image tensor, or with `originalIsKey` the step's input,
-  /// whose image is the original (an entry's key names its canvas's). Nil when it can't run
-  /// (`unavailable`).
-  static func pair(_ step: StepFacts) -> (source: Int64, original: Int64, originalIsKey: Bool)? {
+  /// whose image is the original (an entry's key names its canvas's), or nil for the source step's
+  /// first moodboard picture with weight. Nil altogether when it can't run (`unavailable`).
+  static func pair(_ step: StepFacts) -> (source: Int64, original: Int64?, originalIsKey: Bool)? {
     guard unavailable(step) == nil else { return nil }
     if let record = step.snapback, let input = step.inputTensorId { return (input, record.originalTensorId, false) }
-    if let original = step.colorMatch?.originalTensorId { return (step.tensorId, original, false) }
-    guard let input = step.inputTensorId else { return nil }
+    if let match = step.colorMatch { return (step.tensorId, match.originalTensorId, false) }
+    guard let input = step.inputTensorId else { return (step.tensorId, nil, false) }
     return (step.tensorId, input, true)
   }
 
@@ -338,7 +353,7 @@ nonisolated extension Snapback {
 
   /// Whether running `options` against `original` on `step` would make the image it already is: a
   /// step this made, with its own settings and original.
-  static func repeats(_ step: StepFacts, options: Options, original: Int64) -> Bool {
+  static func repeats(_ step: StepFacts, options: Options, original: Int64?) -> Bool {
     guard let record = step.snapback else { return false }
     return record.options.snapped == options.snapped && record.originalTensorId == original
   }
@@ -352,6 +367,73 @@ nonisolated extension Snapback {
     guard let reference = rgb8(original), let made = rgb8(edited) else { throw .unreadable }
     guard reference.isOpaque else { throw .transparentOriginal }
     return (made.rgb, reference.rgb)
+  }
+
+  /// How far, in pixels a side, a moodboard picture scaled to an image's area may miss the image's
+  /// sides and still be compared with it. Sizes go in steps of 64, so few pictures match exactly;
+  /// past this what's put back would sit visibly beside where the model drew it.
+  static let referenceSlack = 8
+
+  /// Why the `picture`-sized moodboard picture an image was made from can't be compared with it,
+  /// nil when it can: as it is at the image's size, or resized to it when it has the same shape
+  /// within `referenceSlack` and isn't smaller, since enlarging it would put back blur.
+  static func lineUp(picture: (width: Int, height: Int), image: (width: Int, height: Int), maxSide: Int = SizePreset.largeMaxSide) -> Failure? {
+    if picture == image { return nil }
+    guard matchesShape(picture: picture, image: image) else {
+      let suggested = suggestedSize(picture: picture, near: image, maxSide: maxSide)
+      return .referenceMismatch(
+        picture: (picture.width, picture.height), image: (image.width, image.height), suggested: suggested.map { ($0.width, $0.height) })
+    }
+    guard isLargeEnough(picture: picture, image: image) else {
+      return .referenceTooSmall(picture: (picture.width, picture.height), image: (image.width, image.height))
+    }
+    return nil
+  }
+
+  private static func matchesShape(picture: (width: Int, height: Int), image: (width: Int, height: Int)) -> Bool {
+    guard picture.width > 0, picture.height > 0, image.width > 0, image.height > 0 else { return false }
+    let width = Double(picture.width), height = Double(picture.height)
+    let scale = (Double(image.width) * Double(image.height) / (width * height)).squareRoot()
+    let slack = Double(referenceSlack)
+    return abs(width * scale - Double(image.width)) <= slack && abs(height * scale - Double(image.height)) <= slack
+  }
+
+  private static func isLargeEnough(picture: (width: Int, height: Int), image: (width: Int, height: Int)) -> Bool {
+    image.width <= picture.width + referenceSlack && image.height <= picture.height + referenceSlack
+  }
+
+  /// The size on Create's 64-pixel grid nearest `image` that lines up with `picture`, no side past
+  /// `maxSide`; nil when there's none.
+  static func suggestedSize(
+    picture: (width: Int, height: Int), near image: (width: Int, height: Int), maxSide: Int
+  ) -> (width: Int, height: Int)? {
+    guard picture.width > 0, picture.height > 0 else { return nil }
+    var best: (width: Int, height: Int)?
+    var nearest = Int.max
+    for width in stride(from: 64, through: min(picture.width + referenceSlack, maxSide), by: 64) {
+      let height = SizePreset.snap(Double(width) * Double(picture.height) / Double(picture.width))
+      let size = (width: width, height: height)
+      guard height <= maxSide, matchesShape(picture: picture, image: size), isLargeEnough(picture: picture, image: size) else { continue }
+      let distance = abs(width - image.width) + abs(height - image.height)
+      if distance < nearest {
+        nearest = distance
+        best = size
+      }
+    }
+    return best
+  }
+
+  /// The moodboard `picture` as the original an image of `width` × `height` made from it is
+  /// compared with: untouched at that size, else resized to it. Throws when they don't line up
+  /// (`lineUp`), or the picture has transparent areas.
+  @concurrent static func reference(_ picture: CGImage, width: Int, height: Int) async throws(Failure) -> CGImage {
+    if let failure = lineUp(picture: (picture.width, picture.height), image: (width, height)) { throw failure }
+    guard let pixels = rgb8(picture) else { throw .unreadable }
+    guard pixels.isOpaque else { throw .transparentReference }
+    if picture.width == width, picture.height == height { return picture }
+    let resized = Resample.resizeRGB8(pixels.rgb, width: picture.width, height: picture.height, toWidth: width, height: height)
+    guard let image = cgImage(rgb: resized, width: width, height: height) else { throw .unreadable }
+    return image
   }
 
   /// `edited` with its unchanged pixels put back from `original` with `options`, away from the
@@ -576,6 +658,10 @@ nonisolated extension Snapback {
   enum Failure: LocalizedError, Equatable {
     case video, noImage, notAnEdit, noOriginal, upscaled, transparentOriginal, sameSettings, unreadable, noSettings
     case sizeMismatch(original: (Int, Int), image: (Int, Int))
+    /// A moodboard picture of another shape, with the size nearest the image's that would line up.
+    case referenceMismatch(picture: (Int, Int), image: (Int, Int), suggested: (Int, Int)?)
+    case referenceTooSmall(picture: (Int, Int), image: (Int, Int))
+    case transparentReference
     case projectMissing(String), stepMissing(String), failed(String)
 
     var errorDescription: String? {
@@ -591,6 +677,12 @@ nonisolated extension Snapback {
       case .noSettings: "There are no settings to save the result with yet: wait for the model list to load."
       case .sizeMismatch(let original, let image):
         "The original is \(original.0)×\(original.1) and this image \(image.0)×\(image.1), so they don't line up."
+      case .referenceMismatch(let picture, let image, let suggested):
+        "The moodboard picture is \(picture.0)×\(picture.1) and this image \(image.0)×\(image.1), so they don't line up."
+          + (suggested.map { " A size of \($0.0)×\($0.1) would." } ?? "")
+      case .referenceTooSmall(let picture, let image):
+        "The moodboard picture is \(picture.0)×\(picture.1), smaller than this image (\(image.0)×\(image.1))."
+      case .transparentReference: "The moodboard picture has transparent areas, so there's nothing to put back there."
       case .projectMissing(let name): "The project “\(name)” the image was in is no longer there."
       case .stepMissing(let name): "The image is no longer in the project “\(name)”."
       case .failed(let message): message

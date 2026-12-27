@@ -569,7 +569,16 @@ final nonisolated class Project: Sendable {
     images: [(image: CGImage, weight: Float, shuffleId: Int64)],
     media: [(record: ProjectMapping.MoodboardMediaRecord, audio: Tensor<Float>?)]
   )? {
-    let found = workspace.fetchWithinASnapshot {
+    // The tensors keep their names, so they're read outside the snapshot.
+    guard let found = moodboardRecord(at: id, key: key) else { return nil }
+    return (moodboardImages(of: found.rows), moodboardMedia(of: found.records))
+  }
+
+  /// What's recorded of the moodboard of the step `key` finds, `id` when that's still it.
+  private func moodboardRecord(at id: StepID, key: Int64) -> (
+    rows: [(shuffleId: Int64, weight: Float)], records: [ProjectMapping.MoodboardMediaRecord]
+  )? {
+    workspace.fetchWithinASnapshot {
       () -> (rows: [(shuffleId: Int64, weight: Float)], records: [ProjectMapping.MoodboardMediaRecord])? in
       let here = ProjectTree(
         nodes: Array(
@@ -581,9 +590,14 @@ final nonisolated class Project: Sendable {
       else { return nil }
       return (moodboardRows(at: step), moodboardRecords(at: step))
     }
-    // The tensors keep their names, so they're read outside it.
-    guard let found else { return nil }
-    return (moodboardImages(of: found.rows), moodboardMedia(of: found.records))
+  }
+
+  /// The first moodboard picture with weight the step `id` went in with, which `key` finds as
+  /// `moodboard(at:key:)` does; nil when there's none, or that very picture can't be read: the next
+  /// one isn't what the step was made from.
+  func firstReference(at id: StepID, key: Int64) -> (image: CGImage, weight: Float)? {
+    guard let row = moodboardRecord(at: id, key: key)?.rows.first(where: { $0.weight > 0 }) else { return nil }
+    return moodboardImages(of: [row]).first.map { ($0.image, $0.weight) }
   }
 
   /// The item's image: an entry's is its canvas's, none for an empty one. A sketch's has its

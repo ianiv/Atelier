@@ -4281,14 +4281,15 @@ final class CreateModel {
     let project = project ?? history.project
     func firstMoodboardImage() async -> (image: CGImage, tensorId: Int64?, moodboard: GenerationEngine.Reference?)? {
       guard item.weightedMoodboardCount > 0,
-            let entry = await project.read({ $0.moodboard(at: item.id) }).first(where: { $0.weight > 0 })
+            let entry = await project.read({ $0.firstReference(at: item.id, key: item.tensorId) })
       else { return nil }
       return (entry.image, nil, GenerationEngine.Reference(image: entry.image, weight: entry.weight))
     }
     // A Keep Unchanged Pixels result's input is the edit it was made from; its original is the
     // record's.
     if let record = item.sidecar.snapback {
-      return await project.read { $0.image(tensorId: record.originalTensorId) }.map { ($0, record.originalTensorId, nil) }
+      guard let tensorId = record.originalTensorId else { return await firstMoodboardImage() }
+      return await project.read { $0.image(tensorId: tensorId) }.map { ($0, tensorId, nil) }
     }
     // Matching a match again goes back to its original, not to the image it was matched from.
     if let record = item.sidecar.colorMatch {

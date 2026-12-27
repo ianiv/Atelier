@@ -5,9 +5,10 @@ import Foundation
 
 extension CreateModel {
   /// What Keep Unchanged Pixels on `item`, a step of the open project, compares
-  /// (`Snapback.pair`): the step whose image it takes and the original's image tensor. Nil when it
-  /// can't run on it, or either is no longer listed.
-  func keepUnchangedTarget(for item: HistoryItem) -> (source: HistoryItem, originalTensorId: Int64)? {
+  /// (`Snapback.pair`): the step whose image it takes and the original's image tensor, nil when
+  /// the original is that step's moodboard picture. Nil altogether when it can't run on it, or
+  /// either is no longer there.
+  func keepUnchangedTarget(for item: HistoryItem) -> (source: HistoryItem, originalTensorId: Int64?)? {
     guard let pair = Snapback.pair(Snapback.facts(of: item)), var source = history.item(tensorId: pair.source) else { return nil }
     // An input entry showing the edit stands for its canvas's own step.
     if source.isEntry {
@@ -15,12 +16,13 @@ extension CreateModel {
       source = step
     }
     guard !source.isVideo, source.hasImage else { return nil }
-    guard pair.originalIsKey else { return (source, pair.original) }
+    guard let original = pair.original else { return source.weightedMoodboardCount > 0 ? (source, nil) : nil }
+    guard pair.originalIsKey else { return (source, original) }
     // The input's image: an entry's key names its canvas's; a step's key is its image.
-    if let input = history.item(tensorId: pair.original) {
+    if let input = history.item(tensorId: original) {
       return input.imageTensorId.map { (source, $0) }
     }
-    return ProjectMapping.Profile.entryKeys.contains(pair.original) ? nil : (source, pair.original)
+    return ProjectMapping.Profile.entryKeys.contains(original) ? nil : (source, original)
   }
 
   /// The job Keep Unchanged Pixels on `item` with `options` queues; nil when it can't run on it.
@@ -101,14 +103,29 @@ extension CreateModel {
   func keepUnchangedPreview(for item: HistoryItem) async -> Result<Snapback.Preview, Snapback.Failure> {
     guard let target = keepUnchangedTarget(for: item), let source = target.source.imageTensorId else { return .failure(.noOriginal) }
     let project = history.project
-    guard let edited = await project.read({ $0.image(tensorId: source) }),
-          let original = await project.read({ $0.image(tensorId: target.originalTensorId) })
-    else { return .failure(.unreadable) }
+    guard let edited = await project.read({ $0.image(tensorId: source) }) else { return .failure(.unreadable) }
     do throws(Snapback.Failure) {
-      return .success(try await Snapback.Preview.make(edited: edited, original: original))
+      let original = try await Self.keepUnchangedOriginal(target.originalTensorId, of: target.source, edited: edited, in: project)
+      return .success(try await Snapback.Preview.make(edited: edited, original: original.image))
     } catch {
       return .failure(error)
     }
+  }
+
+  /// The original `edited`, the image of `step` in `project`, is compared with: the image
+  /// `tensorId`, or with none the first moodboard picture with weight `step` was made from, at
+  /// `edited`'s size (`Snapback.reference`), and that picture as the result carries it.
+  private static func keepUnchangedOriginal(
+    _ tensorId: Int64?, of step: HistoryItem, edited: CGImage, in project: Project
+  ) async throws(Snapback.Failure) -> (image: CGImage, moodboard: GenerationEngine.Reference?) {
+    if let tensorId {
+      guard let image = await project.read({ $0.image(tensorId: tensorId) }) else { throw .unreadable }
+      return (image, nil)
+    }
+    let id = step.id, key = step.tensorId
+    guard let picture = await project.read({ $0.firstReference(at: id, key: key) }) else { throw .unreadable }
+    let image = try await Snapback.reference(picture.image, width: edited.width, height: edited.height)
+    return (image, GenerationEngine.Reference(image: picture.image, weight: picture.weight))
   }
 
   /// Queues Keep Unchanged Pixels on `item`, a step of the current project, with `options`
@@ -132,6 +149,11 @@ extension CreateModel {
     SettingsRegistry.apply(dump: source.sidecar.configuration, to: &configuration)
     // Not a generation: the VAE picked for Create doesn't go with it (nor does the step's).
     configuration.autoencoder = nil
+    // A step made from its moodboard says nothing about the setting, and what Create has now isn't
+    // how it was made.
+    if source.sidecar.configuration["keepUnchangedPixels"] == nil {
+      configuration.keepUnchangedPixels = ModelDefaults.keepsUnchangedPixels(source.sidecar.model)
+    }
     var request = GenerationEngine.Request(
       model: source.sidecar.model, prompt: source.sidecar.prompt, negativePrompt: source.sidecar.negativePrompt,
       seed: source.sidecar.seed, configuration: configuration)
@@ -222,15 +244,14 @@ extension CreateModel {
         }
         guard !item.isVideo else { throw Snapback.Failure.video }
         guard let imageTensorId = item.imageTensorId else { throw Snapback.Failure.noImage }
-        guard let edited = await project.read({ $0.image(tensorId: imageTensorId) }),
-              let original = await project.read({ $0.image(tensorId: snapback.originalTensorId) })
-        else { throw Snapback.Failure.unreadable }
+        guard let edited = await project.read({ $0.image(tensorId: imageTensorId) }) else { throw Snapback.Failure.unreadable }
+        let original = try await Self.keepUnchangedOriginal(snapback.originalTensorId, of: item, edited: edited, in: project)
         try Task.checkCancellation()
         setRunMessage("Comparing with the original…", job)
         let report: @Sendable (Double) -> Void = { fraction in
           Task { @MainActor in self.setRunStep(Int(fraction * 950), job) }
         }
-        let (kept, outcome) = try await Snapback.keepingUnchanged(edited, original: original, options: snapback.options, progress: report)
+        let (kept, outcome) = try await Snapback.keepingUnchanged(edited, original: original.image, options: snapback.options, progress: report)
         guard let tensor = await Self.imageTensor(from: kept) else { throw Snapback.Failure.unreadable }
         try Task.checkCancellation()
         setRunMessage("Saving…", job)
@@ -244,7 +265,8 @@ extension CreateModel {
         request.canvasTensorId = item.tensorId
         request.canvasIsImported = false
         request.parentTensorId = HistoryStore.tip(of: item)
-        request.moodboard = []
+        // A moodboard original goes along, so running it or Match Colors on the result finds it there.
+        request.moodboard = original.moodboard.map { [$0] } ?? []
         let record = Snapback.Record(
           options: snapback.options, originalTensorId: snapback.originalTensorId, restored: outcome.restored,
           changed: outcome.changed, shift: outcome.shift)
