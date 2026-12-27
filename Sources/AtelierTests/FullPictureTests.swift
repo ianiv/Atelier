@@ -2,8 +2,11 @@
 import CoreGraphics
 @preconcurrency import Diffusion
 import Foundation
+import ImageIO
 @preconcurrency import NNC
+import Synchronization
 import Testing
+import UniformTypeIdentifiers
 
 /// The full-size copies kept of moodboard pictures (`FullPicture`): which pictures get one, that
 /// it's the picture's own pixels, how one is checked when it's read back from the board's folder, a
@@ -46,6 +49,62 @@ struct FullPictureTests {
     #expect(await FullPicture(image, source: png)?.stored()?.record == stored.record)
     #expect(try FullPicture(source: #require(ImageTensor.png(smallOpaque()))) == nil)
     #expect(FullPicture(source: Data("not an image".utf8)) == nil)
+  }
+
+  /// The file of a 1600×96 picture growing brighter to the right and, in green, downwards, as
+  /// `components` of `bits` bits in `space`, turned by the EXIF `orientation`.
+  private static func file(
+    components: Int, bits: Int, space: CFString, orientation: CGImagePropertyOrientation = .up, type: UTType = .png
+  ) throws -> Data {
+    let width = 1600, height = 96
+    var values: [UInt16] = []
+    for y in 0..<height {
+      for x in 0..<width { values += [x * 65535 / (width - 1), y * 65535 / (height - 1), 20000].prefix(components).map { UInt16($0) } }
+    }
+    let data = bits == 16 ? values.withUnsafeBytes { Data($0) } : Data(values.map { UInt8($0 >> 8) })
+    let order = bits == 16 ? CGBitmapInfo.byteOrder16Little.rawValue : 0
+    let image = try #require(
+      CGImage(
+        width: width, height: height, bitsPerComponent: bits, bitsPerPixel: bits * components, bytesPerRow: width * components * bits / 8,
+        space: #require(CGColorSpace(name: space)), bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue | order),
+        provider: #require(CGDataProvider(data: data as CFData)), decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+    let file = NSMutableData()
+    let destination = try #require(CGImageDestinationCreateWithData(file, type.identifier as CFString, 1, nil))
+    let properties = [kCGImagePropertyOrientation: orientation.rawValue, kCGImageDestinationLossyCompressionQuality: 1] as [CFString: Any]
+    CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+    try #require(CGImageDestinationFinalize(destination))
+    return file as Data
+  }
+
+  /// The full-size copy of a P3, 16-bit, grey or turned picture has the colours and the way up of the
+  /// one the model gets.
+  @Test func copiesMatchTheModels() async throws {
+    let files: [(name: String, data: Data)] = try [
+      ("P3", Self.file(components: 3, bits: 8, space: CGColorSpace.displayP3)),
+      ("16-bit", Self.file(components: 3, bits: 16, space: CGColorSpace.sRGB)),
+      ("16-bit P3", Self.file(components: 3, bits: 16, space: CGColorSpace.displayP3)),
+      ("grey", Self.file(components: 1, bits: 8, space: CGColorSpace.genericGrayGamma2_2)),
+      ("turned", Self.file(components: 3, bits: 8, space: CGColorSpace.sRGB, orientation: .right, type: .jpeg)),
+    ]
+    for (name, data) in files {
+      let image = try #require(ImageLoader.image(from: data))
+      let model = Moodboard.item(image).image
+      let isTurned = name == "turned"
+      for full in try [#require(FullPicture(source: data)), #require(FullPicture(image, source: data)), #require(FullPicture(image))] {
+        let stored = try #require(await full.stored(), "\(name)")
+        #expect(stored.record.width == (isTurned ? 96 : 1600) && stored.record.height == (isTurned ? 1600 : 96), "\(name)")
+        let small = ImageLoader.fitted(try #require(FullPicture.image(stored)), maxSide: Moodboard.maxSide)
+        #expect(small.width == model.width && small.height == model.height, "\(name)")
+        let copy = try #require(Snapback.rgb8(small)).rgb, given = try #require(Snapback.rgb8(model)).rgb
+        try #require(copy.count == given.count)
+        let furthest = zip(copy, given).map { abs(Int($0) - Int($1)) }.max() ?? 0
+        #expect(furthest <= 4, "\(name): \(furthest) levels off")
+        if isTurned {
+          // Turned clockwise, the picture's dark left edge is at the top.
+          #expect(copy[model.width / 2 * 3] < 20 && copy[copy.count - model.width / 2 * 3] > 235)
+        }
+      }
+    }
   }
 
   private func smallOpaque() throws -> CGImage {
@@ -210,6 +269,32 @@ struct FullPictureTests {
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
   }
 
+  /// A queued job whose copy's file is damaged or gone runs with the picture the model gets.
+  @Test func aQueuedJobWithoutItsCopyStillRuns() async throws {
+    let full = try #require(await FullPicture(Self.picture())?.stored())
+    var request = try await Self.request(KeepUnchangedPixelsTests.model(.flux2_4b, .kontext))
+    request.moodboard = [GenerationEngine.Reference(image: smallImage(), weight: 1, full: FullPicture(full))]
+    for isMissing in [false, true] {
+      let folder = FileManager.default.temporaryDirectory.appending(path: "FullPictureTests-\(UUID().uuidString)")
+      defer { try? FileManager.default.removeItem(at: folder) }
+      let queue = await JobQueue()
+      await queue.append([request], currentTensorId: nil, project: "A")
+      await SavedQueue.save(queue.waiting, in: folder)
+      let file = folder.appending(path: full.record.fileName)
+      if isMissing {
+        try FileManager.default.removeItem(at: file)
+      } else {
+        var damaged = full.png
+        damaged[damaged.count / 2] ^= 0xFF
+        try damaged.write(to: file)
+      }
+      let job = try #require(SavedQueue.load(from: folder, projectExists: { _ in true }).first)
+      let restored = job.request(configuration: request.configuration)
+      #expect(restored.moodboard.count == 1 && restored.moodboard.first?.image.width == 4)
+      #expect(await restored.moodboard.first?.full?.stored() == nil)
+    }
+  }
+
   // MARK: - Projects
 
   private static func withProject(_ body: (Project) async throws -> Void) async throws {
@@ -281,34 +366,196 @@ struct FullPictureTests {
     }
   }
 
-  /// The last step naming a picture going while another with it is being saved leaves the saved one
-  /// its copy, and nothing behind once that goes too.
+  /// The last step naming a picture going at either moment of saving another with it leaves the saved
+  /// one its copy, and nothing behind once that goes too.
   @Test func aDeleteDuringASaveKeepsIt() async throws {
     let full = try #require(await FullPicture(Self.picture())?.stored())
     try await Self.withProject { project in
-      let base = try await Self.run(project, [], after: nil)
-      var step = try await Self.run(project, [(1, full)], after: base.tensorId)
-      for round in 0..<12 {
-        let going = step.tensorId
-        async let deleted = project.delete(tensorId: going)
-        if round.isMultiple(of: 3) {
-          async let entry = Self.entry(project, full, after: base.tensorId)
-          let key = try await entry.key
-          _ = try await deleted
-          #expect(await project.read { $0.fullPicture(full.record) } != nil, "round \(round)")
-          step = try await Self.run(project, [(1, full)], after: base.tensorId)
-          try await project.delete(tensorId: key)
-        } else {
-          async let saved = Self.run(project, [(1, full)], after: base.tensorId)
-          step = try await saved
-          _ = try await deleted
+      let base = try await Self.run(project, [], after: nil).tensorId
+      for isEntry in [false, true] {
+        @Sendable func save() async throws -> Int64 {
+          if isEntry { return try await Self.entry(project, full, after: base).key }
+          return try await Self.run(project, [(1, full)], after: base).tensorId
         }
-        let id = step.id, key = step.tensorId
-        #expect(await project.read { $0.firstReference(at: id, key: key) }?.full != nil, "round \(round)")
+        func holds(_ key: Int64) async -> Bool {
+          await project.read { $0.firstReference(at: StepID(lineage: 99, logicalTime: 99), key: key) }?.full?.png == full.png
+        }
+
+        // The save found the copy there, and hasn't named it yet.
+        let first = try await save()
+        let gone = Mutex(false)
+        let second = try await Project.$interruption.withValue({ point in
+          guard point == .placed else { return }
+          _ = try? await project.delete(tensorId: first)
+          let isGone = await Self.kept(project).isEmpty
+          gone.withLock { $0 = isGone }
+        }) { try await save() }
+        #expect(gone.withLock { $0 }, "the delete took it")
+        #expect(await holds(second), "put back")
+
+        // The delete has decided to remove the copy, and hasn't yet.
+        let saved = Mutex<Int64?>(nil)
+        try await Project.$interruption.withValue({ point in
+          guard point == .deleted else { return }
+          let key = try? await save()
+          saved.withLock { $0 = key }
+        }) { _ = try await project.delete(tensorId: second) }
+        let third = try #require(saved.withLock { $0 })
+        #expect(await holds(third), "left there")
+
+        try await project.delete(tensorId: third)
+        #expect(await Self.kept(project).isEmpty)
       }
-      try await project.delete(tensorId: step.tensorId)
+    }
+  }
+
+  /// A step names its other pictures' copies when the project has them, keeping them for as long as
+  /// it's there, and never adds one.
+  @Test func aStepNamesOtherCopiesTheProjectHas() async throws {
+    let a = try #require(await FullPicture(Self.picture())?.stored()), b = try #require(await FullPicture(Self.picture(8))?.stored())
+    let c = try #require(await FullPicture(Self.picture(16))?.stored())
+    let names = [a, b].map { ProjectMapping.FullPictureRecord.tensorName($0.record) }.sorted()
+    try await Self.withProject { project in
+      let base = try await Self.run(project, [], after: nil).tensorId
+      func step() async throws -> HistoryItem {
+        try await project.append(
+          tensor: Self.tensor(), model: "m", prompt: "", negativePrompt: "", seed: 1, settings: [:], createdAt: Date(), duration: 1,
+          moodboard: [
+            Project.MoodboardTensor(tensor: Self.tensor(12), weight: 1, full: b), Project.MoodboardTensor(tensor: Self.tensor(13), weight: 1, held: c),
+            Project.MoodboardTensor(tensor: Self.tensor(14), weight: 1, held: a),
+          ], after: base)
+      }
+      let entry = try await Self.entry(project, a, after: base)
+      let first = try await step()
+      #expect(await Self.kept(project) == names)
+      let board = try #require(await project.read { $0.moodboard(at: first.id, key: first.tensorId) })
+      #expect(board.images.map { board.fullPictures[$0.shuffleId] } == [b.record, nil, a.record])
+
+      // The entry's copy goes with the entry and comes back for the step being saved.
+      try await project.delete(tensorId: first.tensorId)
+      let second = try await Project.$interruption.withValue({ point in
+        if point == .placed { _ = try? await project.delete(tensorId: entry.key) }
+      }) { try await step() }
+      #expect(await Self.kept(project) == names)
+      try await project.delete(tensorId: second.tensorId)
       #expect(await Self.kept(project).isEmpty)
     }
+  }
+
+  /// A copy made after its entry was written goes in it, unless the entry has gone.
+  @Test func anEntryTakesACopyLater() async throws {
+    let full = try #require(await FullPicture(Self.picture())?.stored())
+    try await Self.withProject { project in
+      let entry = try await Self.entry(project, nil, after: nil)
+      await project.addFullPictures([(index: 1, picture: full)], toEntry: entry.key)
+      let board = await project.read { $0.moodboard(at: entry.id, key: entry.key) }
+      #expect(board?.fullPictures == [entry.shuffleIds[1]: full.record])
+      try await project.delete(tensorId: entry.key)
+      #expect(await Self.kept(project).isEmpty)
+
+      let going = try await Self.entry(project, nil, after: nil)
+      await Project.$interruption.withValue({ point in
+        if point == .placed { _ = try? await project.delete(tensorId: going.key) }
+      }) { await project.addFullPictures([(index: 1, picture: full)], toEntry: going.key) }
+      #expect(await Self.kept(project).isEmpty)
+    }
+  }
+
+  // MARK: - The Create screen
+
+  /// A Create screen on a project of two steps, the second current, in a temporary folder.
+  @MainActor
+  private struct Screen {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "FullPictureTests-\(UUID().uuidString)")
+    let project: Project
+    let history: HistoryStore
+    let model: CreateModel
+    let first: Int64
+    let second: Int64
+
+    init() async throws {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      project = Project(url: folder.appending(path: "Screen.sqlite3"))
+      first = try await FullPictureTests.run(project, [], after: nil).tensorId
+      second = try await FullPictureTests.run(project, [], after: first).tensorId
+      history = HistoryStore(project: project)
+      await history.reload()
+      model = CreateModel(history: history)
+      try #require(history.currentTensorId == second)
+    }
+
+    func close() async {
+      await model.flushEntries()
+      await history.fullPicturesLanded()
+      await project.close()
+      try? FileManager.default.removeItem(at: folder)
+    }
+  }
+
+  /// A step picked while an entry is being written stays current; the entry is still written, after
+  /// the step it was made on.
+  @MainActor @Test func aStepPickedDuringAnEntrysWriteStaysCurrent() async throws {
+    let screen = try await Screen()
+    let history = screen.history, first = screen.first
+    screen.model.moodboard.add(smallImage())
+    await Project.$interruption.withValue({ point in
+      guard point == .placed else { return }
+      await MainActor.run { history.setCurrent(tensorId: first) }
+    }) { await screen.model.flushEntries() }
+    let entry = try #require(history.items.first { $0.entryReason == .moodboard })
+    #expect(history.currentTensorId == first)
+    #expect(history.tree.steps[entry.id]?.parent == history.tree.step(tensorId: screen.second))
+
+    // With nothing picked meanwhile, the next one is current.
+    screen.model.moodboard.add(smallImage())
+    await screen.model.flushEntries()
+    #expect(history.currentItem?.entryReason == .moodboard && history.currentTensorId != entry.tensorId)
+    await screen.close()
+  }
+
+  /// An entry is written while its picture's copy is still being made, a board put back from it then
+  /// gets the copy on its way, and the entry has it in the end.
+  @MainActor @Test(.timeLimit(.minutes(1))) func anEntryDoesNotWaitForItsCopy() async throws {
+    let stored = try #require(await FullPicture(Self.picture())?.stored())
+    let screen = try await Screen()
+    let history = screen.history, model = screen.model
+    let (gate, open) = AsyncStream.makeStream(of: Void.self)
+    let making = FullPicture(nil) {
+      for await _ in gate {}
+      return stored
+    }
+    model.moodboard.add(smallImage(), full: making)
+    await model.flushEntries()
+    let entry = try #require(history.currentItem)
+    #expect(entry.entryReason == .moodboard)
+    let before = await history.moodboard(of: entry)?.fullPictures
+    #expect(before?.isEmpty == true)
+
+    model.moodboard.replace(withItems: [])
+    model.restore(entry: entry)
+    while model.moodboard.items.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+    open.finish()
+    let restored = await model.moodboard.items.first?.full?.stored()
+    #expect(restored?.record == stored.record)
+    await history.fullPicturesLanded()
+    let after = await history.moodboard(of: entry)?.fullPictures
+    #expect(after.map { Array($0.values) } == [stored.record])
+    await screen.close()
+  }
+
+  /// A read of a project closed meanwhile never waits for a save's turn: the save may be waiting for
+  /// what's read.
+  @MainActor @Test func aReadNeverTakesASavesTurn() async throws {
+    let screen = try await Screen()
+    var turns = 0
+    screen.history.whileNotSaving = { work in
+      turns += 1
+      try await work()
+    }
+    await screen.project.close()
+    let read = await screen.history.readThroughRename { _ in true }
+    #expect(read == nil && turns == 0)
+    await screen.close()
   }
 
   /// What a step's profile keeps, and what one from a damaged file does.

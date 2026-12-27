@@ -509,25 +509,27 @@ extension AgentTools {
         throw ToolError(
           "Image \(index + 1) in `add` is {\"image\": a path or data: URL}, {\"history_step\": N} or {\"history_step_id\": ID}, with an optional `weight` and `position`.")
       }
-      let image: CGImage
+      let itemWeight = try weight(object?["weight"], default: 1)
+      let item: MoodboardItem
       if let named {
-        let item = try resolveStep(named, label: "add[\(index + 1)].history_step")
-        let number = item.id.logicalTime
-        guard !item.isVideo else { throw ToolError("History step \(number) is a video. The moodboard takes images.") }
-        guard item.hasImage, let loaded = await create.history.image(for: item) else {
+        let step = try resolveStep(named, label: "add[\(index + 1)].history_step")
+        let number = step.id.logicalTime
+        guard !step.isVideo else { throw ToolError("History step \(number) is a video. The moodboard takes images.") }
+        guard step.hasImage, let loaded = await create.history.image(for: step) else {
           throw ToolError("Couldn't read history step \(number)'s image.")
         }
-        image = loaded
+        item = Moodboard.item(loaded, weight: itemWeight)
+        // One large image at a time, however many are added.
+        _ = await item.full?.stored()
       } else {
-        image = try Self.loadImage(source ?? "")
+        item = try Self.loadMoodboardItem(source ?? "", weight: itemWeight)
       }
       var position: Int?
       if let value = object?["position"] {
         guard let given = Self.int(value), given >= 1 else { throw ToolError("`position` is where the image goes on the board, 1 for first.") }
         position = given
       }
-      added.append(
-        (Moodboard.item(image, weight: try weight(object?["weight"], default: 1)), position))
+      added.append((item, position))
     }
 
     await Self.settleUndo()

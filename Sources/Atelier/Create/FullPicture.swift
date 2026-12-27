@@ -118,15 +118,14 @@ final nonisolated class FullPicture: Sendable {
   }
 
   /// `image`'s full-size copy; nil when the moodboard's own copy is as good. `source`, the file's
-  /// data it was read from, is read again when its turn comes, rather than holding on to the
-  /// decoded image until then.
+  /// data it was read from, is read again when its turn comes, and nothing waiting for one may hold
+  /// on to `image`: decoded, a large picture takes four bytes or more a pixel.
   convenience init?(_ image: CGImage, source: Data? = nil) {
     guard Self.isWorthKeeping(width: image.width, height: image.height, hasAlpha: Self.hasAlpha(image)) else { return nil }
-    self.init(nil) {
-      await Self.inTurn {
-        guard let source else { return Self.encoded(image) }
-        return ImageLoader.image(from: source).flatMap(Self.encoded)
-      }
+    if let source {
+      self.init(nil) { await Self.inTurn { ImageLoader.image(from: source).flatMap(Self.encoded) } }
+    } else {
+      self.init(nil) { await Self.inTurn { Self.encoded(image) } }
     }
   }
 

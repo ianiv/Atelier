@@ -231,6 +231,10 @@ final class HistoryStore {
   /// Runs a rename's close and move with no result being saved meanwhile
   /// (`CreateModel.oneSaveAtATime`): a save mid-transaction would write to the file as it moves.
   @ObservationIgnored var whileNotSaving: ((@escaping @MainActor () async throws -> Void) async throws -> Void)?
+  /// A rename has the current project closed and its files moving (`endMove`), and the reads waiting
+  /// for it to be open again (`readThroughRename`).
+  @ObservationIgnored private var isMoving = false
+  @ObservationIgnored private var moveWaiters: [CheckedContinuation<Void, Never>] = []
   /// The current project was renamed from the first name to the second, its files moved: what's
   /// queued for it follows at once (`CreateModel.projectRenamed`), before a job can look it up by
   /// the old name.
@@ -479,6 +483,8 @@ final class HistoryStore {
       guard !deletingNames.contains(name) else { throw RenameError.beingDeleted(name) }
       guard !FileManager.default.fileExists(atPath: target.path) else { throw CocoaError(.fileWriteFileExists) }
       let old = project.url
+      isMoving = true
+      defer { endMove() }
       // Close the workspace first so nothing writes while the files move.
       await project.close()
       try FileManager.default.moveItem(at: old, to: target)
@@ -491,6 +497,7 @@ final class HistoryStore {
         }
       }
       project = Project(url: target)
+      endMove()
       // And any started while the workspace closed.
       for write in videoWrites(ofProject: oldName) {
         _ = try? await write.value
@@ -501,6 +508,13 @@ final class HistoryStore {
     }
     await reload()
     return (oldName, name)
+  }
+
+  private func endMove() {
+    isMoving = false
+    let waiting = moveWaiters
+    moveWaiters = []
+    for waiter in waiting { waiter.resume() }
   }
 
   /// Turns down Compact Project… for the current project, for good: it isn't offered again when
@@ -733,7 +747,10 @@ final class HistoryStore {
     for (index, entry) in request.moodboard.enumerated() {
       guard let tensor = ImageTensor.tensor(from: entry.image) else { continue }
       let full = await Snapback.fullPicture(of: request, at: index)?.stored()
-      moodboard.append(Project.MoodboardTensor(tensor: tensor, weight: entry.weight, full: full))
+      // Opening the step puts the other pictures back on the moodboard as well: their copies too, as
+      // long as the project has them.
+      moodboard.append(
+        Project.MoodboardTensor(tensor: tensor, weight: entry.weight, full: full, held: full == nil ? entry.full?.ready : nil))
     }
     let item: HistoryItem
     var clipFrames: [Tensor<FloatType>] = []
@@ -902,14 +919,17 @@ final class HistoryStore {
   /// `body`'s read of the current project, made again when a rename closed it meanwhile: what a
   /// closing project gives can be missing parts. Nil when it's closed then too (Compact Project…),
   /// or another project was opened.
+  ///
+  /// Waits for the rename alone, never for the turn it has (`whileNotSaving`): a save ahead in that
+  /// line may be waiting for this very read (a moodboard picture's full-size copy,
+  /// `CreateModel.restoredFullPicture`).
   func readThroughRename<T: Sendable>(_ body: @escaping @Sendable (Project) -> T) async -> T? {
     for _ in 0..<2 {
       let read = project
       let value = await read.read(body)
       // A rename closes the project before another takes its place; a switch leaves it open.
       if read.isOpen { return read === project ? value : nil }
-      // A rename is done once it's this one's turn.
-      try? await (whileNotSaving ?? { try await $0() })({})
+      if isMoving { await withCheckedContinuation { moveWaiters.append($0) } }
     }
     return nil
   }
@@ -1048,16 +1068,22 @@ final class HistoryStore {
     project.moodboardShuffles = moodboardShuffles
   }
 
-  /// Writes an input entry after the step `parent` names (its image or key; the newest when nil)
-  /// and with `makeCurrent` makes it the current step, unless it would repeat that step
-  /// (`isDuplicate`; an Imported image never does). Returns the entry, nil when none was written.
+  /// Writes an input entry after the step `parent` names (its image or key; the newest when nil),
+  /// unless it would repeat that step (`isDuplicate`; an Imported image never does). Returns the
+  /// entry, nil when none was written.
+  ///
+  /// `makeCurrent`, whether it becomes the current step, is asked once it's written: another step
+  /// may be picked meanwhile.
+  ///
+  /// Full-size copies of moodboard pictures still being made aren't waited for: the entry gets them
+  /// when they are (`landFullPictures`).
   ///
   /// `claim`, when given, is asked once the entry's tensors are made, just before it's written:
   /// false writes nothing (quitting took the entry meanwhile). `write` hears what was written as
   /// soon as the project has it, off the main actor (`EntryWrite`).
   @discardableResult
   func saveEntry(
-    _ input: EntryInput, after parent: Int64?, makeCurrent: Bool, write: EntryWrite? = nil,
+    _ input: EntryInput, after parent: Int64?, makeCurrent: () -> Bool, write: EntryWrite? = nil,
     claim: (() -> Bool)? = nil
   ) async throws -> HistoryItem? {
     guard isLoaded else { return nil }
@@ -1084,13 +1110,50 @@ final class HistoryStore {
     let appended = try await Self.appendEntry(
       to: project, reason: input.reason, canvas: canvas, mask: input.mask, moodboard: made.moodboard, media: made.media,
       thumbnail: made.thumbnail, input: input, after: parent, write: write)
+    landFullPictures(made.unfinished, of: appended, in: project)
     guard project === self.project else { return nil }
     noteMoodboardShuffles(moods.map(\.id), appended.shuffleIds)
     noteMoodboardAudio(appended.media, of: input.moodboard, project: project.name)
-    if makeCurrent { currentTensorId = appended.key }
+    if makeCurrent() { currentTensorId = appended.key }
     await reload()
     recordCurrent()
     return item(tensorId: appended.key)
+  }
+
+  /// The full-size copies on their way to the entries written without them, by the `shuffle_<id>` of
+  /// the picture: a moodboard put back from such an entry takes them from here.
+  @ObservationIgnored private(set) var landingFullPictures: [Int64: FullPicture] = [:]
+  @ObservationIgnored private var fullPictureLanding: Task<Void, Never>?
+  @ObservationIgnored private var entriesLanding = 0
+
+  /// Adds `pictures`, by their places among the moodboard images of `entry`, to it once they're made.
+  private func landFullPictures(_ pictures: [(index: Int, full: FullPicture)], of entry: Project.AppendedEntry, in project: Project) {
+    guard !pictures.isEmpty else { return }
+    for (index, full) in pictures where entry.shuffleIds.indices.contains(index) { landingFullPictures[entry.shuffleIds[index]] = full }
+    entriesLanding += 1
+    let previous = fullPictureLanding
+    fullPictureLanding = Task {
+      await previous?.value
+      var made: [(index: Int, picture: FullPicture.Stored)] = []
+      for (index, full) in pictures {
+        if let stored = await full.stored() { made.append((index, stored)) }
+      }
+      if !made.isEmpty {
+        let made = made
+        // In a save's turn, so a rename can't close the project halfway. One renamed since is the
+        // current project's file, and no other project has the entry's key.
+        try? await (whileNotSaving ?? { try await $0() }) { [self] in
+          await (project.isOpen ? project : self.project).addFullPictures(made, toEntry: entry.key)
+        }
+      }
+      entriesLanding -= 1
+      if entriesLanding == 0 { landingFullPictures = [:] }
+    }
+  }
+
+  /// Waits for the full-size copies on their way to entries (`landFullPictures`), for checks and tests.
+  func fullPicturesLanded() async {
+    await fullPictureLanding?.value
   }
 
   /// `Project.appendEntry`, telling `write` what was written (or that nothing was) from where the
@@ -1136,7 +1199,7 @@ final class HistoryStore {
       }
       let made = await Self.entryContents(
         canvas: input.canvas, moodboard: moods, media: Self.entryMediaSources(input.moodboard, project: project.name),
-        collage: input.moodboard.map(\.image), canvasImage: input.canvasImage, waitsForFullPictures: false)
+        collage: input.moodboard.map(\.image), canvasImage: input.canvasImage)
       let canvas: Project.EntryCanvas
       switch input.canvas {
       case .empty: canvas = .empty
@@ -1168,18 +1231,24 @@ final class HistoryStore {
 
   /// An entry's tensors and thumbnail, made off the main actor: the canvas image's tensor when it's
   /// new, each moodboard image's, and the thumbnail (the canvas, else the moodboard's collage, else
-  /// a blank tile). Without `waitsForFullPictures`, a full-size copy still being made is left out.
+  /// a blank tile). `unfinished` are the full-size copies still being made, by their places in
+  /// `moodboard`.
   @concurrent private nonisolated static func entryContents(
     canvas: EntryInput.Canvas, moodboard: [(id: UUID, image: CGImage, weight: Float, shuffleId: Int64?, full: FullPicture?)],
-    media: [EntryMediaSource], collage: [CGImage], canvasImage: CGImage?, waitsForFullPictures: Bool = true
-  ) async -> (image: Tensor<FloatType>?, moodboard: [Project.EntryMood], media: [Project.EntryMedia], thumbnail: CGImage?) {
+    media: [EntryMediaSource], collage: [CGImage], canvasImage: CGImage?
+  ) async -> (
+    image: Tensor<FloatType>?, moodboard: [Project.EntryMood], unfinished: [(index: Int, full: FullPicture)],
+    media: [Project.EntryMedia], thumbnail: CGImage?
+  ) {
     var image: Tensor<FloatType>?
     if case .image(let new) = canvas { image = ImageTensor.tensor(from: new) }
     var moods: [Project.EntryMood] = []
+    var unfinished: [(index: Int, full: FullPicture)] = []
     for mood in moodboard {
       guard let tensor = ImageTensor.tensor(from: mood.image) else { continue }
-      let full = waitsForFullPictures ? await mood.full?.stored() : mood.full?.ready
-      moods.append(Project.EntryMood(shuffleId: mood.shuffleId, tensor: tensor, weight: mood.weight, full: full))
+      let ready = mood.full?.ready
+      if ready == nil, let full = mood.full { unfinished.append((moods.count, full)) }
+      moods.append(Project.EntryMood(shuffleId: mood.shuffleId, tensor: tensor, weight: mood.weight, full: ready))
     }
     let media = media.compactMap { source -> Project.EntryMedia? in
       switch source {
@@ -1192,7 +1261,7 @@ final class HistoryStore {
       }
     }
     let thumbnail = canvasImage ?? EntryThumbnail.collage(collage) ?? EntryThumbnail.blank()
-    return (image, moods, media, thumbnail)
+    return (image, moods, unfinished, media, thumbnail)
   }
 
   /// A moodboard clip or audio file going into an entry, before its sound is read.

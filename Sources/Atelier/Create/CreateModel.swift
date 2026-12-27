@@ -853,8 +853,8 @@ final class CreateModel {
 
   private struct EntryInWrite {
     var write: EntryWrite
-    /// It's made current, so the next one follows it.
-    var follows: Bool
+    /// Whether it's still to be made current, so the next one follows it.
+    var follows: () -> Bool
     /// An Imported entry's image, the canvas's step once written.
     var importedImage: CGImage?
   }
@@ -5835,7 +5835,7 @@ extension CreateModel {
     var adopted = adoptedImport
     // One being written: those after it follow it, and show its image when it was brought in.
     if let inWrite = entryInWrite, let appended = inWrite.write.wait(until: deadline) {
-      if inWrite.follows { last = appended.key }
+      if inWrite.follows() { last = appended.key }
       if let image = inWrite.importedImage, let tensorId = appended.imageTensorId { adopted = (image, tensorId) }
     }
     for entry in pending {
@@ -5923,6 +5923,11 @@ extension CreateModel {
         && (current == input.parent || current == before || current == lastEntryKey)
       let parent = followsCurrent ? current : input.parent
       input.parent = parent
+      // Nor when something was picked or restored while it was being written.
+      let becomesCurrent = { [weak self] () -> Bool in
+        guard let self else { return false }
+        return followsCurrent && restoreCount == restores && history.currentTensorId == current
+      }
       // Taken from the pending ones just before it's written, once its tensors are made (off the
       // main actor, which quitting may hold meanwhile): from then on quitting waits for this write.
       let write = EntryWrite()
@@ -5930,13 +5935,13 @@ extension CreateModel {
       let claim = { [weak self] () -> Bool in
         guard let self, pendingEntries.contains(where: { $0.id == pending.id }) else { return false }
         pendingEntries.removeAll { $0.id == pending.id }
-        entryInWrite = EntryInWrite(write: write, follows: followsCurrent, importedImage: imported)
+        entryInWrite = EntryInWrite(write: write, follows: becomesCurrent, importedImage: imported)
         return true
       }
       defer { if entryInWrite?.write === write { entryInWrite = nil } }
       do {
         let item = try await history.saveEntry(
-          input, after: parent, makeCurrent: followsCurrent, write: write, claim: claim)
+          input, after: parent, makeCurrent: becomesCurrent, write: write, claim: claim)
         if let item { lastEntryKey = item.tensorId }
         // An audio file History couldn't keep (too long, or it didn't read) is recorded as left
         // out: said once, as the entry is written, and again if it's opened (`restoreMoodboard`).
@@ -6119,6 +6124,8 @@ extension CreateModel {
   @discardableResult
   private func restoreMoodboard(from step: HistoryItem, restores: Int, note: String? = nil) async -> Bool {
     let projectName = history.project.name, renames = projectRenames.count
+    // Taken before the step is read, which names a copy once it has landed.
+    let landing = history.landingFullPictures
     guard let (images, media, fullPictures) = await history.moodboard(of: step) else {
       if moodboardRestores == restores {
         statusNote = [note, "The moodboard couldn't be read from the project, so it wasn't brought back."]
@@ -6167,7 +6174,8 @@ extension CreateModel {
       return false
     }
     let imageItems = images.map {
-      MoodboardItem(image: $0.image, weight: $0.weight, full: fullPictures[$0.shuffleId].map(restoredFullPicture))
+      MoodboardItem(
+        image: $0.image, weight: $0.weight, full: landing[$0.shuffleId] ?? fullPictures[$0.shuffleId].map(restoredFullPicture))
     }
     var items = imageItems
     for entry in placed.sorted(by: { $0.index < $1.index }) { items.insert(entry.item, at: min(entry.index, items.count)) }

@@ -982,7 +982,7 @@ final class AgentTools {
       }
       let weight = Float(Self.double(object?["weight"]) ?? 1)
       guard weight > 0 else { continue }
-      let item = Moodboard.item(try Self.loadImage(source), weight: min(weight, 1))
+      let item = try Self.loadMoodboardItem(source, weight: min(weight, 1))
       request.moodboard.append(.init(image: item.image, weight: item.weight, full: item.full))
     }
     if !request.moodboard.isEmpty, !takesReferences {
@@ -4150,6 +4150,25 @@ final class AgentTools {
       throw ToolError("Couldn't read an image at \(url.path).")
     }
     return image
+  }
+
+  /// The image `loadImage` reads from `source` as a moodboard item, its full-size copy made from the
+  /// file's data (`FullPicture`).
+  nonisolated static func loadMoodboardItem(_ source: String, weight: Float) throws -> MoodboardItem {
+    guard let data = imageData(source), let image = ImageLoader.image(from: data) else {
+      return Moodboard.item(try loadImage(source), weight: weight)
+    }
+    return Moodboard.item(image, weight: weight, full: FullPicture(image, source: data))
+  }
+
+  /// The data of the image file `source` names or holds; nil when it can't be read, or the call may
+  /// not read it, which `loadImage` gives the reason for.
+  private nonisolated static func imageData(_ source: String) -> Data? {
+    if source.hasPrefix("data:") {
+      return source.firstIndex(of: ",").flatMap { Data(base64Encoded: String(source[source.index(after: $0)...])) }
+    }
+    guard AgentPathGuard.allowsImageSource(source, isRemote: ToolContext.current.isRemote) else { return nil }
+    return try? Data(contentsOf: URL(fileURLWithPath: (source as NSString).expandingTildeInPath))
   }
 
   private static func outputURL(_ saveTo: String?, name: String, extension ext: String) throws -> URL {

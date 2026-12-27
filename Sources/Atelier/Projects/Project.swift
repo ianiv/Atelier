@@ -638,8 +638,9 @@ final nonisolated class Project: Sendable {
       graph.openStore(url.path, flags: [.readOnly]) { store in
         // Its size first, which reads none of it.
         guard let shape = store.read(like: name)?.shape, shape.count == 1, (1...FullPicture.maximumBytes).contains(shape[0]),
-              let tensor = store.read(name).map({ Tensor<UInt8>($0) }), tensor.shape == shape
+              let stored = store.read(name), stored.dataType == .UInt8, stored.shape == shape
         else { return }
+        let tensor = Tensor<UInt8>(stored)
         png = tensor.withUnsafeBytes { Data($0.prefix(shape[0])) }
       }
       return png
@@ -1061,6 +1062,9 @@ final nonisolated class Project: Sendable {
     var tensor: Tensor<FloatType>
     var weight: Float
     var full: FullPicture.Stored?
+    /// The full-size copy of a picture the step isn't compared with, which it names only when the
+    /// project has that copy already.
+    var held: FullPicture.Stored?
   }
 
   /// A video run's clip, beyond its frames.
@@ -1218,6 +1222,7 @@ final nonisolated class Project: Sendable {
       throw error
     }
     let fullPictures = placeFullPictures(moodboard.map(\.full), written: &written)
+    await Self.interruption?(.placed)
     var moodboardPreview: Int64 = 0
     for (entry, shuffleId) in zip(moodboard, shuffleIds) {
       moodboardPreview &+= shuffleId &* Int64((entry.weight * 1000).rounded())
@@ -1434,15 +1439,23 @@ final nonisolated class Project: Sendable {
 
   /// Writes the full-size copies of a step's moodboard pictures, each by its digest unless the store
   /// has it, and returns their records (`pictures` by row); names it wrote are added to `written`.
-  /// One that can't be written is left out: the step still has the smaller picture.
-  private func placeFullPictures(_ pictures: [FullPicture.Stored?], written: inout [String]) -> [ProjectMapping.FullPictureRecord] {
-    guard pictures.contains(where: { $0 != nil }) else { return [] }
+  /// One that can't be written is left out: the step still has the smaller picture. So is one of
+  /// `held` (by row too) the store doesn't have.
+  private func placeFullPictures(
+    _ pictures: [FullPicture.Stored?], held: [FullPicture.Stored?] = [], written: inout [String]
+  ) -> [ProjectMapping.FullPictureRecord] {
+    guard (pictures + held).contains(where: { $0 != nil }) else { return [] }
     var records: [ProjectMapping.FullPictureRecord] = []
     var added: [String] = []
     storeAccess.withLock { _ in
       _ = withWritableStore { store in
         for (index, picture) in pictures.prefix(ProjectMapping.FullPictureRecord.maximumCount).enumerated() {
-          guard let picture else { continue }
+          guard let picture else {
+            if held.indices.contains(index), let other = held[index], Self.holds(store, other) {
+              records.append(ProjectMapping.FullPictureRecord(index: index, picture: other.record))
+            }
+            continue
+          }
           let record = ProjectMapping.FullPictureRecord(index: index, picture: picture.record)
           if Self.holds(store, picture) {
             records.append(record)
@@ -1472,6 +1485,46 @@ final nonisolated class Project: Sendable {
       }
     }
   }
+
+  /// Adds `pictures`, full-size copies by their moodboard rows, to the entry `key` finds: those still
+  /// being made when it was written. Adds nothing when the entry isn't there.
+  @concurrent func addFullPictures(_ pictures: [(index: Int, picture: FullPicture.Stored)], toEntry key: Int64) async {
+    guard isOpen, let last = pictures.map(\.index).max(), last < ProjectMapping.FullPictureRecord.maximumCount else { return }
+    var rows = [FullPicture.Stored?](repeating: nil, count: last + 1)
+    for (index, picture) in pictures { rows[index] = picture }
+    var written: [String] = []
+    let records = placeFullPictures(rows, written: &written)
+    guard !records.isEmpty else { return }
+    await Self.interruption?(.placed)
+    let workspace = workspace
+    let succeeded = await withCheckedContinuation { continuation in
+      workspace.performChanges([TensorHistoryNode.self, Layer.self, TensorMoodboardData.self]) { transaction in
+        let rows = Rows(workspace)
+        let tree = ProjectTree(nodes: rows.nodes, layers: rows.layers, items: false)
+        guard let id = tree.step(tensorId: key), let node = rows.byID[id], var profile = ProjectMapping.Profile(node.profileData)
+        else { return }
+        let added = Set(records.map(\.index))
+        profile.moodboardFull = (profile.moodboardFull ?? []).filter { !added.contains($0.index) } + records
+        var builder = TensorHistoryNodeBuilder(from: node)
+        builder.profileData = profile.bytes
+        transaction.try(submit: TensorHistoryNodeChangeRequest.upsertRequest(builder.build()))
+      } completionHandler: { continuation.resume(returning: $0) }
+    }
+    if succeeded { putBackFullPictures(pictures.map(\.picture)) }
+    // Only what no step names goes: with the entry deleted, or the write failed, what was just written.
+    removeTensors(written)
+  }
+
+  /// Where a test can run something else in the middle of a save or a delete (`interruption`).
+  nonisolated enum Juncture: Sendable {
+    /// A step's tensors are written or found in the store, and next the step naming them is written.
+    case placed
+    /// A step is deleted, and next the tensors only it used are removed.
+    case deleted
+  }
+
+  /// Awaited at each `Juncture`, for tests.
+  @TaskLocal static var interruption: (@Sendable (Juncture) async -> Void)?
 
   private static func holds(_ store: DynamicGraph.Store, _ picture: FullPicture.Stored) -> Bool {
     guard let shape = store.read(like: ProjectMapping.FullPictureRecord.tensorName(picture.record))?.shape else { return false }
@@ -1661,11 +1714,12 @@ final nonisolated class Project: Sendable {
         edit = try storeEditBlobs(editToSave.record, editToSave.blobs, written: &written)
       }
       if !references.isEmpty { runReferences = try placeRunReferences(references, written: &written) }
-      fullPictures = placeFullPictures(moodboard.map(\.full), written: &written)
+      fullPictures = placeFullPictures(moodboard.map(\.full), held: moodboard.map(\.held), written: &written)
     } catch {
       removeTensors(written)
       throw error
     }
+    await Self.interruption?(.placed)
 
     // As in pushHistory: the preview id is the sum of the step's layer ids, plus each moodboard
     // image's id times its weight in thousandths.
@@ -1786,7 +1840,7 @@ final nonisolated class Project: Sendable {
     // check above and this step's commit: put back what's gone.
     if let edit, let editToSave { _ = try? storeEditBlobs(edit, editToSave.blobs, written: &written) }
     if let runReferences { putBackSounds(runReferences.sounds) }
-    putBackFullPictures(moodboard.compactMap(\.full))
+    putBackFullPictures(moodboard.compactMap { $0.full ?? $0.held })
     // As pushHistory: the new step is the newest, which is where an open starts by default.
     setCurrentStep(nil)
     return HistoryItem(
@@ -2090,6 +2144,7 @@ final nonisolated class Project: Sendable {
     }
     guard succeeded else { throw writeFailure }
     guard let outcome else { return nil }
+    await Self.interruption?(.deleted)
     removeTensors(outcome.tensorNames)
     return DeletedRun(parentTensorId: outcome.parentTensorId)
   }
@@ -2310,6 +2365,7 @@ final nonisolated class Project: Sendable {
     }
     guard succeeded else { throw writeFailure }
     guard let outcome else { return nil }
+    await Self.interruption?(.deleted)
     removeTensors(outcome.tensorNames)
     return outcome.parentTensorId
   }
