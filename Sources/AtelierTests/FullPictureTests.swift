@@ -523,8 +523,8 @@ struct FullPictureTests {
   }
 
   /// A run's result saved while an entry is being written leaves the entry current, for a Generate
-  /// waiting for it to follow.
-  @MainActor @Test func anEntryIsCurrentOverAResultSavedMeanwhile() async throws {
+  /// waiting for it to follow, unless the result is then picked, already current (Show in History).
+  @MainActor @Test(arguments: [false, true]) func anEntryIsCurrentOverAResultSavedMeanwhile(isPicked: Bool) async throws {
     let screen = try await Screen()
     let history = screen.history
     let request = try await Self.request(KeepUnchangedPixelsTests.model(.flux2_4b, .kontext))
@@ -533,19 +533,23 @@ struct FullPictureTests {
     await Project.$interruption.withValue({ point in
       // Saving the result passes the same point.
       guard point == .placed, isSaved.withLock({ let first = !$0; $0 = true; return first }) else { return }
-      await Self.land(request, in: history)
+      await Self.land(request, in: history, picking: isPicked)
     }) { await screen.model.flushEntries() }
     let results = history.items.filter { !$0.isEntry }
     #expect(results.count == 3, "the two steps and the result")
-    #expect(history.currentItem?.entryReason == .moodboard)
+    #expect(history.items.contains { $0.entryReason == .moodboard })
+    #expect(history.currentItem?.entryReason == (isPicked ? nil : .moodboard))
+    if isPicked { #expect(history.currentItem?.sidecar.prompt == request.prompt) }
     await screen.close()
   }
 
-  /// Saves a result of `request` as a run ending does, which makes it current.
-  @MainActor private static func land(_ request: GenerationEngine.Request, in history: HistoryStore) async {
+  /// Saves a result of `request` as a run ending does, which makes it current, then picks it when
+  /// `picking`.
+  @MainActor private static func land(_ request: GenerationEngine.Request, in history: HistoryStore, picking: Bool) async {
     guard let frame = try? tensor() else { return }
     let item = try? await history.save(GenerationEngine.Output(frames: [frame]), request: request, startedAt: Date(), finishedAt: Date())
     #expect(item != nil && history.currentTensorId == item?.tensorId)
+    if picking, let item { history.setCurrent(tensorId: item.tensorId) }
   }
 
   /// Compact Project… waits for a copy on its way to an entry, which has it afterwards.

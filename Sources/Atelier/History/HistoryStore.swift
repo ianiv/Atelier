@@ -192,7 +192,8 @@ final class HistoryStore {
   private(set) var tree = ProjectTree()
   /// The current step's image; nil until the project loads (then the recorded or newest step).
   private(set) var currentTensorId: Int64?
-  /// How many times a step was picked (`setCurrent`), which a run's result becoming current isn't.
+  /// How many times a step was picked (`setCurrent`), the current one included, which a run's result
+  /// becoming current isn't.
   @ObservationIgnored private(set) var picks = 0
   /// Each generated step's nearest generated ancestor, and the reverse (newest first). Steps
   /// that aren't generated (Imported and Other inputs) aren't listed, so they collapse.
@@ -1725,9 +1726,10 @@ final class HistoryStore {
   /// branches there).
   func setCurrent(tensorId: Int64, exact: Bool = false) {
     let tensorId = exact ? tensorId : byTensor[tensorId].map(Self.tip(of:)) ?? tensorId
-    guard tree.step(tensorId: tensorId) != nil, tensorId != currentTensorId else { return }
-    currentTensorId = tensorId
+    guard tree.step(tensorId: tensorId) != nil else { return }
     picks += 1
+    guard tensorId != currentTensorId else { return }
+    currentTensorId = tensorId
     recordCurrent()
   }
 
