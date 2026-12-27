@@ -29,7 +29,9 @@ extension Automation {
   /// full size the project keeps, against an edit of that size and one of 1536 × 1024, with a brush
   /// stroke that puts its exact pixels back; the first picture with weight is the one used; an
   /// edit of another shape is refused naming a size that fits, and a picture with transparent areas is refused; run again it goes back to the edit; Match Colors on
-  /// the result finds the picture; the agent tool says what it compared with; and a Moodboard entry
+  /// the result finds the picture; the agent tool says what it compared with; an
+  /// image smaller than the picture as the model got it is refused by the one-click action, cautioned
+  /// about in the sheet and in the agent tool's answer, and still made by both; and a Moodboard entry
   /// brings the picture back at full size.
   ///
   /// On a 2048 × 1280 pair, larger than the sheet's fitted preview, the part in view at 100% is drawn
@@ -415,6 +417,8 @@ extension Automation {
       await refused(["history_step_id": edit.tensorId, "original_history_step_id": edit.tensorId], "the image being compared", "an original that's the step itself")
       await refused(["history_step_id": result.tensorId], "already has these settings", "the result's own settings")
 
+      check(await !model.keepUnchangedMayDrift(edit), "an edit of the canvas is never cautioned about")
+
       // The sheet.
       model.show(edit)
       _ = await shown(edit)
@@ -442,10 +446,12 @@ extension Automation {
         check(model.keepUnchangedSheetItem?.tensorId == edit.tensorId, "Keep Unchanged Pixels… opens for the canvas image")
         try? await Task.sleep(for: .seconds(2))
         model.keepUnchangedSheetItem = nil
+        // Another opens only once this one has gone.
+        try? await Task.sleep(for: .seconds(1))
       }
       if let erasedStep { await checkKeepUnchangedBrush(model, step: erasedStep, folder: value("--snapshot-dir"), check: check) }
       await checkKeepUnchangedPart(model, settings: configuration, folder: value("--snapshot-dir"), check: check)
-      await checkKeepUnchangedMoodboard(model, settings: configuration, agent: { try await call($0) }, check: check)
+      await checkKeepUnchangedMoodboard(model, settings: configuration, folder: value("--snapshot-dir"), agent: { try await call($0) }, check: check)
       check(KeepUnchangedSheet.remembered == rememberedOptions, "opening the sheet leaves its remembered settings as they were")
       if args.contains("--render-times") { await timeKeepUnchangedRenders() }
 
@@ -658,7 +664,8 @@ extension Automation {
   /// Edits of a moodboard picture with nothing on the canvas, saved as a reference model's: no
   /// model runs, only its name says what it edits.
   private static func checkKeepUnchangedMoodboard(
-    _ model: CreateModel, settings: PipelineConfiguration, agent: ([String: Any]) async throws -> [String: Any], check: (Bool, String) -> Void
+    _ model: CreateModel, settings: PipelineConfiguration, folder: String?,
+    agent: ([String: Any]) async throws -> [String: Any], check: (Bool, String) -> Void
   ) async {
     let history = model.history
     let projectName = history.project.name
@@ -715,6 +722,14 @@ extension Automation {
       }
       return (same, count)
     }
+    /// Waits (up to 60 s) for `condition`.
+    @MainActor func reached(_ condition: () -> Bool) async -> Bool {
+      for _ in 0..<600 {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(100))
+      }
+      return false
+    }
     let moodboard = [
       GenerationEngine.Reference(image: decoy, weight: 0), GenerationEngine.Reference(image: item.image, weight: 1, full: item.full),
       GenerationEngine.Reference(image: decoy, weight: 1),
@@ -753,7 +768,42 @@ extension Automation {
         check(matchOriginal != nil, "\(what): Match Colors on the result finds the picture")
         let answer = try await agent(["history_step_id": step.tensorId, "threshold": 20])
         check(answer["original"] as? String == "moodboard" && answer["original_step_id"] == nil, "\(what): keep_unchanged_pixels says what it compared with")
+        check(answer["note"] == nil, "\(what): with no caution")
+        model.show(step)
+        let waited = await reached { model.imageItem?.tensorId == step.tensorId && model.image != nil && !model.isLoadingCanvasImage }
+        let count = history.items.count
+        model.keepCanvasUnchanged()
+        let saved = await reached { history.items.count > count && !model.isBusy }
+        check(waited && saved, "\(what): the one-click action makes a result (\(model.errorMessage ?? "no error"))")
       }
+
+      let small = try await edit(Snapback.reference(picture, width: 1152, height: 768), moodboard: moodboard)
+      model.show(small)
+      let waited = await reached { model.imageItem?.tensorId == small.tensorId && model.image != nil && !model.isLoadingCanvasImage }
+      model.errorMessage = nil
+      let count = history.items.count
+      model.keepCanvasUnchanged()
+      let answered = await reached { model.errorMessage != nil }
+      check(
+        waited && answered && model.errorMessage == Snapback.Failure.mayDrift.localizedDescription
+          && model.queue.waiting.isEmpty && !model.isBusy && history.items.count == count,
+        "a smaller image is refused by the one-click action: “\(model.errorMessage ?? "no error")”")
+      model.errorMessage = nil
+      if case .success(let preview) = await model.keepUnchangedPreview(for: small) {
+        check(preview.mayDrift && model.keepUnchangedProblem(for: small, options: Snapback.Options()) == nil, "the sheet takes it, with a caution")
+      } else {
+        check(false, "the sheet takes a smaller image")
+      }
+      if let folder {
+        model.keepUnchangedSheetItem = small
+        try? await Task.sleep(for: .seconds(4))
+        let url = URL(fileURLWithPath: folder).appendingPathComponent("keep-unchanged-sheet-smaller.png")
+        print("\(AutomationWindows.snapshotSheet(to: url) ? "saved" : "couldn't save") \(url.path)")
+        model.keepUnchangedSheetItem = nil
+        try? await Task.sleep(for: .seconds(1))
+      }
+      let answer = try await agent(["history_step_id": small.tensorId])
+      check(answer["note"] as? String == Snapback.driftNote && answer["step_id"] != nil, "keep_unchanged_pixels makes it, with a caution: “\(answer["note"] ?? "none")”")
 
       guard let stretched = Snapback.cgImage(
         rgb: Resample.resizeRGB8(pixels, width: width, height: height, toWidth: 1280, height: 832), width: 1280, height: 832)

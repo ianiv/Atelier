@@ -395,6 +395,17 @@ nonisolated extension Snapback {
     return nil
   }
 
+  /// Whether an image is enough smaller than `given`, its moodboard picture at the size the model
+  /// got it, that details may sit a few pixels from where they are in the picture: models place
+  /// them exactly only at about the size they were given. Not for an image of another shape, which
+  /// `lineUp` refuses. The full-size copy doesn't count: the model never saw it.
+  static func mayDrift(given: (width: Int, height: Int), image: (width: Int, height: Int)) -> Bool {
+    max(given.width, given.height) - max(image.width, image.height) > referenceSlack && matchesShape(picture: given, image: image)
+  }
+
+  /// Shown in the sheet, and told agents, for an image that may have drifted (`mayDrift`).
+  static let driftNote = "This image is smaller than the moodboard picture, so details may not line up exactly. Check the result at 100%."
+
   private static func matchesShape(picture: (width: Int, height: Int), image: (width: Int, height: Int)) -> Bool {
     guard picture.width > 0, picture.height > 0, image.width > 0, image.height > 0 else { return false }
     let width = Double(picture.width), height = Double(picture.height)
@@ -515,6 +526,8 @@ nonisolated extension Snapback {
     /// The full-size images, which are the same size.
     var fullEdited: CGImage
     var fullOriginal: CGImage
+    /// Whether the edit's details may sit beside the original's (`Snapback.mayDrift`).
+    var mayDrift = false
 
     var fullWidth: Int { fullEdited.width }
     var fullHeight: Int { fullEdited.height }
@@ -678,6 +691,8 @@ nonisolated extension Snapback {
     /// larger pictures are scaled down to.
     case referenceTooSmall(picture: (Int, Int), image: (Int, Int), mayBeLarger: Bool)
     case transparentReference
+    /// The one-click command on an image that may have drifted (`mayDrift`), which the sheet takes.
+    case mayDrift
     case projectMissing(String), stepMissing(String), failed(String)
 
     var errorDescription: String? {
@@ -700,6 +715,8 @@ nonisolated extension Snapback {
         "The moodboard picture is \(picture.0)×\(picture.1), smaller than this image (\(image.0)×\(image.1))."
           + (mayBeLarger ? " If your picture is larger, add it to the moodboard again, which keeps it at full size, and generate again." : "")
       case .transparentReference: "The moodboard picture has transparent areas, so there's nothing to put back there."
+      case .mayDrift:
+        "This image is smaller than the moodboard picture, so details may not line up. Use Keep Unchanged Pixels… to check it first."
       case .projectMissing(let name): "The project “\(name)” the image was in is no longer there."
       case .stepMissing(let name): "The image is no longer in the project “\(name)”."
       case .failed(let message): message

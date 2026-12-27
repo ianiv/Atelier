@@ -9,6 +9,23 @@ import Testing
 /// back is the picture's own pixels, and how the original is recorded.
 @Suite(.tags(.smoke))
 struct KeepUnchangedMoodboardTests {
+  /// An image more than 8 pixels under what the model was given may have moved its details; what
+  /// the model was given is at most 1536 pixels a side, however large the picture.
+  @Test func smallerImagesMayDrift() throws {
+    let given = (width: 1536, height: 1024)
+    #expect(!Snapback.mayDrift(given: given, image: (1536, 1024)), "the same size")
+    #expect(!Snapback.mayDrift(given: given, image: (1528, 1019)), "8 pixels under")
+    #expect(Snapback.mayDrift(given: given, image: (1527, 1018)))
+    #expect(Snapback.mayDrift(given: given, image: (1152, 768)))
+    #expect(Snapback.mayDrift(given: (1024, 1536), image: (768, 1152)), "upright")
+    #expect(!Snapback.mayDrift(given: given, image: (3072, 2048)), "larger")
+    #expect(!Snapback.mayDrift(given: (1024, 1024), image: (1024, 1024)), "a picture smaller than the board's size")
+    #expect(!Snapback.mayDrift(given: given, image: (1024, 1024)), "another shape, which is refused for that")
+    let large = Moodboard.item(try CanvasRefineTests.pattern(width: 3000, height: 2000)).image
+    #expect(!Snapback.mayDrift(given: (large.width, large.height), image: (1536, 1024)), "a large picture at the size the model got it")
+    #expect(Snapback.mayDrift(given: (large.width, large.height), image: (1152, 768)))
+  }
+
   /// A step a reference model made from its moodboard, with nothing on the canvas.
   static func fromMoodboard(_ tensorId: Int64 = 20, pictures: Int = 1) -> Snapback.StepFacts {
     var facts = Snapback.StepFacts(tensorId: tensorId)

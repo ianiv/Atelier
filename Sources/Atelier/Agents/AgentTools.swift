@@ -526,7 +526,7 @@ final class AgentTools {
       "name": "keep_unchanged_pixels",
       "title": "Keep unchanged pixels",
       "description":
-        "Puts back, from the image an edit was made from, the pixels the edit left alone (Ideogram's snapback), so they don't come back slightly changed by the model, like Keep Unchanged Pixels in the canvas menu, and saves the result as a new history step after the edit. Pixels that differ from the original by less than threshold (average RGB difference out of 255, after a blur of `blur` pixels) are put back exactly; changed areas are kept and fade into what's put back over `feather` pixels; shade_match moves the changed part's color to what's around it. Works on an image a model made by editing the canvas (an edit model, or Strength below 100%), on one an edit model made from moodboard or reference pictures with nothing on the canvas (compared with the first of them with weight), and on a match_colors result (compared with its original, keeping the match). For a step this tool made it goes back to the edit it was made from and the same original; the same settings again are refused. The original is the step's input or moodboard picture, or original_history_step. Refused for videos, steps made from no picture, steps made with an upscaler, when the original has transparent areas, and when the two images aren't the same size; a moodboard picture is resized to a step of its shape (within 8 pixels a side) that isn't larger than it, and the refusal names a size that would line up. A mask on the canvas doesn't count. Runs as a job in Atelier's Queue on this device, after what's queued there: by default it waits and returns the new history_step and step_id, source_step and source_step_id (the image compared), original \"moodboard\" when it was compared with a moodboard picture, the settings used, restored_fraction (put back exactly), changed_fraction, shade_shift {l, a, b} when shading moved, a summary and job_id. With background: true it returns a job_id at once for get_job, list_jobs and cancel_job. The same step, original and settings already waiting or running isn't queued twice: the call joins that job.",
+        "Puts back, from the image an edit was made from, the pixels the edit left alone (Ideogram's snapback), so they don't come back slightly changed by the model, like Keep Unchanged Pixels in the canvas menu, and saves the result as a new history step after the edit. Pixels that differ from the original by less than threshold (average RGB difference out of 255, after a blur of `blur` pixels) are put back exactly; changed areas are kept and fade into what's put back over `feather` pixels; shade_match moves the changed part's color to what's around it. Works on an image a model made by editing the canvas (an edit model, or Strength below 100%), on one an edit model made from moodboard or reference pictures with nothing on the canvas (compared with the first of them with weight), and on a match_colors result (compared with its original, keeping the match). For a step this tool made it goes back to the edit it was made from and the same original; the same settings again are refused. The original is the step's input or moodboard picture, or original_history_step. Refused for videos, steps made from no picture, steps made with an upscaler, when the original has transparent areas, and when the two images aren't the same size; a moodboard picture is resized to a step of its shape (within 8 pixels a side) that isn't larger than it, and the refusal names a size that would line up. A step smaller than its moodboard picture as the model got it (at most 1,536 pixels a side) may have details a few pixels off: a note in the result says so, so check it. A mask on the canvas doesn't count. Runs as a job in Atelier's Queue on this device, after what's queued there: by default it waits and returns the new history_step and step_id, source_step and source_step_id (the image compared), original \"moodboard\" when it was compared with a moodboard picture, the settings used, restored_fraction (put back exactly), changed_fraction, shade_shift {l, a, b} when shading moved, a summary and job_id. With background: true it returns a job_id at once for get_job, list_jobs and cancel_job. The same step, original and settings already waiting or running isn't queued twice: the call joins that job.",
       "inputSchema": [
         "type": "object",
         "properties": [
@@ -3100,6 +3100,8 @@ final class AgentTools {
     guard let job = create.keepUnchangedJob(for: item, options: options, original: original?.tensorId) else {
       throw ToolError("History step \(step): \(Snapback.Failure.noOriginal.localizedDescription)")
     }
+    // Asked first: nothing may come between looking for such a job and starting one.
+    let mayDrift = original == nil ? await create.keepUnchangedMayDrift(item) : false
     // Another call's job for the same step, original and settings: this call answers with it.
     if let existing = jobs.values.first(where: { $0.finishedAt == nil && $0.snapback?.isSameJob(as: job) == true }) {
       return try await answer(existing, background: background, progress: progress)
@@ -3136,9 +3138,12 @@ final class AgentTools {
         result["shade_shift"] = ["l": rounded(Double(shift[0])), "a": rounded(Double(shift[1])), "b": rounded(Double(shift[2]))]
       }
       if let record { result["summary"] = record.summary }
+      var notes: [String] = []
+      if mayDrift { notes.append(Snapback.driftNote) }
       if project != self.create.history.project.name {
-        result["note"] = "Saved into “\(project)”, the project the step is in; another project is open now."
+        notes.append("Saved into “\(project)”, the project the step is in; another project is open now.")
       }
+      if !notes.isEmpty { result["note"] = notes.joined(separator: " ") }
       self.lastResult = "Kept unchanged pixels of step \(step) in \(project)"
       var answer = try Self.textResult(json: result)
       answer["structuredContent"] = result

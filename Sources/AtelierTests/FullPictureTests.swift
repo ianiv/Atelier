@@ -260,6 +260,8 @@ struct FullPictureTests {
       for run in runs {
         let found = await project.read { $0.firstReference(at: StepID(lineage: 99, logicalTime: 99), key: run.tensorId) }
         #expect(found?.full?.png == a.png && found?.image.width == 12)
+        let sizes = await project.read { $0.referenceSizes(at: StepID(lineage: 99, logicalTime: 99), key: run.tensorId, image: run.tensorId) }
+        #expect(sizes.map { [$0.given.width, $0.given.height, $0.image.width, $0.image.height] } == [12, 8, 8, 8], "as the model got it")
       }
       #expect(await project.read { $0.firstReference(at: other.id, key: other.tensorId) }?.full?.png == b.png)
       let bare = await project.read { $0.firstReference(at: plain.id, key: plain.tensorId) }

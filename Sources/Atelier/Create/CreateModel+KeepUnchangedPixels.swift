@@ -68,10 +68,35 @@ extension CreateModel {
   }
 
   /// Keep Unchanged Pixels on the canvas image with the default settings: never the sheet's
-  /// remembered ones.
+  /// remembered ones. An image that may not line up with its moodboard picture
+  /// (`Snapback.mayDrift`) is left to the sheet, which shows the result first.
   func keepCanvasUnchanged() {
-    guard canKeepCanvasUnchanged, let item = imageItem else { return }
-    keepUnchanged(item, options: Snapback.Options())
+    guard canKeepCanvasUnchanged, let item = imageItem, let target = keepUnchangedTarget(for: item) else { return }
+    guard target.originalTensorId == nil else {
+      keepUnchanged(item, options: Snapback.Options())
+      return
+    }
+    let project = history.project
+    Task {
+      let mayDrift = await keepUnchangedMayDrift(item)
+      // Another project opened meanwhile: the image isn't the canvas's any more.
+      guard history.project === project else { return }
+      if mayDrift {
+        errorMessage = Snapback.Failure.mayDrift.localizedDescription
+      } else {
+        keepUnchanged(item, options: Snapback.Options())
+      }
+    }
+  }
+
+  /// Whether what's compared for `item`, a step of the open project, may not line up with its
+  /// moodboard picture (`Snapback.mayDrift`), from the two sizes alone; false when the original
+  /// isn't one.
+  func keepUnchangedMayDrift(_ item: HistoryItem) async -> Bool {
+    guard let target = keepUnchangedTarget(for: item), target.originalTensorId == nil, let image = target.source.imageTensorId else { return false }
+    let id = target.source.id, key = target.source.tensorId
+    guard let sizes = await history.project.read({ $0.referenceSizes(at: id, key: key, image: image) }) else { return false }
+    return Snapback.mayDrift(given: sizes.given, image: sizes.image)
   }
 
   /// Keep Unchanged Pixels… on `item` with the sheet's settings; false when it couldn't be queued,
@@ -106,7 +131,11 @@ extension CreateModel {
     guard let edited = await project.read({ $0.image(tensorId: source) }) else { return .failure(.unreadable) }
     do throws(Snapback.Failure) {
       let original = try await Self.keepUnchangedOriginal(target.originalTensorId, of: target.source, edited: edited, in: project)
-      return .success(try await Snapback.Preview.make(edited: edited, original: original.image))
+      var preview = try await Snapback.Preview.make(edited: edited, original: original.image)
+      if let given = original.moodboard?.image {
+        preview.mayDrift = Snapback.mayDrift(given: (given.width, given.height), image: (edited.width, edited.height))
+      }
+      return .success(preview)
     } catch {
       return .failure(error)
     }

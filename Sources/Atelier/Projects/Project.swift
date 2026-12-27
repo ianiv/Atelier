@@ -613,6 +613,22 @@ final nonisolated class Project: Sendable {
     return (row.image, row.weight, record.flatMap { fullPicture($0.picture) })
   }
 
+  /// The sizes of the moodboard picture `firstReference(at:key:)` gives, as the model got it, and of
+  /// the image `image`, reading neither; nil when either isn't there.
+  func referenceSizes(at id: StepID, key: Int64, image: Int64) -> (given: (width: Int, height: Int), image: (width: Int, height: Int))? {
+    guard let row = moodboardRecord(at: id, key: key)?.rows.first(where: { $0.weight > 0 }) else { return nil }
+    return storeAccess.withLock { _ in
+      var sizes: (given: (width: Int, height: Int), image: (width: Int, height: Int))?
+      graph.openStore(url.path, flags: [.readOnly]) { store in
+        func size(_ name: String) -> (width: Int, height: Int)? {
+          store.read(like: name).flatMap { $0.shape.count == 4 ? ($0.shape[2], $0.shape[1]) : nil }
+        }
+        if let given = size("shuffle_\(row.shuffleId)"), let made = size("tensor_history_\(image)") { sizes = (given, made) }
+      }
+      return sizes
+    }
+  }
+
   /// The full-size moodboard picture `record` names (`ProjectMapping.FullPictureRecord`); nil when
   /// it's gone, or isn't the one recorded.
   func fullPicture(_ record: FullPicture.Record) -> FullPicture.Stored? {
