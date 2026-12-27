@@ -6,7 +6,7 @@ extension Automation {
   /// gradient original and an edit of it (the original nudged everywhere by less than the
   /// threshold, with a block pasted in) as an Edit step after it, puts the edit on the canvas,
   /// runs the canvas menu's one-click action and prints PASS/FAIL lines: it's unavailable for a
-  /// step with no input, one made from a moodboard image alone, a video, a depth map, an Edit
+  /// step with no input, one a model that takes no references made with a moodboard image, a video, a depth map, an Edit
   /// screen step and one made with an upscaler; an edit of another size is refused with both sizes
   /// named; the job runs on this device with progress even with a server picked in Run on, and
   /// isn't queued twice; the result is a new step after the edit recording the settings and the
@@ -23,8 +23,16 @@ extension Automation {
   /// strokes and records them, the same strokes again are refused and others aren't, and they're
   /// never remembered for another image. In the open sheet, on that step, its strokes are there;
   /// after another stroke less counts as changed, Undo takes it back and brings back what Clear took; and
-  /// switching between Side by Side and Slider keeps the zoom, the tool and the strokes. On a
-  /// 2048 × 1280 pair, larger than the sheet's fitted preview, the part in view at 100% is drawn
+  /// switching between Side by Side and Slider keeps the zoom, the tool and the strokes.
+  ///
+  /// Edits of a moodboard picture alone, by a reference model's name: a 3000 × 2000 picture, whose
+  /// full size the project keeps, against an edit of that size and one of 1536 × 1024, with a brush
+  /// stroke that puts its exact pixels back; the first picture with weight is the one used; an
+  /// edit of another shape is refused naming a size that fits, and a picture with transparent areas is refused; run again it goes back to the edit; Match Colors on
+  /// the result finds the picture; the agent tool says what it compared with; and a Moodboard entry
+  /// brings the picture back at full size.
+  ///
+  /// On a 2048 × 1280 pair, larger than the sheet's fitted preview, the part in view at 100% is drawn
   /// from the full images, and a stroke puts the original's exact pixels back in it.
   ///
   /// The strokes, the zoom and the tool are set on the sheet's `KeepUnchangedModel`: no gesture,
@@ -189,7 +197,7 @@ extension Automation {
 
       // Where it doesn't run.
       for (item, what) in [
-        (plain, "a step with no input"), (moodboarded, "a step made from a moodboard image alone"), (video, "a video"),
+        (plain, "a step with no input"), (moodboarded, "a step a model that takes no references made with a moodboard image"), (video, "a video"),
         (depth, "a depth map"), (screen, "a step saved from the Edit screen"), (upscaled, "a step made with an upscaler"),
       ] {
         let listed = history.item(tensorId: item.tensorId) ?? item
@@ -437,6 +445,7 @@ extension Automation {
       }
       if let erasedStep { await checkKeepUnchangedBrush(model, step: erasedStep, folder: value("--snapshot-dir"), check: check) }
       await checkKeepUnchangedPart(model, settings: configuration, folder: value("--snapshot-dir"), check: check)
+      await checkKeepUnchangedMoodboard(model, settings: configuration, agent: { try await call($0) }, check: check)
       check(KeepUnchangedSheet.remembered == rememberedOptions, "opening the sheet leaves its remembered settings as they were")
       if args.contains("--render-times") { await timeKeepUnchangedRenders() }
 
@@ -644,6 +653,152 @@ extension Automation {
     RunDefaults.set(ColorMatchSheet.CompareMode.sideBySide.rawValue, forKey: modeKey)
     RunDefaults.set(false, forKey: "keepUnchangedShowsChanges")
     try? await Task.sleep(for: .seconds(1))
+  }
+
+  /// Edits of a moodboard picture with nothing on the canvas, saved as a reference model's: no
+  /// model runs, only its name says what it edits.
+  private static func checkKeepUnchangedMoodboard(
+    _ model: CreateModel, settings: PipelineConfiguration, agent: ([String: Any]) async throws -> [String: Any], check: (Bool, String) -> Void
+  ) async {
+    let history = model.history
+    let projectName = history.project.name
+    let width = 3000, height = 2000
+    // Stripes a pixel wide, which any resampling would blur.
+    var pixels = [UInt8](repeating: 0, count: width * height * 3)
+    for y in 0..<height {
+      for x in 0..<width {
+        let i = (y * width + x) * 3
+        for c in 0..<3 { pixels[i + c] = UInt8(60 + x * 80 / width + y * 40 / height + (x + y) % 2 * 30 + c * 10) }
+      }
+    }
+    guard let picture = Snapback.cgImage(rgb: pixels, width: width, height: height),
+          let decoy = Snapback.cgImage(rgb: [UInt8](repeating: 128, count: 1536 * 1024 * 3), width: 1536, height: 1024)
+    else { return check(false, "the moodboard pictures could be made") }
+    let item = Moodboard.item(picture)
+    guard let full = await item.full?.stored() else { return check(false, "the moodboard keeps the picture at full size") }
+    check(item.image.width == 1536 && full.record.width == width, "the model's copy is 1536 wide, the kept one \(full.record.width)")
+
+    /// Saves an edit of `reference` with a block in it, made from `moodboard` alone.
+    @MainActor func edit(_ reference: CGImage, moodboard: [GenerationEngine.Reference]) async throws -> HistoryItem {
+      let width = reference.width, height = reference.height
+      guard var made = Snapback.rgb8(reference)?.rgb else { throw Snapback.Failure.unreadable }
+      for y in 0..<height {
+        for x in 0..<width {
+          let inBlock = (width / 3..<width / 2).contains(x) && (height / 3..<height / 2).contains(y)
+          for c in 0..<3 { made[(y * width + x) * 3 + c] = inBlock ? [40, 220, 90][c] : made[(y * width + x) * 3 + c] + 4 }
+        }
+      }
+      guard let image = Snapback.cgImage(rgb: made, width: width, height: height), let tensor = ImageTensor.tensor(from: image)
+      else { throw Snapback.Failure.unreadable }
+      var configuration = settings
+      configuration.width = width
+      configuration.height = height
+      configuration.strength = 1
+      var request = GenerationEngine.Request(
+        model: "flux_2_klein_4b_q8p.ckpt", prompt: "keep unchanged check: a moodboard edit", negativePrompt: "", seed: 4, configuration: configuration)
+      request.moodboard = moodboard
+      let saved = try await history.save(GenerationEngine.Output(frames: [tensor]), request: request, startedAt: Date(), finishedAt: Date())
+      await history.reload()
+      return history.item(tensorId: saved.tensorId) ?? saved
+    }
+    /// How many of the pixels `covered` marks are `original`'s exactly in step `item`, of how many.
+    @MainActor func same(_ item: HistoryItem, as original: [UInt8], where covered: (Int, Int) -> Bool) async -> (same: Int, of: Int) {
+      guard let image = await history.image(tensorId: item.tensorId, in: projectName), let made = Snapback.rgb8(image)?.rgb, made.count == original.count
+      else { return (0, 0) }
+      var same = 0, count = 0
+      for y in 0..<image.height {
+        for x in 0..<image.width where covered(x, y) {
+          count += 1
+          let i = (y * image.width + x) * 3
+          if made[i] == original[i], made[i + 1] == original[i + 1], made[i + 2] == original[i + 2] { same += 1 }
+        }
+      }
+      return (same, count)
+    }
+    let moodboard = [
+      GenerationEngine.Reference(image: decoy, weight: 0), GenerationEngine.Reference(image: item.image, weight: 1, full: item.full),
+      GenerationEngine.Reference(image: decoy, weight: 1),
+    ]
+    do {
+      for (w, h) in [(width, height), (1536, 1024)] {
+        let what = "a \(w)×\(h) edit of a moodboard picture"
+        let reference = try await Snapback.reference(picture, width: w, height: h)
+        guard let expected = Snapback.rgb8(reference)?.rgb else { return check(false, "the reference can be read") }
+        let step = try await edit(reference, moodboard: moodboard)
+        check(
+          step.inputTensorId == nil && model.keepUnchangedTarget(for: step).map { $0.originalTensorId == nil } == true
+            && model.keepUnchangedJob(for: step) != nil,
+          "available for \(what)")
+        // Down through the block's left part.
+        let stroke = CanvasMask.Stroke(
+          kind: .brush, points: [CGPoint(x: w * 2 / 5, y: h / 4), CGPoint(x: w * 2 / 5, y: h * 3 / 5)], radius: Double(w) / 40)
+        let options = Snapback.Options(changeThreshold: 15, blur: 8, feather: 60, shadeMatch: true, erased: CanvasMask(strokes: [stroke]))
+        let result = try await model.keepUnchanged(forAgent: step, options: options) { _, _ in }.item
+        let covered = CanvasMask(strokes: [stroke]).coverage(width: w, height: h)
+        let under = await same(result, as: expected) { x, y in covered[y * w + x] != 0 }
+        check(under.of > 0 && under.same == under.of, "\(what): under the brush, the picture's pixels exactly (\(under.same) of \(under.of))")
+        let away = await same(result, as: expected) { x, y in x < w / 3 - 100 || x > w / 2 + 100 || y < h / 4 - 100 || y > h * 3 / 5 + 100 }
+        check(away.of > 0 && away.same == away.of, "\(what): away from the block, the picture's pixels exactly (\(away.same) of \(away.of))")
+        let listed = history.item(tensorId: result.tensorId) ?? result
+        check(
+          listed.inputTensorId == step.tensorId && listed.sidecar.snapback.map { $0.originalTensorId == nil } == true,
+          "\(what): the result is after the edit and records the moodboard picture as its original")
+        check(
+          model.keepUnchangedTarget(for: listed)?.source.tensorId == step.tensorId
+            && model.keepUnchangedProblem(for: listed, options: options) == .sameSettings,
+          "\(what): run from the result it goes back to the edit, and refuses its settings")
+        let again = try await model.keepUnchanged(forAgent: listed, options: Snapback.Options()) { _, _ in }.item
+        check(again.inputTensorId == step.tensorId, "\(what): other settings run on the edit")
+        let matchOriginal = await model.originalImage(for: listed)
+        check(matchOriginal != nil, "\(what): Match Colors on the result finds the picture")
+        let answer = try await agent(["history_step_id": step.tensorId, "threshold": 20])
+        check(answer["original"] as? String == "moodboard" && answer["original_step_id"] == nil, "\(what): keep_unchanged_pixels says what it compared with")
+      }
+
+      guard let stretched = Snapback.cgImage(
+        rgb: Resample.resizeRGB8(pixels, width: width, height: height, toWidth: 1280, height: 832), width: 1280, height: 832)
+      else { return check(false, "a stretched picture could be made") }
+      let wide = try await edit(stretched, moodboard: moodboard)
+      let expected = "The moodboard picture is 3000×2000 and this image 1280×832, so they don't line up. A size of 1344×896 would."
+      if case .failure(let failure) = await model.keepUnchangedPreview(for: wide) {
+        check(failure.localizedDescription == expected, "an edit of another shape is refused naming a size: “\(failure.localizedDescription)”")
+      } else {
+        check(false, "an edit of another shape is refused")
+      }
+      if let context = CGContext(
+        data: nil, width: 512, height: 512, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+      {
+        context.setFillColor(CGColor(srgbRed: 0.5, green: 0.5, blue: 0.5, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 512, height: 256))
+        if let clear = context.makeImage(), let plain = Snapback.cgImage(rgb: [UInt8](repeating: 128, count: 512 * 512 * 3), width: 512, height: 512) {
+          let step = try await edit(plain, moodboard: [GenerationEngine.Reference(image: clear, weight: 1, full: FullPicture(clear))])
+          if case .failure(let failure) = await model.keepUnchangedPreview(for: step) {
+            check(failure == .transparentReference, "a picture with transparent areas is refused: “\(failure.localizedDescription)”")
+          } else {
+            check(false, "a picture with transparent areas is refused")
+          }
+        }
+      }
+    } catch {
+      check(false, "Keep Unchanged Pixels on a moodboard edit: \(error.localizedDescription)")
+    }
+
+    // The board, recorded in History and brought back from there.
+    model.moodboard.removeAll()
+    model.moodboard.add(picture)
+    await model.flushEntries()
+    await history.reload()
+    guard let entry = history.currentItem, entry.entryReason == .moodboard else {
+      return check(false, "the moodboard is recorded as an entry")
+    }
+    model.moodboard.replace(withItems: [])
+    model.restore(entry: entry)
+    for _ in 0..<100 where model.moodboard.items.isEmpty { try? await Task.sleep(for: .milliseconds(100)) }
+    let back = await model.moodboard.items.first?.full?.stored()
+    check(back?.record == full.record && back?.png == full.png, "a Moodboard entry brings the picture back at full size")
+    model.moodboard.removeAll()
+    await model.flushEntries()
   }
 
   /// Prints how long the sheet's renders take on a 6000 × 4000 edit with one large change and a
