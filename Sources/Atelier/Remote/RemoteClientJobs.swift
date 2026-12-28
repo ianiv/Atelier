@@ -21,6 +21,9 @@ nonisolated struct RemoteClientJob: Codable, Hashable, Sendable {
   var canvasTensorId: Int64?
   var canvasIsImported = false
   var moodboardWeights: [Float] = []
+  /// The full-size copy of its first moodboard picture with weight (`Snapback.fullPicture`), beside
+  /// it as `-moodboard-full.png`: the step keeps it, and the server never gets it.
+  var fullPicture: FullPicture.Record? = nil
   /// Where a run from a timeline frame goes.
   var placement: TimelinePlacement?
   /// The canvas mask's codes, beside it as `-mask.png`.
@@ -56,11 +59,16 @@ nonisolated struct RemoteClientJobs: Sendable {
   @concurrent func add(_ request: GenerationEngine.Request, job: UUID, server: UUID, project: String) async {
     var settings = request.configuration
     settings.seed = request.seed
+    var fullPicture: FullPicture.Stored?
+    for index in request.moodboard.indices {
+      if let full = await Snapback.fullPicture(of: request, at: index)?.stored() { fullPicture = full }
+    }
     let record = RemoteClientJob(
       jobID: job, serverID: server, project: project, model: request.model, prompt: request.prompt,
       negativePrompt: request.negativePrompt, seed: request.seed, settings: JSONValue.fields(of: settings),
       parentTensorId: request.parentTensorId, hasCanvas: request.canvas != nil, canvasTensorId: request.canvasTensorId,
       canvasIsImported: request.canvasIsImported, moodboardWeights: request.moodboard.map(\.weight),
+      fullPicture: fullPicture?.record,
       placement: request.placement, hasMask: request.mask != nil, merge: request.merge?.record,
       canvasSourceMask: request.canvasSourceMask, referenceTensorId: request.referenceVideo?.sourceTensorId)
     Log.attempt(Log.remote, "Keeping a remote job") {
@@ -70,6 +78,10 @@ nonisolated struct RemoteClientJobs: Sendable {
       if let source = request.merge?.source { try ImageTensor.png(source)?.write(to: url(job, "-source.png")) }
       for (index, reference) in request.moodboard.enumerated() {
         try ImageTensor.png(reference.image)?.write(to: url(job, "-moodboard-\(index).png"))
+      }
+      if let fullPicture {
+        // The job is worth keeping without it.
+        Log.attempt(Log.remote, "Keeping a remote job's full-size picture") { try fullPicture.png.write(to: url(job, "-moodboard-full.png")) }
       }
       // Last, so a record on disk always has its images.
       try JSONEncoder().encode(record).write(to: url(job, ".json"), options: .atomic)
@@ -96,9 +108,11 @@ nonisolated struct RemoteClientJobs: Sendable {
   }
 
   func moodboard(of job: RemoteClientJob) -> [GenerationEngine.Reference] {
-    job.moodboardWeights.enumerated().compactMap { index, weight in
+    let full = job.fullPicture.flatMap { FullPicture($0, file: url(job.jobID, "-moodboard-full.png")) }
+    let first = job.moodboardWeights.firstIndex { $0 > 0 }
+    return job.moodboardWeights.enumerated().compactMap { index, weight in
       ImageLoader.image(at: url(job.jobID, "-moodboard-\(index).png"))
-        .map { GenerationEngine.Reference(image: $0, weight: weight) }
+        .map { GenerationEngine.Reference(image: $0, weight: weight, full: index == first ? full : nil) }
     }
   }
 

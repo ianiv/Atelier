@@ -30,7 +30,7 @@ If the connection drops or you quit, the job carries on at the server. Atelier p
 
 | Job | What's sent | What comes back |
 | --- | --- | --- |
-| Image | Settings, canvas, its mask, moodboard | The image (this device merges a [refined region](creating-images.md#refining-part-of-an-image) back into its image) |
+| Image | Settings, canvas, its mask, moodboard (at most 1,536 pixels a side; full-size copies stay on this device) | The image (this device merges a [refined region](creating-images.md#refining-part-of-an-image) back into its image) |
 | [Video](video.md) | Settings, reference images, audio file | Every frame, the soundtrack, the frame rate |
 | Upscale (Quality or Fast) | The clip's frames, unless the server still has them from making that clip | The upscaled frames |
 | Export Video with upscaling | The timeline's frames | The upscaled frames; this device encodes the video |

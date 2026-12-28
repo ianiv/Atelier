@@ -55,6 +55,8 @@ nonisolated enum ProjectMapping {
     /// A step made by Keep Unchanged Pixels after a generation (`Snapback.Record`). Kept in
     /// `profile_data`.
     var snapback: Snapback.Record?
+    /// The full-size copies of its moodboard pictures. Kept in `profile_data`.
+    var fullPictures: [FullPictureRecord] = []
     /// A layered step (a merged refine): how many layers it has (`data_stored`) and the top
     /// layer's position and density, which Draw Things keeps as the node's content offset and
     /// `scale_factor_by_120` (`ImageHistoryManager` reads both back with the step's layers).
@@ -170,6 +172,9 @@ nonisolated enum ProjectMapping {
     /// its images (`MoodboardMediaRecord`): the images are its moodboard rows, as Draw Things
     /// keeps them; these are Atelier's, which Draw Things has no rows for.
     var moodboardMedia: [MoodboardMediaRecord]?
+    /// The full-size copies of the step's moodboard pictures (`moodboard_full`,
+    /// `FullPictureRecord`): its moodboard rows hold the smaller ones the model gets.
+    var moodboardFull: [FullPictureRecord]?
     /// An H3 Ref2VA run's references in the order it took them (`ref2va_references`,
     /// `Ref2VAReferenceRecord`): what its labels counted, and what Use Settings puts back on the
     /// moodboard. Small: ids and places, the sound in the store.
@@ -223,8 +228,10 @@ nonisolated enum ProjectMapping {
       inputEntry: Bool? = nil, sketch: Bool? = nil, scheduler: String? = nil, media: Media.Record? = nil,
       selfRefine: SelfRefineRecord? = nil, emptyPictureSteps: Int? = nil, useClipSound: Bool? = nil,
       keepUnchangedPixels: Bool? = nil, moodboardMedia: [MoodboardMediaRecord]? = nil, ref2vaReferences: [Ref2VAReferenceRecord]? = nil,
+      moodboardFull: [FullPictureRecord]? = nil,
       size: [Int]? = nil, autoencoder: String? = nil, agentJobId: String? = nil
     ) {
+      self.moodboardFull = moodboardFull
       self.autoencoder = autoencoder
       self.agentJobId = agentJobId
       self.moodboardMedia = moodboardMedia
@@ -255,7 +262,7 @@ nonisolated enum ProjectMapping {
     private enum CodingKeys: String, CodingKey {
       case timings, duration, inputTensorId, parentTensorId, inputAudioId, refineRect, refineScale, refineOffset
       case refineMask, colorMatch, edit, depthMap, snapback, entryKey, entryMask, inputEntry, sketch, scheduler, media
-      case selfRefine, emptyPictureSteps, useClipSound, keepUnchangedPixels, moodboardMedia, ref2vaReferences, size, autoencoder, agentJobId
+      case selfRefine, emptyPictureSteps, useClipSound, keepUnchangedPixels, moodboardMedia, moodboardFull, ref2vaReferences, size, autoencoder, agentJobId
     }
 
     /// Lenient past `duration`: a key that doesn't read (written by a later version, say) is left
@@ -291,6 +298,7 @@ nonisolated enum ProjectMapping {
       keepUnchangedPixels = lenient(Bool.self, .keepUnchangedPixels)
       // Read from a project file: each record checked, and no more than a board could hold.
       moodboardMedia = MoodboardMediaRecord.validated(lenient([LenientMediaRecord].self, .moodboardMedia)?.compactMap(\.record))
+      moodboardFull = FullPictureRecord.validated(lenient([FullPictureRecord].self, .moodboardFull))
       ref2vaReferences = lenient([LenientReference].self, .ref2vaReferences).flatMap { list in
         list.contains { $0.record == nil } ? nil : Ref2VAReferenceRecord.validated(list.compactMap(\.record))
       }
@@ -489,6 +497,51 @@ nonisolated enum ProjectMapping {
     }
   }
 
+  /// The full-size copy of one of a step's moodboard pictures (`Profile.moodboardFull`): which, by
+  /// its row's place, and the picture, a `moodboard_full_<digest>` tensor of its PNG's bytes. Every
+  /// step that went in with the picture shares it.
+  struct FullPictureRecord: Codable, Equatable, Sendable {
+    var index: Int
+    var picture: FullPicture.Record
+
+    /// The most a step keeps, for as many rows: more than a board could hold.
+    static let maximumCount = MoodboardMediaRecord.maximumCount * 4
+    static let tensorPrefix = "moodboard_full_"
+    /// The tensor's name in the store.
+    static func tensorName(_ picture: FullPicture.Record) -> String { tensorPrefix + picture.digest }
+    var tensorName: String { Self.tensorName(picture) }
+
+    private enum CodingKeys: String, CodingKey { case index }
+
+    init(index: Int, picture: FullPicture.Record) {
+      self.index = index
+      self.picture = picture
+    }
+
+    /// Read from a project file: one that doesn't read is one `validated` leaves out.
+    init(from decoder: Decoder) {
+      index = (try? decoder.container(keyedBy: CodingKeys.self).decode(Int.self, forKey: .index)) ?? -1
+      picture = FullPicture.Record(from: decoder)
+    }
+
+    func encode(to encoder: Encoder) throws {
+      try picture.encode(to: encoder)
+      var c = encoder.container(keyedBy: CodingKeys.self)
+      try c.encode(index, forKey: .index)
+    }
+
+    /// `records` as a project file gives them: those that hold up, one a row, at most
+    /// `maximumCount`. Nil when none do.
+    static func validated(_ records: [FullPictureRecord]?) -> [FullPictureRecord]? {
+      guard let records else { return nil }
+      var seen = Set<Int>()
+      let kept = records.prefix(maximumCount).filter {
+        (0..<maximumCount).contains($0.index) && $0.picture.validated != nil && seen.insert($0.index).inserted
+      }
+      return kept.isEmpty ? nil : kept
+    }
+  }
+
   /// Self-Refine's settings as a step keeps them (`Profile.selfRefine`), under the settings dump's
   /// names without the prefix. The five keys go back into the dump together, so Use Settings
   /// brings back exactly what ran.
@@ -604,6 +657,7 @@ nonisolated enum ProjectMapping {
           ? d.bool("keepUnchangedPixels", ModelDefaults.keepsUnchangedPixels(step.model)) : nil,
         moodboardMedia: step.moodboardMedia.flatMap { $0.isEmpty ? nil : $0 },
         ref2vaReferences: step.ref2vaReferences.flatMap { $0.isEmpty ? nil : $0 },
+        moodboardFull: step.fullPictures.isEmpty ? nil : step.fullPictures,
         size: offGrid(width: d.int("width", 1024), height: d.int("height", 1024)),
         autoencoder: VAEChoices.validFile(d.string("autoencoder")),
         agentJobId: validAgentJobID(step.agentJobID)

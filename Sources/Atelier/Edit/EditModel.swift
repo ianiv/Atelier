@@ -1310,7 +1310,7 @@ final class EditModel {
     input.moodboard = []
     // A sketch's drawing follows the sketch, keeping the link to it.
     let origin = sketchOrigin.flatMap { $0.project == project.name && history.item(tensorId: $0.tensorId) != nil ? $0 : nil }
-    guard let entry = try await history.saveEntry(input, after: origin?.tensorId ?? history.currentTensorId, makeCurrent: false) else {
+    guard let entry = try await history.saveEntry(input, after: origin?.tensorId ?? history.currentTensorId, makeCurrent: { false }) else {
       throw EditError.notLoaded
     }
     if let origin { addedSketches[origin.tensorId] = (origin.project, origin.paint, entry.tensorId) }

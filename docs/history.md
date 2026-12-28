@@ -52,7 +52,7 @@ Each entry holds the canvas image (none for an empty canvas), its mask and the w
 
 Click an entry (in History or the strip) to put it back: the canvas image, fitted, with its mask, and the moodboard with its weights. The prompt, settings and seed stay as they are. The entry becomes the current image, so the next image you make follows it. An entry isn't written when it would hold just what the one before it holds, so clicking an entry and changing nothing records nothing.
 
-An entry and the images around it share their pictures in the project file: the canvas image and the moodboard images are stored once, however many entries show them. Deleting entries never removes an image another step still uses. Undo (⌘Z) isn't affected: entries are a record, not undo steps.
+An entry and the images around it share their pictures in the project file: the canvas image and the moodboard images are stored once, however many entries show them. So is the full-size copy of a moodboard picture larger than 1,536 pixels ([Keep Unchanged Pixels](creating-images.md#edits-of-a-moodboard-picture) uses it), which can take tens of megabytes and goes with the last step that has it. Deleting entries never removes an image another step still uses. Undo (⌘Z) isn't affected: entries are a record, not undo steps.
 
 ## Copying, exporting and deleting
 

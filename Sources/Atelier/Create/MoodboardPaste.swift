@@ -20,7 +20,7 @@ nonisolated struct ClipboardItem: Sendable {
 /// (for the video models that take it), as dropping them there does; for H3 Ref2VA, audio past
 /// an empty Audio box's becomes moodboard audio entries.
 nonisolated enum PastedMedia: Sendable {
-  case image(CGImage)
+  case image(PastedImage)
   /// A copy of the audio, under the temporary exports, so nothing depends on the clipboard's
   /// file; `AudioClip.set` copies it in and the copy is removed afterwards.
   case audio(URL, name: String)
@@ -74,8 +74,9 @@ nonisolated enum PastedMedia: Sendable {
     }
   }
 
-  /// Reads the clipboard's items: images decoded (through ImageIO's thumbnail API, never at full
-  /// size) to the moodboard's size, the first `audioLimit` audio files copied (one for the Audio
+  /// Reads the clipboard's items: images decoded (through ImageIO's thumbnail API, not at full
+  /// size) to the moodboard's size, with their full-size copies made in turn after them
+  /// (`FullPicture`), the first `audioLimit` audio files copied (one for the Audio
   /// box; H3 Ref2VA takes more as moodboard entries). Off the main actor, since a large photo
   /// takes a while to decode.
   @concurrent static func load(_ items: [ClipboardItem], takesAudio: Bool, audioLimit: Int = 1) async -> Batch {
@@ -107,7 +108,7 @@ nonisolated enum PastedMedia: Sendable {
 
   /// What an item turned out to be; audio is copied only when it's used.
   private enum Found {
-    case image(CGImage)
+    case image(PastedImage)
     case audio(() -> PastedMedia?)
   }
 
@@ -122,7 +123,7 @@ nonisolated enum PastedMedia: Sendable {
       return nil
     }
     let named = kind(types: [], fileURL: url)
-    if named != .audio, let image = ImageLoader.image(at: url, maxSide: Moodboard.maxSide) { return .image(image) }
+    if named != .audio, let image = try? PastedImage(file: url) { return .image(image) }
     guard named == .audio || (try? AVAudioFile(forReading: url)) != nil else { return nil }
     return .audio {
       withAccess(to: url) {
@@ -139,7 +140,7 @@ nonisolated enum PastedMedia: Sendable {
   private static func data(_ item: ClipboardItem) -> Found? {
     switch kind(types: item.types, fileURL: nil) {
     case .image:
-      return item.data.flatMap { ImageLoader.image(from: $0, maxSide: Moodboard.maxSide) }.map(Found.image)
+      return item.data.flatMap { try? PastedImage(data: $0) }.map(Found.image)
     case .audio:
       return .audio { item.data.flatMap { audio($0, type: payloadType(item.types)) } }
     case nil:
@@ -207,10 +208,10 @@ nonisolated extension PastedMedia: Transferable {
       return PastedMedia.audio(copy, name: received.file.lastPathComponent)
     }
     FileRepresentation(importedContentType: .image) { received in
-      try PastedMedia.image(PastedImage.image(at: received.file))
+      try PastedMedia.image(PastedImage(file: received.file))
     }
     DataRepresentation(importedContentType: .image) { data in
-      try PastedMedia.image(PastedImage.image(from: data))
+      try PastedMedia.image(PastedImage(data: data))
     }
     // By type, so the file gets an extension AVFoundation reads it by.
     DataRepresentation(importedContentType: .wav) { try audio($0, as: .wav) }
@@ -226,23 +227,28 @@ nonisolated extension PastedMedia: Transferable {
 }
 
 /// Only the images, for `PasteButton` when the selected model takes no audio, so audio alone
-/// on the clipboard leaves it disabled. Decoded to the moodboard's size, unlike `DroppedImage`.
+/// on the clipboard leaves it disabled. Decoded to the moodboard's size, unlike `DroppedImage`,
+/// with its full-size copy when that holds more.
 nonisolated struct PastedImage: Transferable {
   var image: CGImage
+  var full: FullPicture?
 
-  static func image(at url: URL) throws -> CGImage {
-    guard let image = ImageLoader.image(at: url, maxSide: Moodboard.maxSide) else { throw ProjectError.badImage }
-    return image
+  var width: Int { image.width }
+  var height: Int { image.height }
+
+  init(file: URL) throws {
+    try self.init(data: Data(contentsOf: file))
   }
 
-  static func image(from data: Data) throws -> CGImage {
+  init(data: Data) throws {
     guard let image = ImageLoader.image(from: data, maxSide: Moodboard.maxSide) else { throw ProjectError.badImage }
-    return image
+    self.image = image
+    full = FullPicture(source: data)
   }
 
   static var transferRepresentation: some TransferRepresentation {
-    FileRepresentation(importedContentType: .image) { received in PastedImage(image: try image(at: received.file)) }
-    DataRepresentation(importedContentType: .image) { data in PastedImage(image: try image(from: data)) }
+    FileRepresentation(importedContentType: .image) { received in try PastedImage(file: received.file) }
+    DataRepresentation(importedContentType: .image) { data in try PastedImage(data: data) }
   }
 }
 
@@ -289,7 +295,7 @@ struct MoodboardPasteButton: View {
         } else {
           PasteButton(payloadType: PastedImage.self) { images in
             Task { @MainActor in
-              await model.pasteIntoMoodboard(PastedMedia.Batch(media: images.map { .image($0.image) }))
+              await model.pasteIntoMoodboard(PastedMedia.Batch(media: images.map { .image($0) }))
             }
           }
         }
