@@ -52,6 +52,8 @@ extension Automation {
   ///
   /// H3's flags are at the top of `AutomationH3Upscale.swift`. `--cancel-at PERCENT` stops the
   /// upscale once it's that far along, and checks how soon it ends and that it saved nothing.
+  /// `--frame-pngs DIR` writes the middle frame of the source and of the result there, at full size
+  /// as the project holds them.
   static func upscaleCheck(_ model: CreateModel) {
     let args = CommandLine.arguments
     func value(_ name: String) -> String? {
@@ -400,6 +402,21 @@ extension Automation {
           result.tensorId, out.frames.count, expected.width, expected.height, seconds,
           seconds / Double(max(out.frames.count, 1)), out.audioId == nil ? "none" : "kept",
           result.sidecar.model))
+      if let directory = value("--frame-pngs") {
+        let middle = out.frames.count / 2
+        for (name, id) in [("source", clip.frames[middle]), ("result", out.frames[middle])] {
+          let url = URL(fileURLWithPath: directory).appendingPathComponent("\(name)-\(expected.width)x\(expected.height)-frame\(middle).png")
+          do {
+            guard let frame = await model.history.project.read({ $0.clipFrame(tensorId: id) }), let png = ImageTensor.png(frame) else {
+              throw ProjectError.badImage
+            }
+            try png.write(to: url)
+            log("wrote \(url.path) (\(frame.width)x\(frame.height))")
+          } catch {
+            log("FAIL \(url.path): \(error.localizedDescription)")
+          }
+        }
+      }
       if method == .h3, frameLimit == nil || frameLimit == clip.frames.count {
         let same = await sameSound(source, result, in: model.history) && out.framesPerSecond == clip.framesPerSecond
         log("\(same ? "PASS" : "FAIL") its sound and \(out.framesPerSecond) frames a second are the source's")

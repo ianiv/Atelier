@@ -552,7 +552,7 @@ struct UpscaleControls: View {
     case .seedVR2:
       "SeedVR2 restores detail with a diffusion model in one step, many frames at once so they stay steady. Pick a SeedVR2 model from your models folder."
     case .h3:
-      "MiniMax H3 enlarges the video as it sees it, up to 4K, then can refine it with a light second pass. Any length."
+      "MiniMax H3 enlarges videos of any length up to 4K, then refines them with a light second pass. Stays close to the original; softer than Kandinsky, but much faster at 4K."
     case .system: "Apple Super Resolution runs on the Neural Engine in seconds. macOS downloads its model the first time."
     case nil: "At its own size."
     }
@@ -669,7 +669,7 @@ struct UpscaleControls: View {
             }
             Button("Cancel") { h3Files.cancel() }
           } else {
-            Button("Download H3 Upscaler (\(Self.bytes(h3Files.remaining)))") { h3Files.start() }
+            Button("Download H3 Upscaler" + (h3Files.remaining > 0 ? " (\(Self.bytes(h3Files.remaining)))" : "")) { h3Files.start() }
               .disabled(h3Files.missing == nil || !h3Offered)
               .help("Downloads it into \(H3UpscalerFiles.folderName) in the models folder, from Hugging Face, and MiniMax H3's VAE when it isn't there")
           }
