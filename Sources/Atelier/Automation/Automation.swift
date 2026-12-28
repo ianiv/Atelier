@@ -39,6 +39,10 @@ import SwiftUI
 /// `--lora` adds LoRAs from the models folder; whether they merge follows Settings ▸ Merge LoRA,
 /// which a launch argument such as `-performance.merge_lora 0` overrides for one run.
 ///
+/// `--pipeline-cache DIR` keeps the compiled Metal pipelines (`CompiledPipelines`) in that temporary
+/// folder, to compare a first run with a later one, and `--pipeline-cache off` runs without them;
+/// by default a scripted run starts with none and discards its own.
+///
 /// `--show history` opens that sidebar section at launch. `--project NAME` saves to (and reads
 /// history from) that project instead of the user's current one.
 ///
@@ -191,6 +195,17 @@ enum Automation {
     // `--generate --download` adds files to the models folder: only to a temporary one.
     if isRequested, args.contains("--generate"), args.contains("--download") {
       requireScratch([model.modelsDirectory] + model.additionalModelsDirectories, for: "--generate --download")
+    }
+    // `CompiledPipelines` deletes old files in the folder it keeps.
+    if isRequested {
+      switch CompiledPipelines.FolderArgument(args) {
+      case .folder(let folder): requireScratch([folder], for: "--pipeline-cache")
+      case .missingValue:
+        print("FAIL --pipeline-cache: pass a temporary folder, or off; nothing was changed")
+        fflush(stdout)
+        exit(2)
+      case .absent, .off: break
+      }
     }
     // Checks that delete History steps (their own) work in a project named on the command line,
     // never the person's current or default one.

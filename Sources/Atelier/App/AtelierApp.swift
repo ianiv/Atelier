@@ -52,8 +52,10 @@ struct AtelierApp: App {
     // After `CreateModel`'s own quit handlers (observers run in the order they were added), so the
     // entries it records at quit go into the checkpoint too.
     AppLifecycle.onWillTerminate { history.checkpointBeforeQuit() }
+    AppLifecycle.onWillTerminate { CompiledPipelines.shared.saveBeforeQuitting() }
     #if os(iOS)
       AppLifecycle.onEnterBackground { history.checkpointInBackground() }
+      AppLifecycle.onEnterBackground { CompiledPipelines.shared.saveNew() }
     #endif
     let navigation = Navigation()
     _navigation = State(initialValue: navigation)

@@ -101,6 +101,7 @@ Lets Claude Code, Codex, Gemini CLI, Cursor, VS Code and other MCP clients on th
 | Moodboard images | `~/Library/Application Support/Atelier/Moodboard/` |
 | The audio file for video models | `~/Library/Application Support/Atelier/Audio/` |
 | Videos written for playing and exporting | `~/Library/Caches/Atelier/Clips/` (made again from the project when needed) |
+| GPU programs compiled for the sizes you've used | `~/Library/Caches/Atelier/Pipelines/` (compiled again when needed; the oldest go when they take up too much room) |
 
 On iPad, projects and the default output folder are in **On My iPad ▸ Atelier ▸ Atelier** and models are in **On My iPad ▸ Atelier ▸ Models**, both visible in the Files app. Presets, layouts and the moodboard are kept inside the app.
 
