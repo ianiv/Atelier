@@ -420,7 +420,9 @@ struct H3UpscaleTests {
     #expect(H3VideoUpscaler.worded(MiniMaxH3VideoUpscale.Failure.cancelled) is CancellationError)
     #expect(H3VideoUpscaler.message(.modelMissing(H3UpscalerFiles.vaeName)).contains("VAE"))
     #expect(H3VideoUpscaler.message(.modelMissing("gone.ckpt")).contains("gone.ckpt"))
-    #expect(H3VideoUpscaler.message(.autoencoderUnusable("vae.ckpt")).contains("vae.ckpt"))
+    #expect(H3VideoUpscaler.message(.autoencoderUnusable(H3UpscalerFiles.vaeName)).contains("downloads it again"))
+    let imported = H3VideoUpscaler.message(.autoencoderUnusable("mine.ckpt"))
+    #expect(imported.contains("mine.ckpt") && !imported.contains("ownload"))
     #expect(H3VideoUpscaler.worded(URLError(.badURL)) is URLError)
   }
 }

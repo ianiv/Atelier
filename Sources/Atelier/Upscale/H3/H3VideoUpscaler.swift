@@ -122,8 +122,11 @@ nonisolated struct H3VideoUpscaler: Sendable {
       "\(ModelZoo.specificationForModel(file)?.name ?? file) isn't in the models folder. Download it in Models, or choose another H3 Model or Second Pass Off."
     case .notAnH3VideoModel(let file):
       "\(ModelZoo.specificationForModel(file)?.name ?? file) isn't a MiniMax H3 video model. Choose another H3 Model."
+    case .autoencoderUnusable(let file) where file == H3UpscalerFiles.vaeName:
+      "MiniMax H3's VAE (\(file)) is damaged. Delete it from the models folder, then click Download H3 Upscaler, which downloads it again."
+    // One that came with an imported model.
     case .autoencoderUnusable(let file):
-      "\(file), the VAE H3 uses, is damaged. Delete it from the models folder and download it again, or choose another H3 Model."
+      "\(file), the VAE this H3 Model uses, can't be read or has no encoder, which upscaling needs. Choose another H3 Model or Second Pass Off."
     case .autoencoderNeeded: H3UpscalerFiles.Failure.missingVAE.localizedDescription
     case .unsupportedSize: "H3 can't make this video that size. Pick another scale."
     case .invalidShots, .wrongFrame: "The video's frames couldn't be read."
@@ -135,7 +138,7 @@ nonisolated struct H3VideoUpscaler: Sendable {
 
 /// What `GenerationEngine.upscaleWithH3` reads frames from and hands the result to, on the engine's
 /// queue. `frame` and `sourceFrame` each go through the video once, in order, and `frame` runs up to
-/// about 593 frames ahead, so the two never share a reader.
+/// a batch, a little over 600 frames, ahead, so the two never share a reader.
 nonisolated protocol H3FrameStream: Sendable {
   func frame(_ index: Int) throws -> Tensor<FloatType>
   func sourceFrame(_ index: Int) throws -> Tensor<FloatType>

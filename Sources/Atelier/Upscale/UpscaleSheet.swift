@@ -632,6 +632,8 @@ struct UpscaleControls: View {
       // On one control: on the group, each of them would look.
       .task(id: modelFiles) {
         await self.h3Files.refresh()
+        // Another task looks among the files as they are now.
+        guard !Task.isCancelled else { return }
         await self.h3Models.refresh(modelFiles)
       }
       Text(Self.caption(method))
