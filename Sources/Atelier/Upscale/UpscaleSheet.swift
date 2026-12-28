@@ -24,7 +24,7 @@ struct UpscaleSheet: View {
       width: size.width, height: size.height,
       method: Binding(get: { method }, set: { if let new = $0 { method = new } }), scale: $scale,
       variant: $variant, weights: $weights, seedVR2Model: $seedVR2Model, h3SecondPass: $h3SecondPass, h3Model: $h3Model,
-      modelFiles: create.modelFiles, heldFrames: item.clip?.frameCount, server: create.runTargetUpscalers)
+      modelFiles: create.modelFiles, hasModelFiles: create.hasModelFiles, heldFrames: item.clip?.frameCount, server: create.runTargetUpscalers)
     let upscale = controls.upscale
     VStack(alignment: .leading, spacing: 12) {
       Text("Upscale Video").font(.headline)
@@ -381,7 +381,7 @@ struct VideoExportSheet: View {
       width: width, height: height,
       method: Binding(get: { method }, set: { upscaleChoice = $0?.rawValue ?? "none" }),
       scale: $scale, variant: $variant, weights: $weights, seedVR2Model: $seedVR2Model, h3SecondPass: $h3SecondPass,
-      h3Model: $h3Model, modelFiles: create.modelFiles, offersNone: name == nil, server: create.runTargetUpscalers)
+      h3Model: $h3Model, modelFiles: create.modelFiles, hasModelFiles: create.hasModelFiles, offersNone: name == nil, server: create.runTargetUpscalers)
     let upscale = controls.upscale
     let problem = controls.problem
     VStack(alignment: .leading, spacing: 12) {
@@ -442,6 +442,8 @@ struct UpscaleControls: View {
   @Binding var h3Model: String
   /// The files in this device's models folders, for its SeedVR2 and H3 models.
   let modelFiles: [String]
+  /// Whether `modelFiles` has been read yet.
+  let hasModelFiles: Bool
   /// A None choice before Quality and Fast, for exporting as it is.
   let offersNone: Bool
   /// The clip's frames, for an upscale into History, which holds them all (Kandinsky VSR's
@@ -462,13 +464,15 @@ struct UpscaleControls: View {
     width: Int, height: Int, method: Binding<ClipUpscale.Method?>, scale: Binding<Double>,
     variant: Binding<FlashVSRFiles.Variant>, weights: Binding<ReCaVSRFiles.Weights>,
     seedVR2Model: Binding<String> = .constant(""),
-    h3SecondPass: Binding<H3SecondPass> = .constant(.subtle), h3Model: Binding<String> = .constant(""), modelFiles: [String] = [], offersNone: Bool = false,
+    h3SecondPass: Binding<H3SecondPass> = .constant(.subtle), h3Model: Binding<String> = .constant(""), modelFiles: [String] = [],
+    hasModelFiles: Bool = true, offersNone: Bool = false,
     heldFrames: Int? = nil, server: (name: String, upscalers: RemoteUpscalers)? = nil
   ) {
     _seedVR2Model = seedVR2Model
     _h3SecondPass = h3SecondPass
     _h3Model = h3Model
     self.modelFiles = modelFiles
+    self.hasModelFiles = hasModelFiles
     self.heldFrames = heldFrames
     self.server = server
     self.width = width
@@ -507,9 +511,10 @@ struct UpscaleControls: View {
 
   /// H3's settings as a job gets them: without an H3 video model there's no second pass, whatever
   /// was chosen, and a model that's gone gives way to the default.
-  var h3: H3UpscaleSettings {
-    Self.h3(secondPass: h3SecondPass, model: h3Model, models: h3Models.isLoaded ? h3Models.models : nil)
-  }
+  var h3: H3UpscaleSettings { Self.h3(secondPass: h3SecondPass, model: h3Model, models: h3Installed) }
+
+  /// The H3 video models in the models folders as they are now; nil until they've been looked for.
+  private var h3Installed: [H3UpscaleModel]? { hasModelFiles ? h3Models.models(in: modelFiles) : nil }
 
   static let h3SecondPassKey = "upscaleH3SecondPass"
   static let h3ModelKey = "upscaleH3Model"
@@ -531,7 +536,7 @@ struct UpscaleControls: View {
     return method.map {
       TimelineUpscale(
         method: $0, scale: split.scale, variant: variant, weights: weights, fractionalScale: split.fractionalScale,
-        seedVR2Model: seedVR2Model, h3: h3, h3ModelBytes: h3Models.models.first { $0.file == h3.model }?.bytes ?? 0)
+        seedVR2Model: seedVR2Model, h3: h3, h3ModelBytes: h3Installed?.first { $0.file == h3.model }?.bytes ?? 0)
     }
   }
 
@@ -552,7 +557,7 @@ struct UpscaleControls: View {
       kandinskyMissing: { kandinsky.missing[$0] }, h3Missing: { h3Files.missing })
     if let problem { return problem }
     guard method == .h3 else { return nil }
-    return Self.h3Problem(h3, models: h3Files.hasLooked && h3Models.isLoaded ? h3Models.models : nil)
+    return Self.h3Problem(h3, models: h3Files.hasLooked ? h3Installed : nil)
   }
 
   /// Why H3 can't upscale yet with `settings`; `models` is nil while they're being looked for.
@@ -608,7 +613,7 @@ struct UpscaleControls: View {
     let recaVSROffered = recaVSROffered
     let kandinskyOffered = kandinskyOffered
     let kandinskyHere = server == nil && KandinskyVSRFiles.runsHere
-    let h3Offered = h3Offered, h3 = h3, h3Models = h3Models.models, h3Loaded = self.h3Models.isLoaded
+    let h3Offered = h3Offered, h3 = h3, h3Loaded = h3Installed != nil, h3Models = h3Installed ?? []
     let unoffered = [recaVSROffered ? nil : "ReCaVSR", kandinskyOffered ? nil : "Kandinsky VSR"].compactMap(\.self)
     let offered = scales
     let seedVR2Models = seedVR2Models
@@ -668,8 +673,8 @@ struct UpscaleControls: View {
       .disabled(method != .h3)
       .help("Subtle runs two light steps of an H3 video model over the larger video, for finer detail; Off only enlarges it, which is faster")
       Picker("H3 Model", selection: h3ModelChoice) {
-        if !h3Loaded || h3Models.isEmpty { Text(h3Loaded ? "None in the models folder" : "Looking…").tag(h3.model) }
-        ForEach(h3Loaded ? h3Models : []) { Text($0.name).tag($0.file) }
+        if h3Models.isEmpty { Text(h3Loaded ? "None in the models folder" : "Looking…").tag(h3.model) }
+        ForEach(h3Models) { Text($0.name).tag($0.file) }
       }
       .pickerStyle(.menu)
       .fixedSize()

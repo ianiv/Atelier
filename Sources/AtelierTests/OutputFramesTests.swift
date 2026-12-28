@@ -2,6 +2,7 @@
 @preconcurrency import Diffusion
 import Foundation
 @preconcurrency import NNC
+import Synchronization
 import Testing
 
 /// A run's frames kept in a file (`FrameFile`) and saved into a project one at a time.
@@ -141,6 +142,57 @@ struct OutputFramesTests {
     // And the next clip saves.
     let next = try await Self.save(OutputFrames([Self.tensor(3)]), in: project)
     #expect(await project.read { $0.items() }.contains { $0.tensorId == next.tensorId })
+    await project.close()
+  }
+
+  /// A save offered ids the project already uses takes others, and the pictures, sounds and
+  /// thumbnails under them stay as they are, whether it goes through or fails.
+  @Test(arguments: [true, false]) func leavesWhatHasTheSameIdAlone(goesThrough: Bool) async throws {
+    let folder = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let project = Project(url: folder.appending(path: "Project.sqlite3"))
+    func save(_ frames: OutputFrames, level: Float) async throws {
+      var sound = Tensor<Float>(.CPU, .NC(1, 16))
+      for index in 0..<16 { sound[0, index] = level }
+      _ = try await project.appendClip(
+        frames: frames, clip: Project.ClipContent(framesPerSecond: 24, audio: sound, audioInput: sound), model: "v", prompt: "clip",
+        negativePrompt: "", seed: 1, settings: [:], createdAt: Date(), duration: 0,
+        moodboard: [Project.MoodboardTensor(tensor: Self.tensor(Int(level * 100)), weight: 0)])
+    }
+    try await save(OutputFrames([Self.tensor(0), Self.tensor(1)]), level: 0.25)
+    let before = await project.read { $0.contents() }
+    let taken = before.tensorNames.compactMap { $0.split(separator: "_").last.flatMap { Int64($0) } }
+    #expect(taken.count == 5)
+    func kept() async -> [Data?] {
+      await project.read { project in
+        before.tensorNames.map { name in
+          let id = Int64(name.split(separator: "_").last!)!
+          return name.hasPrefix("audio_") ? project.audio(id: id).map { $0.withUnsafeBytes { Data($0) } }
+            : project.tensor(named: name).map { $0.withUnsafeBytes { Data($0) } }
+        } + before.thumbnails.map { project.thumbnailData(previewId: $0, half: false) }
+      }
+    }
+    let data = await kept()
+    #expect(data.count == 7 && !data.contains(nil))
+
+    let file = try FrameFile(width: 24, height: 16)
+    for index in 5..<9 { try file.append(Self.tensor(index)) }
+    if !goesThrough { file.truncateForTests(frames: 2) }
+    let offered = Mutex(taken)
+    await Project.$randomId.withValue({ range in
+      offered.withLock { ids in ids.firstIndex(where: range.contains).map { ids.remove(at: $0) } } ?? Int64.random(in: range)
+    }) {
+      if goesThrough {
+        await #expect(throws: Never.self) { try await save(OutputFrames(file), level: 0.5) }
+      } else {
+        await #expect(throws: (any Error).self) { try await save(OutputFrames(file), level: 0.5) }
+      }
+    }
+    let left = offered.withLock { $0 }
+    #expect(left.isEmpty)
+    #expect(await kept() == data)
+    let after = await project.read { $0.contents() }
+    #expect(goesThrough ? after.tensorNames.count == before.tensorNames.count + 7 && after.thumbnails.count == 6 : after == before)
     await project.close()
   }
 }

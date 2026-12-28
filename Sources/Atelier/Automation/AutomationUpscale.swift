@@ -321,7 +321,7 @@ extension Automation {
       log(
         "source \(source.tensorId): \(clip.frames.count) frames, \(source.sidecar.width)x\(source.sidecar.height), \(source.sidecar.model)"
       )
-      let h3 = h3Settings(value: value)
+      let h3 = h3Settings(model, value: value)
       if let problem = ClipUpscale.problem(
         width: source.sidecar.width, height: source.sidecar.height, scale: scale, method: method,
         variant: variant, weights: weights, seedVR2Model: seedVR2Model)
@@ -583,7 +583,7 @@ extension Automation {
       if value("--method") == ClipUpscale.Method.h3.rawValue {
         guard await prepareH3Upscaler(model, value: value, log: log) else { return finish() }
       }
-      let h3 = h3Settings(value: value)
+      let h3 = h3Settings(model, value: value)
       let factor = value("--scale").flatMap { $0 == "max" ? ClipUpscale.maxFactor : Double($0) }
       if let input = value("--input"), let directory = value("--export") {
         // A file as the canvas takes it when dropped: its name and frames, then the Queue.

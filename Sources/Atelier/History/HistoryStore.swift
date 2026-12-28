@@ -504,14 +504,18 @@ final class HistoryStore {
       }
       project = Project(url: target)
       renames.append((oldName, name))
-      endMove()
-      // And any started while the workspace closed.
-      for write in videoWrites(ofProject: oldName) {
-        _ = try? await write.value
-      }
+      // What follows the rename looks for the clip videos under the new name.
       Self.renameClipFiles(from: oldName, to: name)
       if SessionState.isEnabled { UserDefaults.standard.set(name, forKey: Self.currentProjectKey) }
+      // Before the readers waiting go on: a job among them finds its project by the new name.
       didRenameProject?(oldName, name)
+      endMove()
+      // Videos whose writing started while the workspace closed.
+      let late = videoWrites(ofProject: oldName)
+      for write in late {
+        _ = try? await write.value
+      }
+      if !late.isEmpty { Self.renameClipFiles(from: oldName, to: name) }
     }
     await reload()
     return (oldName, name)

@@ -167,8 +167,14 @@ final nonisolated class H3ClipFrames: H3FrameStream {
     var cuts = ShotCuts()
     for index in 0..<count {
       try Task.checkCancellation()
-      let image = try await read(index)
-      // A stop can be why there's no frame.
+      let image: CGImage?
+      do {
+        image = try await read(index)
+      } catch {
+        // A stop can be why there's no frame.
+        try Task.checkCancellation()
+        throw error
+      }
       try Task.checkCancellation()
       try autoreleasepool {
         guard let tensor = image.flatMap(ImageTensor.tensor(from:)) else { throw ProjectError.badImage }

@@ -69,6 +69,7 @@ final class H3UpscalerDownload {
         }
       }
       await refresh()
+      await H3UpscaleModelList.shared.refresh()
       phase = nil
       task = nil
     }

@@ -94,18 +94,29 @@ nonisolated struct H3UpscaleModel: Identifiable, Hashable, Sendable {
 final class H3UpscaleModelList {
   static let shared = H3UpscaleModelList()
 
-  private(set) var models: [H3UpscaleModel] = []
-  /// Whether the first look is done: until then an empty list doesn't mean there are none.
-  private(set) var isLoaded = false
+  private var found: (files: [String], models: [H3UpscaleModel])?
   @ObservationIgnored private var looks = 0
+  /// The files last asked about.
+  @ObservationIgnored private var files: [String]?
+
+  /// The models among `files`; nil until those files have been looked at, which isn't the same as
+  /// there being none.
+  func models(in files: [String]) -> [H3UpscaleModel]? {
+    found?.files == files ? found?.models : nil
+  }
+
+  /// Looks again at the same files: what a model needs besides its own can have come or gone.
+  func refresh() async {
+    if let files { await refresh(files) }
+  }
 
   func refresh(_ files: [String]) async {
+    self.files = files
     looks += 1
     let look = looks
-    let found = await H3UpscaleModel.installed(in: files)
+    let models = await H3UpscaleModel.installed(in: files)
     // A later look knows better, whichever ends first.
     guard look == looks else { return }
-    models = found
-    isLoaded = true
+    found = (files, models)
   }
 }

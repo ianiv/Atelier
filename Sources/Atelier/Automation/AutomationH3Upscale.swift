@@ -38,11 +38,11 @@
     }
 
     /// `--h3-model` and `--second-pass` as the sheets would settle them, and the model's size.
-    @MainActor static func h3Settings(value: (String) -> String?) -> (settings: H3UpscaleSettings, bytes: Int64) {
-      let models = H3UpscaleModelList.shared.models
+    @MainActor static func h3Settings(_ model: CreateModel, value: (String) -> String?) -> (settings: H3UpscaleSettings, bytes: Int64) {
+      let models = H3UpscaleModelList.shared.models(in: model.modelFiles) ?? []
       if let picked = value("--h3-model-menu") {
-        h3SheetControls().h3ModelChoice.wrappedValue = picked
-        let settings = h3SheetControls().h3
+        h3SheetControls(model).h3ModelChoice.wrappedValue = picked
+        let settings = h3SheetControls(model).h3
         return (settings, models.first { $0.file == settings.model }?.bytes ?? 0)
       }
       let settings = UpscaleControls.h3(
@@ -52,11 +52,12 @@
     }
 
     /// The controls as a newly opened sheet has them, with the choices it remembers.
-    @MainActor private static func h3SheetControls() -> UpscaleControls {
+    @MainActor private static func h3SheetControls(_ model: CreateModel) -> UpscaleControls {
       UpscaleControls(
         width: 960, height: 544, method: .constant(.h3), scale: .constant(2), variant: .constant(.turbo), weights: .constant(.full),
         h3SecondPass: AppStorage(wrappedValue: .subtle, UpscaleControls.h3SecondPassKey, store: RunDefaults.store).projectedValue,
-        h3Model: AppStorage(wrappedValue: "", UpscaleControls.h3ModelKey, store: RunDefaults.store).projectedValue)
+        h3Model: AppStorage(wrappedValue: "", UpscaleControls.h3ModelKey, store: RunDefaults.store).projectedValue,
+        modelFiles: model.modelFiles, hasModelFiles: model.hasModelFiles)
     }
 
     /// Whether `name` is a scratch project a check may delete.

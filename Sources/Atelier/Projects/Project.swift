@@ -518,7 +518,7 @@ final nonisolated class Project: Sendable {
   /// it. A read that's already cancelled skips the decode.
   @TaskLocal static var isCanvasRead = false
 
-  private func tensor(named name: String) -> Tensor<FloatType>? {
+  func tensor(named name: String) -> Tensor<FloatType>? {
     if Self.isCanvasRead {
       guard !Task.isCancelled else { return nil }
       var tensor: Tensor<FloatType>?
@@ -1672,17 +1672,22 @@ final nonisolated class Project: Sendable {
         size, ImageTensor.jpeg(composite, quality: 0.75),
         ImageTensor.downsampled(composite).flatMap { ImageTensor.jpeg($0, quality: 0.5) })
     }
-    var tensorIds: [Int64] = []
-    while tensorIds.count < tensors.count {
-      let id = Int64.random(in: 100_000_000...299_999_999)
-      if !tensorIds.contains(id) { tensorIds.append(id) }
-    }
+    var ids = NewIds(tensors: Set(storedTensorNames()), previews: Set(workspace.fetch(for: TensorHistoryNode.self).all().map(\.previewId)))
     // As addImage: moodboard tensors are "shuffle_<id>" with ids in their own band. A clip's
     // frames share them.
-    let shuffleIds = moodboard.map { _ in Int64.random(in: 1_600_000_000...1_799_999_999) }
+    let shuffleIds = moodboard.map { _ in ids.next(in: 1_600_000_000...1_799_999_999, prefix: "shuffle_") }
+    // As in pushHistory: the preview id is the sum of the step's layer ids, plus each moodboard
+    // image's id times its weight in thousandths.
+    var moodboardPreview: Int64 = 0
+    for (entry, shuffleId) in zip(moodboard, shuffleIds) {
+      moodboardPreview &+= shuffleId &* Int64((entry.weight * 1000).rounded())
+    }
+    let tensorIds = (0..<tensors.count).map { _ in
+      ids.next(in: 100_000_000...299_999_999, prefix: "tensor_history_", previewOffset: moodboardPreview)
+    }
     // As addAudio: "audio_<id>" in the band above.
-    let audioId = clip?.audio.map { _ in Int64.random(in: 1_800_000_000...2_199_999_999) }
-    let inputAudioId = clip?.audioInput.map { _ in Int64.random(in: 1_800_000_000...2_199_999_999) }
+    let audioId = clip?.audio.map { _ in ids.next(in: 1_800_000_000...2_199_999_999, prefix: "audio_") }
+    let inputAudioId = clip?.audioInput.map { _ in ids.next(in: 1_800_000_000...2_199_999_999, prefix: "audio_") }
     let layered = refined?.layers.flatMap { layeredRefine($0, frameTensorId: tensorIds[0]) }
     // The record as saved, naming its data's tensors.
     var edit: Edit.Record?
@@ -1724,12 +1729,6 @@ final nonisolated class Project: Sendable {
     }
     await Self.interruption?(.placed)
 
-    // As in pushHistory: the preview id is the sum of the step's layer ids, plus each moodboard
-    // image's id times its weight in thousandths.
-    var moodboardPreview: Int64 = 0
-    for (entry, shuffleId) in zip(moodboard, shuffleIds) {
-      moodboardPreview &+= shuffleId &* Int64((entry.weight * 1000).rounded())
-    }
     var previewIds = tensorIds.map { $0 &+ moodboardPreview }
     if let layered {
       // Every layer's tensor and mask (`ImageHistoryManager.pushHistory`).
@@ -1857,6 +1856,31 @@ final nonisolated class Project: Sendable {
           audioId: audioId, inputAudioId: inputAudioId, previewOffset: moodboardPreview)
         : media.map { .media($0, tensorId: tensorIds[0], previewOffset: previewIds[0] &- tensorIds[0]) })
   }
+
+  /// Picks a save's random ids among those the project doesn't use: writing under a name the store
+  /// has replaces what's there, and a failed save removes what it wrote.
+  private struct NewIds {
+    /// The names of the store's tensors, and the ids the steps' thumbnails are under, with those
+    /// picked so far.
+    var tensors: Set<String>
+    var previews: Set<Int64>
+
+    /// An id for the tensor `prefix` begins the name of; with `previewOffset`, its thumbnails are
+    /// under the two's sum.
+    mutating func next(in range: ClosedRange<Int64>, prefix: String, previewOffset: Int64? = nil) -> Int64 {
+      while true {
+        let id = Project.randomId(range)
+        let preview = previewOffset.map { id &+ $0 }
+        if tensors.contains(prefix + String(id)) || preview.map(previews.contains) == true { continue }
+        tensors.insert(prefix + String(id))
+        if let preview { previews.insert(preview) }
+        return id
+      }
+    }
+  }
+
+  /// Where a saved run's ids come from, for tests to choose them.
+  @TaskLocal static var randomId: @Sendable (ClosedRange<Int64>) -> Int64 = { Int64.random(in: $0) }
 
   private typealias Thumbnails = (size: (width: Int32, height: Int32), full: [UInt8]?, half: [UInt8]?)
 
@@ -2738,8 +2762,7 @@ final nonisolated class Project: Sendable {
 
   // MARK: - Edit data
 
-  /// Every tensor's name in the store, sorted; empty when it won't open. Read-only, for the
-  /// scripted checks (which run in Release builds too) and `contents()`.
+  /// Every tensor's name in the store, sorted; empty when it won't open. Read-only.
   func storedTensorNames() -> [String] {
     storeAccess.withLock { _ in
       var names: [String] = []

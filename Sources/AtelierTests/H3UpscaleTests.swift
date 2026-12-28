@@ -135,6 +135,17 @@ struct H3UpscaleTests {
     #expect(UpscaleControls.h3Problem(saved, models: Self.models) == nil)
   }
 
+  /// Models looked for among other files say nothing about these.
+  @MainActor @Test func theListIsOfTheFilesItWasMadeFrom() async {
+    let list = H3UpscaleModelList()
+    #expect(list.models(in: []) == nil)
+    await list.refresh([])
+    #expect(list.models(in: []) == [])
+    #expect(list.models(in: ["h3upscaletests_new.ckpt"]) == nil)
+    await list.refresh(["h3upscaletests_new.ckpt"])
+    #expect(list.models(in: ["h3upscaletests_new.ckpt"]) == [] && list.models(in: []) == nil)
+  }
+
   @MainActor @Test func modelsMissingFilesSaySo() {
     var models = Self.models
     models[0].missing = ["te.ckpt"]
@@ -300,8 +311,11 @@ struct H3UpscaleTests {
     let frames = try Self.clipFrames(5)
     let task = Task {
       try await frames.read(count: 5) { index in
-        if index == 2 { withUnsafeCurrentTask { $0?.cancel() } }
-        return index == 2 ? nil : Self.image(0)
+        if index == 2 {
+          withUnsafeCurrentTask { $0?.cancel() }
+          throw CreateModel.UpscaleError.sourceMissing
+        }
+        return Self.image(0)
       }
     }
     await #expect(throws: CancellationError.self) { try await task.value }

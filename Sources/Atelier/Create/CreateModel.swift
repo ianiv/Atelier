@@ -2096,6 +2096,8 @@ final class CreateModel {
   }
 
   private(set) var modelFiles: [String] = []
+  /// Whether `modelFiles` has been read: at launch it's empty for a while.
+  private(set) var hasModelFiles = false
 
   var settingContext: SettingContext {
     SettingContext(
@@ -2690,6 +2692,7 @@ final class CreateModel {
     // Assigned after the last await, so callers pick a selection before the model picker redraws.
     self.models = models
     self.modelFiles = modelFiles
+    hasModelFiles = true
     refreshVAEOffer()
     // At launch, after a folder comes or goes and after an import or copy (`afterChange`): looks
     // for files an older engine's rewrite broke, reading only new or changed ones.
