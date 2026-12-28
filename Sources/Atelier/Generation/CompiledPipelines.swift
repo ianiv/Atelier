@@ -79,7 +79,9 @@ final nonisolated class CompiledPipelines: Sendable {
   }
 
   /// Saves what was compiled since the last save, if it's worth a file, without holding up the
-  /// caller or the engine. Call it when a run ends.
+  /// caller or the engine. Call it when a run ends. On iPad, where the app is suspended and ended
+  /// without notice, it's the only save to count on; it needs no GPU, so a run that ends in the
+  /// background saves too.
   func saveNew() {
     guard folder != nil else { return }
     queue.async { self.save(isQuitting: false) }
@@ -144,7 +146,9 @@ final nonisolated class CompiledPipelines: Sendable {
     }
     guard isFirst else { return }
     Log.engine.error("Compiled pipelines: couldn't save in \(folder.folder.path, privacy: .public)")
-    if Automation.hasScriptedRunFlag { print("pipelines: couldn't save in \(folder.folder.path)") }
+    #if os(macOS)
+      if Automation.hasScriptedRunFlag { print("pipelines: couldn't save in \(folder.folder.path)") }
+    #endif
   }
 
   /// In the app's Caches folder, which iPadOS empties when it needs the room. A scripted run's is
@@ -201,7 +205,9 @@ final nonisolated class CompiledPipelines: Sendable {
 
   private static func log(_ message: String) {
     Log.engine.info("Compiled pipelines: \(message, privacy: .public)")
-    if Automation.hasScriptedRunFlag { print("pipelines: \(message)") }
+    #if os(macOS)
+      if Automation.hasScriptedRunFlag { print("pipelines: \(message)") }
+    #endif
   }
 
   private static func megabytes(_ files: [URL]) -> String {
