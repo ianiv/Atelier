@@ -55,6 +55,7 @@ struct AtelierApp: App {
     AppLifecycle.onWillTerminate { CompiledPipelines.shared.saveBeforeQuitting() }
     #if os(iOS)
       AppLifecycle.onEnterBackground { history.checkpointInBackground() }
+      AppLifecycle.onEnterBackground { CompiledPipelines.shared.saveNew() }
     #endif
     let navigation = Navigation()
     _navigation = State(initialValue: navigation)

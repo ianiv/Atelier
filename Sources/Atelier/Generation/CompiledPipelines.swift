@@ -79,12 +79,19 @@ final nonisolated class CompiledPipelines: Sendable {
   }
 
   /// Saves what was compiled since the last save, if it's worth a file, without holding up the
-  /// caller or the engine. Call it when a run ends. On iPad, where the app is suspended and ended
-  /// without notice, it's the only save to count on; it needs no GPU, so a run that ends in the
-  /// background saves too.
+  /// caller or the engine. Call it when a run ends and, on iPad, on going to the background: iPadOS
+  /// suspends the app there and may end it without notice. It takes about a second and no GPU work.
   func saveNew() {
     guard folder != nil else { return }
-    queue.async { self.save(isQuitting: false) }
+    #if os(iOS)
+      // Asks not to be suspended halfway. With no time left the pipelines wait for the next save.
+      ProcessInfo.processInfo.performExpiringActivity(withReason: "Saving compiled pipelines") { isExpired in
+        guard !isExpired else { return }
+        self.queue.sync { self.save(isQuitting: false) }
+      }
+    #else
+      queue.async { self.save(isQuitting: false) }
+    #endif
   }
 
   /// Finishes a save under way before the app quits, and saves what was compiled since. A scripted
