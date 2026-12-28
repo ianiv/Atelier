@@ -112,6 +112,9 @@ struct KeepUnchangedSheet: View {
     return nil
   }
 
+  /// What to look out for in the result; Apply can still be pressed.
+  private var caution: String? { readyPreview?.mayDrift == true ? Snapback.driftNote : nil }
+
   /// What the preview makes, in a line, or nothing while it's drawn.
   private var outcomeNote: String {
     guard let rendered else { return " " }
@@ -169,7 +172,7 @@ struct KeepUnchangedSheet: View {
             Text(imageNote)
               .font(.caption).foregroundStyle(.secondary)
               .lineLimit(2, reservesSpace: true)
-            Text(problem ?? " ")
+            Text(problem ?? caution ?? " ")
               .font(.caption).foregroundStyle(.secondary)
               .lineLimit(2, reservesSpace: true)
           }
@@ -227,7 +230,7 @@ struct KeepUnchangedSheet: View {
   @ViewBuilder private func slider(
     _ title: String, _ amount: Binding<Double>, range: ClosedRange<Int>, value: String, ends: Bool, hint: String
   ) -> some View {
-    GridRow {
+    GridRow(alignment: ColorMatchSheet.sliderRowAlignment) {
       Text(title).gridColumnAlignment(.trailing)
       // Every slider has the Threshold's end labels, hidden where they name nothing, so the tracks
       // line up.

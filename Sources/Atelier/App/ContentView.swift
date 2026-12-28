@@ -107,8 +107,10 @@ struct ContentView: View {
         }
         .tag(section)
       }
+      #if os(macOS)
       .navigationSplitViewColumnWidth(min: 160, ideal: 180)
-      #if os(iOS)
+      #else
+      .navigationSplitViewColumnWidth(min: iPadSidebarWidth, ideal: iPadSidebarWidth)
         // iPad has no Settings window: Settings is a sheet from the sidebar.
         .toolbar {
           ToolbarItem {
@@ -221,6 +223,7 @@ struct ContentView: View {
     #endif
       .sheet(isPresented: $offeringDrawThingsImport) { DrawThingsImportSheet() }
       .debugPresents("drawThingsImport", $offeringDrawThingsImport)
+      .layoutStage()
       .onAppear { if DrawThingsApp.takeFirstRunOffer() { offeringDrawThingsImport = true } }
       // For menu commands, which act on the key window's undo stack.
       .focusedSceneValue(\.windowUndoManager, undoManager)

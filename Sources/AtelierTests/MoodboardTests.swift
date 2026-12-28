@@ -133,3 +133,105 @@ struct MoodboardTests {
     }
   }
 }
+
+/// Create's side panels in an iPad window (`CreatePanels`), and the prompt box's height limits.
+@Suite(.tags(.smoke))
+struct CreatePanelsTests {
+  @Test func commandOpensAMoodboardThatStartedClosed() {
+    var panels = CreatePanels(moodboardStartsClosed: true)
+    var saved = true
+    #expect(!panels.showsMoodboard(saved: saved))
+    panels.showMoodboard(true, saved: &saved)
+    #expect(panels.showsMoodboard(saved: saved))
+    panels.showMoodboard(false, saved: &saved)
+    #expect(!panels.showsMoodboard(saved: saved))
+    #expect(saved)
+  }
+
+  @Test func moodboardOverAWideCanvasSavesTheChoice() {
+    var panels = CreatePanels()
+    var saved = true
+    #expect(panels.showsMoodboard(saved: saved))
+    panels.showMoodboard(false, saved: &saved)
+    #expect(!saved)
+    #expect(!panels.showsMoodboard(saved: saved))
+  }
+
+  @Test func moodboardChoiceHoldsAsTheWindowChanges() {
+    var panels = CreatePanels(moodboardStartsClosed: true)
+    var saved = false
+    panels.showMoodboard(true, saved: &saved)
+    panels.moodboardStartsClosed = false
+    #expect(panels.showsMoodboard(saved: saved))
+  }
+
+  @Test(arguments: [(360, true), (684, true), (744, false), (834, true), (1032, true), (1210, true), (1249, true), (1250, false), (1376, false)])
+  func moodboardStartsClosedByWindow(width: Int, closed: Bool) {
+    #expect(CreatePanels.moodboardStartsClosed(windowWidth: CGFloat(width), inspectorMinimumWidth: 800) == closed)
+  }
+
+  @Test func inspectorOpenedOverTheCanvasLeavesTheSavedChoice() {
+    for place in [CreatePanels.InspectorPlace.overCanvas, .overLayout] {
+      for choice in [true, false] {
+        var panels = CreatePanels()
+        var saved = choice
+        #expect(!panels.showsInspector(place, saved: saved))
+        panels.showInspector(true, place, saved: &saved)
+        #expect(panels.showsInspector(place, saved: saved))
+        #expect(saved == choice)
+        #expect(panels.showsInspector(.beside, saved: saved) == choice)
+      }
+    }
+  }
+
+  @Test func inspectorBesideTheCanvasIsTheSavedChoice() {
+    var panels = CreatePanels()
+    var saved = true
+    panels.showInspector(false, .beside, saved: &saved)
+    #expect(!saved)
+    #expect(!panels.showsInspector(.beside, saved: saved))
+  }
+
+  @Test func inspectorHeldBesideTheCanvasLeavesTheSavedChoice() {
+    var panels = CreatePanels()
+    var saved = false
+    panels.moveOpenInspector(to: .beside)
+    #expect(panels.showsInspector(.beside, saved: saved))
+    #expect(!saved)
+    panels.showInspector(false, .beside, saved: &saved)
+    #expect(!panels.showsInspector(.beside, saved: saved))
+  }
+
+  @Test func inspectorMovesWithTheSidebarButNotOverTheLayoutEditor() {
+    for openedOverLayout in [false, true] {
+      var panels = CreatePanels()
+      var saved = true
+      if openedOverLayout { panels.showInspector(true, .overLayout, saved: &saved) }
+      panels.moveOpenInspector(to: .overLayout)
+      #expect(panels.showsInspector(.overLayout, saved: saved) == openedOverLayout)
+      panels.moveOpenInspector(to: .overCanvas)
+      #expect(panels.showsInspector(.overCanvas, saved: saved))
+      #expect(saved)
+    }
+  }
+
+  @Test(arguments: [(450, PanelRoom.under), (549, .under), (639, .under), (640, .narrow), (799, .narrow), (800, .wide)])
+  func panelRoomByScreenWidth(width: Int, room: PanelRoom) {
+    #expect(PanelRoom(screenWidth: CGFloat(width)) == room)
+  }
+
+  @Test func sidebarMovesAnOpenPanelAndAResizeStartsOver() {
+    #expect(PanelRoom.staysOpen(from: .wide, to: .under, windowResized: false))
+    #expect(PanelRoom.staysOpen(from: .under, to: .wide, windowResized: false))
+    #expect(!PanelRoom.staysOpen(from: .wide, to: .narrow, windowResized: true))
+    #expect(!PanelRoom.staysOpen(from: .under, to: .wide, windowResized: true))
+    #expect(PanelRoom.staysOpen(from: .narrow, to: .under, windowResized: true))
+    #expect(!PanelRoom.staysOpen(from: nil, to: .narrow, windowResized: true))
+  }
+
+  @Test func promptHeightStaysWithinItsLimits() {
+    #expect(PromptSplitter.clamped(10, to: 4...6) == 6)
+    #expect(PromptSplitter.clamped(3, to: 4...6) == 4)
+    #expect(PromptSplitter.clamped(5, to: 4...6) == 5)
+  }
+}

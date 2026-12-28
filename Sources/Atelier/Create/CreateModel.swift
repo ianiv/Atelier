@@ -853,8 +853,8 @@ final class CreateModel {
 
   private struct EntryInWrite {
     var write: EntryWrite
-    /// It's made current, so the next one follows it.
-    var follows: Bool
+    /// Whether it's still to be made current, so the next one follows it.
+    var follows: () -> Bool
     /// An Imported entry's image, the canvas's step once written.
     var importedImage: CGImage?
   }
@@ -1704,7 +1704,7 @@ final class CreateModel {
     for media in batch.media {
       switch media {
       case .image(let image):
-        moodboard.add(image)
+        moodboard.add(image.image, full: image.full)
         images += 1
       case .audio(let url, let name):
         audioFiles.append((url, name))
@@ -1924,10 +1924,11 @@ final class CreateModel {
     for url in urls {
       let access = url.startAccessingSecurityScopedResource()
       defer { if access { url.stopAccessingSecurityScopedResource() } }
-      guard let image = ImageLoader.image(at: url) else { continue }
       if target == .moodboard {
-        moodboard.add(image)
+        guard let data = try? Data(contentsOf: url), let image = ImageLoader.image(from: data) else { continue }
+        moodboard.add(image, full: FullPicture(image, source: data))
       } else {
+        guard let image = ImageLoader.image(at: url) else { continue }
         setCanvasImage(image, metadata: ImageMetadata.embedded(at: url), filling: true)
       }
     }
@@ -1994,7 +1995,7 @@ final class CreateModel {
         continue
       }
       if target == .moodboard {
-        moodboard.add(image)
+        moodboard.add(image, full: FullPicture(image, source: data))
       } else {
         setCanvasImage(image, metadata: ImageMetadata.embedded(in: data), filling: true)
       }
@@ -3536,6 +3537,11 @@ final class CreateModel {
     lastStepAt = nil
   }
 
+  #if DEBUG
+    /// Shows a run at `step`, for layout checks (`LayoutStage`).
+    func stageStep(_ step: Int) { self.step = step }
+  #endif
+
   func setRunMessage(_ message: String, _ job: JobQueue.Job) {
     // Only a run with progress of its own has an entry (`beginRun`).
     remoteRuns[job.id]?.message = message
@@ -4276,14 +4282,15 @@ final class CreateModel {
     let project = project ?? history.project
     func firstMoodboardImage() async -> (image: CGImage, tensorId: Int64?, moodboard: GenerationEngine.Reference?)? {
       guard item.weightedMoodboardCount > 0,
-            let entry = await project.read({ $0.moodboard(at: item.id) }).first(where: { $0.weight > 0 })
+            let entry = await project.read({ $0.firstReference(at: item.id, key: item.tensorId) })
       else { return nil }
-      return (entry.image, nil, GenerationEngine.Reference(image: entry.image, weight: entry.weight))
+      return (entry.image, nil, GenerationEngine.Reference(image: entry.image, weight: entry.weight, full: entry.full.map { FullPicture($0) }))
     }
     // A Keep Unchanged Pixels result's input is the edit it was made from; its original is the
     // record's.
     if let record = item.sidecar.snapback {
-      return await project.read { $0.image(tensorId: record.originalTensorId) }.map { ($0, record.originalTensorId, nil) }
+      guard let tensorId = record.originalTensorId else { return await firstMoodboardImage() }
+      return await project.read { $0.image(tensorId: tensorId) }.map { ($0, tensorId, nil) }
     }
     // Matching a match again goes back to its original, not to the image it was matched from.
     if let record = item.sidecar.colorMatch {
@@ -5559,6 +5566,7 @@ extension CreateModel {
     }
     rememberCanvasMask()
     await flushEntries()
+    await history.fullPicturesLanded()
     // Compacting closes and reopens it: the next lookup finds the new one.
     pinnedProjects[history.project.name] = nil
     return try await history.compactCurrent()
@@ -5828,7 +5836,7 @@ extension CreateModel {
     var adopted = adoptedImport
     // One being written: those after it follow it, and show its image when it was brought in.
     if let inWrite = entryInWrite, let appended = inWrite.write.wait(until: deadline) {
-      if inWrite.follows { last = appended.key }
+      if inWrite.follows() { last = appended.key }
       if let image = inWrite.importedImage, let tensorId = appended.imageTensorId { adopted = (image, tensorId) }
     }
     for entry in pending {
@@ -5916,6 +5924,13 @@ extension CreateModel {
         && (current == input.parent || current == before || current == lastEntryKey)
       let parent = followsCurrent ? current : input.parent
       input.parent = parent
+      // Nor when another step was picked or something restored while it was being written. A run's
+      // result saved meanwhile doesn't count: a Generate waiting for the entry has to follow it.
+      let picks = history.picks
+      let becomesCurrent = { [weak self] () -> Bool in
+        guard let self else { return false }
+        return followsCurrent && restoreCount == restores && (history.currentTensorId == current || history.picks == picks)
+      }
       // Taken from the pending ones just before it's written, once its tensors are made (off the
       // main actor, which quitting may hold meanwhile): from then on quitting waits for this write.
       let write = EntryWrite()
@@ -5923,13 +5938,13 @@ extension CreateModel {
       let claim = { [weak self] () -> Bool in
         guard let self, pendingEntries.contains(where: { $0.id == pending.id }) else { return false }
         pendingEntries.removeAll { $0.id == pending.id }
-        entryInWrite = EntryInWrite(write: write, follows: followsCurrent, importedImage: imported)
+        entryInWrite = EntryInWrite(write: write, follows: becomesCurrent, importedImage: imported)
         return true
       }
       defer { if entryInWrite?.write === write { entryInWrite = nil } }
       do {
         let item = try await history.saveEntry(
-          input, after: parent, makeCurrent: followsCurrent, write: write, claim: claim)
+          input, after: parent, makeCurrent: becomesCurrent, write: write, claim: claim)
         if let item { lastEntryKey = item.tensorId }
         // An audio file History couldn't keep (too long, or it didn't read) is recorded as left
         // out: said once, as the entry is written, and again if it's opened (`restoreMoodboard`).
@@ -6112,7 +6127,9 @@ extension CreateModel {
   @discardableResult
   private func restoreMoodboard(from step: HistoryItem, restores: Int, note: String? = nil) async -> Bool {
     let projectName = history.project.name, renames = projectRenames.count
-    guard let (images, media) = await history.moodboard(of: step) else {
+    // Taken before the step is read, which names a copy once it has landed.
+    let landing = history.landingFullPictures
+    guard let (images, media, fullPictures) = await history.moodboard(of: step) else {
       if moodboardRestores == restores {
         statusNote = [note, "The moodboard couldn't be read from the project, so it wasn't brought back."]
           .compactMap(\.self).joined(separator: " ")
@@ -6159,7 +6176,10 @@ extension CreateModel {
       for case .audio(let audio) in placed.map(\.item.kind) { try? FileManager.default.removeItem(at: audio.file) }
       return false
     }
-    let imageItems = images.map { MoodboardItem(image: $0.image, weight: $0.weight) }
+    let imageItems = images.map {
+      MoodboardItem(
+        image: $0.image, weight: $0.weight, full: landing[$0.shuffleId] ?? fullPictures[$0.shuffleId].map(restoredFullPicture))
+    }
     var items = imageItems
     for entry in placed.sorted(by: { $0.index < $1.index }) { items.insert(entry.item, at: min(entry.index, items.count)) }
     moodboard.replace(withItems: Moodboard.relabeled(items, renames: projectRenames.dropFirst(renames)))
@@ -6173,6 +6193,17 @@ extension CreateModel {
       statusNote = [note, missing].compactMap(\.self).joined(separator: " ")
     }
     return true
+  }
+
+  /// The full-size copy `record` names in the current project: the board's own when it has it.
+  private func restoredFullPicture(_ record: FullPicture.Record) -> FullPicture {
+    if let here = moodboard.items.lazy.compactMap(\.full).first(where: { $0.record == record }) { return here }
+    let project = history.project, history = history
+    return FullPicture(record) {
+      // The project it's in stays readable after another opens; renamed, it's the current one's.
+      if let stored = await project.read({ $0.fullPicture(record) }) { return stored }
+      return await history.readThroughRename { $0.fullPicture(record) } ?? nil
+    }
   }
 
   /// Puts `mask` (an entry's) on the canvas image `tensorId`, as its own: no undo step, and kept as

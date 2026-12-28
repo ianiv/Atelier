@@ -26,6 +26,10 @@ struct AtelierApp: App {
   /// The Edit screen's state; it lives as long as the app so the image and look survive
   /// switching screens.
   @State private var edit: EditModel
+  /// Create's panels as the active window shows them, which on iPad needn't be the saved choice;
+  /// nil on the Mac, where it always is, and on the other screens.
+  @FocusedValue(\.createInspectorShown) private var windowInspectorShown
+  @FocusedValue(\.createMoodboardShown) private var windowMoodboardShown
   @AppStorage("inspectorShown", store: RunDefaults.store) private var inspectorShown = true
   @AppStorage("moodboardShown", store: RunDefaults.store) private var moodboardShown = true
 
@@ -132,10 +136,12 @@ struct AtelierApp: App {
     .commands {
       HelpCommands()
       CommandGroup(after: .sidebar) {
-        Button(inspectorShown ? "Hide Inspector" : "Show Inspector") { inspectorShown.toggle() }
+        let inspector = windowInspectorShown ?? $inspectorShown
+        let moodboard = windowMoodboardShown ?? $moodboardShown
+        Button(inspector.wrappedValue ? "Hide Inspector" : "Show Inspector") { inspector.wrappedValue.toggle() }
           .keyboardShortcut("i", modifiers: [.command, .option])
         // Not ⌥⌘M, which the Window menu's Minimize All takes.
-        Button(moodboardShown ? "Hide Moodboard" : "Show Moodboard") { moodboardShown.toggle() }
+        Button(moodboard.wrappedValue ? "Hide Moodboard" : "Show Moodboard") { moodboard.wrappedValue.toggle() }
           .keyboardShortcut("b", modifiers: [.command, .option])
         Divider()
         if navigation.section == .videoEditor {

@@ -121,7 +121,7 @@ extension CreateModel {
     input.canvasImage = drawn.image
     input.mask = nil
     input.moodboard = []
-    guard let entry = try await history.saveEntry(input, after: tensorId, makeCurrent: false), open === history.project else {
+    guard let entry = try await history.saveEntry(input, after: tensorId, makeCurrent: { false }), open === history.project else {
       throw EditJobError.stepMissing(project)
     }
     sketchDrawings[tensorId] = (project, drawn.paint, entry.tensorId)

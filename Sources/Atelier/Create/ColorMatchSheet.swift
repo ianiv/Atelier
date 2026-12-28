@@ -315,7 +315,7 @@ struct ColorMatchSheet: View {
   /// them and not as an adjustment that could go either way. `same` is that there's nothing to
   /// match: the slider would do nothing, so it's disabled, with its amount left as it was.
   @ViewBuilder private func slider(_ title: String, _ amount: Binding<Double>, shown: Double, same: Bool?, hint: String?) -> some View {
-    GridRow {
+    GridRow(alignment: Self.sliderRowAlignment) {
       Text(title).gridColumnAlignment(.trailing)
       Slider(value: percentSteps(amount), in: 0...1) {
         Text(title)
@@ -351,6 +351,25 @@ struct ColorMatchSheet: View {
     var options: ColorMatch.Options
     var ready: Bool
   }
+
+  /// How a grid row with a slider in it lines up: on iPad centered, since a slider there has no
+  /// text baseline to share with the row's label and value; on the Mac as the grid does.
+  static let sliderRowAlignment: VerticalAlignment? = {
+    #if os(macOS)
+      nil
+    #else
+      .center
+    #endif
+  }()
+
+  /// Room for "100%".
+  private static let percentWidth: CGFloat = {
+    #if os(macOS)
+      44
+    #else
+      56
+    #endif
+  }()
 
   /// The most width the controls (the sliders, the toggle and the notes) take, however wide the
   /// sheet is.
@@ -433,6 +452,6 @@ struct ColorMatchSheet: View {
   private func percent(_ amount: Double) -> some View {
     Text("\(Int((amount * 100).rounded()))%")
       .monospacedDigit()
-      .frame(width: 44, alignment: .trailing)
+      .frame(width: Self.percentWidth, alignment: .trailing)
   }
 }

@@ -27,6 +27,8 @@ nonisolated struct MoodboardItem: Identifiable {
   var image: CGImage
   var weight: Float = 1
   var kind: Kind = .image
+  /// The picture at its full size, when that holds more than `image`.
+  var full: FullPicture?
 
   var isImage: Bool { kind == .image }
   var isClip: Bool { if case .clip = kind { true } else { false } }
@@ -53,6 +55,8 @@ nonisolated struct MoodboardIndexEntry: Codable, Equatable {
   /// An audio entry's file name in the folder (`<id>.<extension>`) and the name it was added under.
   var file: String?
   var name: String?
+  /// An image's full-size copy, in the folder (`FullPicture.Record.fileName`).
+  var full: FullPicture.Record?
 
   init(_ item: MoodboardItem) {
     id = item.id
@@ -102,7 +106,8 @@ nonisolated struct MoodboardIndexEntry: Codable, Equatable {
 }
 
 /// The moodboard, kept across launches as PNGs plus an index in
-/// ~/Library/Application Support/Atelier/Moodboard/, with audio entries' files beside them.
+/// ~/Library/Application Support/Atelier/Moodboard/, with audio entries' files and large pictures'
+/// full-size copies (`FullPicture`) beside them.
 @MainActor
 @Observable
 final class Moodboard {
@@ -132,6 +137,8 @@ final class Moodboard {
   /// Writes the board to disk off the main actor (nil when sessions aren't kept: scripted runs
   /// and tests leave the user's board alone).
   @ObservationIgnored private let writer: MoodboardWriter?
+  /// Saves the board again once its full-size copies are made.
+  @ObservationIgnored private var fullSave: Task<Void, Never>?
 
   init() {
     guard SessionState.isEnabled else {
@@ -144,7 +151,7 @@ final class Moodboard {
     {
       loaded = entries.compactMap { Self.item(for: $0, in: Self.folder) }
       // Only after reading the index: without it there's no telling which files are in use.
-      Self.removeOrphans(in: Self.folder, keeping: Set(entries.map(\.id)))
+      Self.removeOrphans(in: Self.folder, keeping: Set(entries.map(\.id)), full: Set(entries.compactMap { $0.full?.digest }))
     }
     // The writer is made before the board is, so it reaches the board through this.
     let relay = FailureRelay()
@@ -174,7 +181,7 @@ final class Moodboard {
     let weight = min(max(entry.weight, 0), 1)
     switch decoded {
     case .image:
-      return MoodboardItem(id: entry.id, image: image, weight: weight)
+      return MoodboardItem(id: entry.id, image: image, weight: weight, full: entry.full.flatMap { FullPicture($0, in: folder) })
     case .clip(let project, let tensorId):
       return MoodboardItem(id: entry.id, image: image, kind: .clip(project: project, tensorId: tensorId))
     case .audio(let file, let name):
@@ -193,13 +200,20 @@ final class Moodboard {
 
   /// Removes the files in `folder` that are no entry's (named for an id `ids` doesn't hold), such
   /// as ones a crash left behind, and audio files of entries the board let go: those stay through
-  /// the session, so undo and a board brought back can still find them.
-  static func removeOrphans(in folder: URL, keeping ids: Set<UUID>) {
+  /// the session, so undo and a board brought back can still find them. So do full-size copies,
+  /// kept when an entry names one of `digests`.
+  static func removeOrphans(in folder: URL, keeping ids: Set<UUID>, full digests: Set<String> = []) {
     let fileManager = FileManager.default
     for file in (try? fileManager.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
-      guard let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent), !ids.contains(id)
-      else { continue }
-      try? fileManager.removeItem(at: file)
+      let name = file.deletingPathExtension().lastPathComponent
+      let isOrphan = if let id = UUID(uuidString: name) {
+        !ids.contains(id)
+      } else if name.hasPrefix("full-") {
+        FullPicture.isDigest(name.dropFirst(5)) && !digests.contains(String(name.dropFirst(5)))
+      } else {
+        false
+      }
+      if isOrphan { try? fileManager.removeItem(at: file) }
     }
   }
 
@@ -208,10 +222,17 @@ final class Moodboard {
     (1...8).contains(name.count) && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
   }
 
-  func add(_ image: CGImage) {
-    items.append(MoodboardItem(image: ImageLoader.fitted(image, maxSide: Self.maxSide)))
+  /// Adds `image`, keeping its full-size copy when that holds more than the board's own: `full`
+  /// when the caller made it from the file `image` came from.
+  func add(_ image: CGImage, full: FullPicture? = nil) {
+    items.append(Self.item(image, full: full))
     save()
     onChange?()
+  }
+
+  /// A new item for `image`, scaled down to the board's size.
+  nonisolated static func item(_ image: CGImage, weight: Float = 1, full: FullPicture? = nil) -> MoodboardItem {
+    MoodboardItem(image: ImageLoader.fitted(image, maxSide: maxSide), weight: weight, full: full ?? FullPicture(image))
   }
 
   /// Adds a link to the History clip `tensorId` of `project`, shown by `thumbnail` (its first
@@ -374,7 +395,7 @@ final class Moodboard {
 
   /// Puts an image at `index` (the front, for MiniMax H3 FL2VA's last frame).
   func insert(_ image: CGImage, at index: Int) {
-    let item = MoodboardItem(image: ImageLoader.fitted(image, maxSide: Self.maxSide))
+    let item = Self.item(image)
     items.insert(item, at: min(max(index, 0), items.count))
     save()
     onChange?()
@@ -456,13 +477,23 @@ final class Moodboard {
 
   /// The images the next run sends: weight above zero, in order.
   var references: [GenerationEngine.Reference] {
-    items.filter { $0.isImage && $0.weight > 0 }.map { .init(image: $0.image, weight: $0.weight) }
+    items.filter { $0.isImage && $0.weight > 0 }.map { .init(image: $0.image, weight: $0.weight, full: $0.full) }
   }
 
   /// Saves the board as it is now: the files are written in turn off the main actor
-  /// (`MoodboardWriter`), so a click that brings a board back doesn't wait on PNG encoding.
+  /// (`MoodboardWriter`), so a click that brings a board back doesn't wait on PNG encoding. Full-size
+  /// copies still being made are saved once they are.
   private func save() {
-    writer?.save(items)
+    guard let writer else { return }
+    writer.save(items)
+    fullSave?.cancel()
+    let making = items.compactMap(\.full).filter { !$0.isDone }
+    guard !making.isEmpty else { return }
+    fullSave = Task { [weak self] in
+      for full in making { _ = await full.stored() }
+      guard let self, !Task.isCancelled else { return }
+      writer.save(items)
+    }
   }
 }
 
@@ -687,7 +718,7 @@ nonisolated enum MoodboardDrop {
 struct MoodboardColumn: View {
   @Environment(CreateModel.self) private var model
   @Environment(FileDialogs.self) private var fileDialogs
-  @AppStorage("moodboardShown", store: RunDefaults.store) private var shown = true
+  @Binding var shown: Bool
   @State private var isTargeted = false
 
   private static let thumbnail: CGFloat = 72
@@ -759,16 +790,25 @@ struct MoodboardColumn: View {
               RoundedRectangle(cornerRadius: 6)
                 .strokeBorder(.tertiary, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
         } else {
-          ScrollView {
-            VStack(spacing: 10) {
-              ForEach(Array(moodboard.items.enumerated()), id: \.element.id) { index, item in
-                MoodboardThumbnail(
-                  item: item, size: Self.thumbnail, role: role(of: item, at: index, roles: roles),
-                  isUsed: isUsed(item, at: index))
-              }
+          let items = VStack(spacing: 10) {
+            ForEach(Array(moodboard.items.enumerated()), id: \.element.id) { index, item in
+              MoodboardThumbnail(
+                item: item, size: Self.thumbnail, role: role(of: item, at: index, roles: roles),
+                isUsed: isUsed(item, at: index))
             }
           }
-          .scrollIndicators(.never)
+          let scrolling = ScrollView { items }.scrollIndicators(.never)
+          Group {
+            #if os(macOS)
+              scrolling
+            #else
+              // As tall as its items; a ScrollView alone takes all the height there is.
+              ViewThatFits(in: .vertical) {
+                items
+                scrolling
+              }
+            #endif
+          }
           .frame(width: Self.thumbnail)
         }
         if !model.usesReferences {
@@ -819,7 +859,10 @@ struct MoodboardColumn: View {
           if let id = await model.addClipToMoodboard(project: link.project, tensorId: link.tensorId) { previous = .after(id) }
         case .image(let image):
           model.moodboard.add(image.image)
-          previous = .after(model.moodboard.items.last?.id)
+          let added = model.moodboard.items.last
+          previous = .after(added?.id)
+          // One large picture at a time, however many are dropped.
+          _ = await added?.full?.stored()
         case .video(let url, let name):
           videos.append((url, name, true, previous))
           previous = .afterVideo(videos.count - 1)
@@ -884,6 +927,14 @@ private struct MoodboardThumbnail: View {
   var isUsed: Bool
   @State private var hovering = false
   @State private var editing = false
+
+  /// Puts the weight popover over the canvas, away from the window's edge: the Mac names the side
+  /// it opens on, iPad the side of the popover its arrow is on.
+  #if os(macOS)
+    private static let popoverEdge = Edge.leading
+  #else
+    private static let popoverEdge = Edge.trailing
+  #endif
 
   private var kindLabel: String {
     switch item.kind {
@@ -958,7 +1009,7 @@ private struct MoodboardThumbnail: View {
         .frame(width: size)
     }
     .help(help)
-    .popover(isPresented: $editing, arrowEdge: .leading) {
+    .popover(isPresented: $editing, arrowEdge: Self.popoverEdge) {
       MoodboardWeightEditor(item: item)
     }
     .debugPresents(item.id == moodboard.items.first?.id ? "moodboardWeight" : "", $editing)
@@ -1029,9 +1080,10 @@ private struct MoodboardWeightEditor: View {
 
 /// Writes the moodboard's files in order on a queue of its own: each entry's PNG once (an item's
 /// image never changes, so one already on disk is kept; a clip's is its first frame, an audio
-/// file's its waveform), then `index.json`, then removes the PNGs the board no longer has, so the
-/// index only ever names images that are there. A save made while
-/// a later one waits is skipped: the later one writes the whole board.
+/// file's its waveform), and the full-size copies that are ready (`FullPicture`), then
+/// `index.json`, then removes the PNGs the board no longer has, so the index only ever names
+/// images that are there. A save made while a later one waits is skipped: the later one writes
+/// the whole board.
 final nonisolated class MoodboardWriter: @unchecked Sendable {
   /// How long going to the background waits for the writes still queued.
   static let backgroundTimeout: TimeInterval = 1
@@ -1047,7 +1099,7 @@ final nonisolated class MoodboardWriter: @unchecked Sendable {
   private let onFailure: (@Sendable (String) -> Void)?
 
   private struct Board: @unchecked Sendable {
-    var items: [(entry: MoodboardIndexEntry, image: CGImage)]
+    var items: [(entry: MoodboardIndexEntry, image: CGImage, full: FullPicture?)]
   }
 
   init(folder: URL, onDisk: [UUID] = [], onFailure: (@Sendable (String) -> Void)? = nil) {
@@ -1058,7 +1110,7 @@ final nonisolated class MoodboardWriter: @unchecked Sendable {
 
   /// Queues writing `items` as the board.
   func save(_ items: [MoodboardItem]) {
-    let board = Board(items: items.map { (MoodboardIndexEntry($0), $0.image) })
+    let board = Board(items: items.map { (MoodboardIndexEntry($0), $0.image, $0.full) })
     let generation = latest.withLock { value -> Int in
       value += 1
       return value
@@ -1095,14 +1147,26 @@ final nonisolated class MoodboardWriter: @unchecked Sendable {
       }
     }
     // The index names only images on disk, so it never points at a file that isn't there.
-    let entries = board.items.filter { onDisk.contains($0.entry.id) }.map(\.entry)
+    let entries = board.items.filter { onDisk.contains($0.entry.id) }.map { item in
+      var entry = item.entry
+      if let full = item.full, let record = full.record {
+        let file = folder.appending(path: record.fileName)
+        if fileManager.fileExists(atPath: file.path) {
+          entry.full = record
+        } else if let stored = full.ready {
+          let error = Log.attempt(Log.create, "Saving a moodboard image's full-size copy") { try stored.png.write(to: file, options: .atomic) }
+          if let error { failure = error } else { entry.full = record }
+        }
+      }
+      return entry
+    }
     if let data = try? JSONEncoder().encode(entries) {
       failure = Log.attempt(Log.create, "Saving the moodboard") {
         try data.write(to: folder.appending(path: "index.json"), options: .atomic)
       } ?? failure
     }
     // Then the images the board let go, once the index no longer names them. An audio entry's
-    // file stays until the next launch (`Moodboard.removeOrphans`), for undo.
+    // file and full-size copies stay until the next launch (`Moodboard.removeOrphans`), for undo.
     if failure == nil {
       let kept = Set(board.items.map(\.entry.id))
       for id in onDisk.subtracting(kept) {

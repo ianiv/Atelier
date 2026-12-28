@@ -20,6 +20,11 @@ struct HealBar: View {
       .help(Self.setSourceHelp)
       Text(Self.hint(settingSource: edit.isSettingHealSource, hasSource: edit.healSource != nil))
         .foregroundStyle(.secondary)
+      #if os(iOS)
+        // In the narrowest windows it has a row to itself and is still a little too long.
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+      #endif
       // A readout, not a control.
       Text(count == 1 ? "1 spot" : "\(count) spots")
         .monospacedDigit()

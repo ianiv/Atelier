@@ -16,7 +16,7 @@ Every image you generate is saved to the **current project**. Click **History** 
 - **Show Inputs** in the toolbar (on iPad, in the **Filter** menu) shows or hides [input entries](#input-entries) (sketches always show). It's on by default, and the strip under the canvas in Create follows the same setting.
 - Click an image to make it the **current image** (see Branches below) and see its prompt, negative prompt and settings (model, LoRAs with their weights, size, seed, steps, guidance, shift, sampler, hires fix and more) in the panel on the right. LoRAs show by their name in your LoRA list; one this device doesn't have (removed since, or used on a [server](remote.md)) shows its file name, marked **Not installed**. Prompts and seeds can be selected and copied.
 - Select several images with ⌘-click or ⇧-click to copy, export or delete them together. On iPad, tap **Select** in the toolbar, then tap images to add or remove them; tap **Done** when you're finished.
-- On iPad, a tap shows an image's details and a double tap uses its settings. In a narrow window the details open over the grid and close when you're done.
+- On iPad, a tap shows an image's details and a double tap uses its settings. In a narrow window the details open over the grid, or under it in a very narrow one or where the sidebar takes the room, and close when you're done.
 
 ## Rating images
 
@@ -52,7 +52,7 @@ Each entry holds the canvas image (none for an empty canvas), its mask and the w
 
 Click an entry (in History or the strip) to put it back: the canvas image, fitted, with its mask, and the moodboard with its weights. The prompt, settings and seed stay as they are. The entry becomes the current image, so the next image you make follows it. An entry isn't written when it would hold just what the one before it holds, so clicking an entry and changing nothing records nothing.
 
-An entry and the images around it share their pictures in the project file: the canvas image and the moodboard images are stored once, however many entries show them. Deleting entries never removes an image another step still uses. Undo (⌘Z) isn't affected: entries are a record, not undo steps.
+An entry and the images around it share their pictures in the project file: the canvas image and the moodboard images are stored once, however many entries show them. So is the full-size copy of a moodboard picture larger than 1,536 pixels ([Keep Unchanged Pixels](creating-images.md#edits-of-a-moodboard-picture) uses it), which can take tens of megabytes and goes with the last step that has it. Deleting entries never removes an image another step still uses. Undo (⌘Z) isn't affected: entries are a record, not undo steps.
 
 ## Copying, exporting and deleting
 

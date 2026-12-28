@@ -321,7 +321,7 @@ private struct PairDeviceSheet: View {
       }
     }
     .padding(24)
-    .frame(width: 400)
+    .sheetFrame(width: 400)
     .onAppear { deviceCount = server.devices.count }
     .onChange(of: server.devices.count) { _, count in
       if let deviceCount, count > deviceCount { dismiss() }

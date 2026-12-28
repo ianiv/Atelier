@@ -31,6 +31,8 @@ struct StylesView: View {
   /// Where a ⇧-click range starts: the last row clicked without ⇧.
   @State private var anchor: UUID?
   @FocusState private var listFocused: Bool
+  /// Counts the styles clicked, the selected one again included.
+  @State private var picks = 0
   /// The far end of a ⇧-arrow selection.
   @State private var lastExtended: UUID?
   /// The style the arrow keys moved to, scrolled to when it's off screen.
@@ -173,7 +175,7 @@ struct StylesView: View {
         ThumbnailBar(selected: source == nil ? styles.styles.filter { selection.contains($0.id) } : [])
       }
       .detailInspector(
-        selection: source == nil ? selection : Set(serverSelection.map { [$0] } ?? []),
+        selection: source == nil ? selection : Set(serverSelection.map { [$0] } ?? []), picks: picks,
         isEmpty: source == nil ? selected == nil : selectedRemote == nil,
         clearSelection: {
           selection = []
@@ -363,7 +365,14 @@ struct StylesView: View {
   @ViewBuilder
   private var content: some View {
     if let source, create.remoteServers.name(of: source) != nil {
-      ServerStylesList(server: source, library: serverLibrary, search: search, selection: $serverSelection)
+      ServerStylesList(
+        server: source, library: serverLibrary, search: search,
+        selection: Binding(
+          get: { serverSelection },
+          set: {
+            serverSelection = $0
+            picks += 1
+          }))
     } else if styles.styles.isEmpty {
       ContentUnavailableView {
         Label("No Styles", systemImage: "paintpalette")
@@ -549,6 +558,7 @@ struct StylesView: View {
   /// from the last one clicked.
   private func click(_ id: UUID) {
     listFocused = true
+    picks += 1
     let ids = filtered.map(\.id)
     if modifiers.contains(.shift), let anchor, let from = ids.firstIndex(of: anchor), let to = ids.firstIndex(of: id) {
       selection = Set(ids[min(from, to)...max(from, to)])
@@ -1095,50 +1105,72 @@ private struct ThumbnailSection: View {
   var body: some View {
     let blocker = styles.thumbnailBlocker(create, for: [style])
     Section {
-      HStack(alignment: .top, spacing: 12) {
-        StyleThumbnail(id: style.id, side: 128) { styles.viewingThumbnail = style.id }
-        VStack(alignment: .leading, spacing: 8) {
-          Button("Generate", systemImage: "sparkles") {
-            styles.makeThumbnails(for: [style], create: create)
+      #if os(iOS)
+        // Beside the thumbnail only where every title fits on one line.
+        ViewThatFits(in: .horizontal) {
+          HStack(alignment: .top, spacing: 12) {
+            thumbnail
+            buttons(blocker: blocker).fixedSize()
           }
-          .disabled(blocker != nil || styles.thumbnailRun != nil)
-          .help(blocker ?? "Generate a thumbnail in this style from the thumbnail boxes under the list, with the model, settings and seed on Create")
-          Button("Use Canvas Image", systemImage: "photo") {
-            styles.setThumbnail(create.image, for: style.id, source: create.canvasThumbnailSource)
+          VStack(alignment: .leading, spacing: 12) {
+            thumbnail.frame(maxWidth: .infinity)
+            buttons(blocker: blocker)
           }
-          // One still being saved has no prompt or settings to keep with the thumbnail yet.
-          .disabled(create.image == nil || create.canvasShowsUnsavedResult)
-          .help("Use the image on Create's canvas")
-          Button("Choose Image…", systemImage: "folder") {
-            fileDialogs.open = FileDialogs.Open(types: [.image], message: "Choose a thumbnail for “\(style.name)”") { urls in
-              guard let url = urls.first else { return }
-              let access = url.startAccessingSecurityScopedResource()
-              defer { if access { url.stopAccessingSecurityScopedResource() } }
-              _ = styles.setThumbnail(contentsOf: url, for: style.id)
-            }
-          }
-          Button("Choose from Photos…", systemImage: "photo.on.rectangle") {
-            fileDialogs.photos = FileDialogs.Photos { photos, _ in
-              if let photo = photos.first { styles.setThumbnail(photo: photo, for: style.id) }
-            }
-          }
-          Button("Open in Create", systemImage: "arrow.up.forward.app") {
-            openThumbnail(style, styles: styles, create: create, navigation: navigation, undoManager: undoManager)
-          }
-          .disabled(!styles.canOpenThumbnail(style.id))
-          .help(
-            styles.canOpenThumbnail(style.id)
-              ? "Put the thumbnail's image on Create's canvas and load the model, settings, seed and prompt it was made with"
-              : "Only for thumbnails generated here, or taken from an image whose settings are known")
-          Button("Remove", systemImage: "trash") { styles.setThumbnail(nil, for: style.id) }
-            .disabled(styles.thumbnail(style.id) == nil)
         }
-        .buttonStyle(.borderless)
-        .labelStyle(.titleAndIcon)
-      }
+      #else
+        HStack(alignment: .top, spacing: 12) {
+          thumbnail
+          buttons(blocker: blocker)
+        }
+      #endif
     } header: {
       Text("Thumbnail")
     }
+  }
+
+  private var thumbnail: some View {
+    StyleThumbnail(id: style.id, side: 128) { styles.viewingThumbnail = style.id }
+  }
+
+  private func buttons(blocker: String?) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Button("Generate", systemImage: "sparkles") {
+        styles.makeThumbnails(for: [style], create: create)
+      }
+      .disabled(blocker != nil || styles.thumbnailRun != nil)
+      .help(blocker ?? "Generate a thumbnail in this style from the thumbnail boxes under the list, with the model, settings and seed on Create")
+      Button("Use Canvas Image", systemImage: "photo") {
+        styles.setThumbnail(create.image, for: style.id, source: create.canvasThumbnailSource)
+      }
+      // One still being saved has no prompt or settings to keep with the thumbnail yet.
+      .disabled(create.image == nil || create.canvasShowsUnsavedResult)
+      .help("Use the image on Create's canvas")
+      Button("Choose Image…", systemImage: "folder") {
+        fileDialogs.open = FileDialogs.Open(types: [.image], message: "Choose a thumbnail for “\(style.name)”") { urls in
+          guard let url = urls.first else { return }
+          let access = url.startAccessingSecurityScopedResource()
+          defer { if access { url.stopAccessingSecurityScopedResource() } }
+          _ = styles.setThumbnail(contentsOf: url, for: style.id)
+        }
+      }
+      Button("Choose from Photos…", systemImage: "photo.on.rectangle") {
+        fileDialogs.photos = FileDialogs.Photos { photos, _ in
+          if let photo = photos.first { styles.setThumbnail(photo: photo, for: style.id) }
+        }
+      }
+      Button("Open in Create", systemImage: "arrow.up.forward.app") {
+        openThumbnail(style, styles: styles, create: create, navigation: navigation, undoManager: undoManager)
+      }
+      .disabled(!styles.canOpenThumbnail(style.id))
+      .help(
+        styles.canOpenThumbnail(style.id)
+          ? "Put the thumbnail's image on Create's canvas and load the model, settings, seed and prompt it was made with"
+          : "Only for thumbnails generated here, or taken from an image whose settings are known")
+      Button("Remove", systemImage: "trash") { styles.setThumbnail(nil, for: style.id) }
+        .disabled(styles.thumbnail(style.id) == nil)
+    }
+    .buttonStyle(.borderless)
+    .labelStyle(.titleAndIcon)
   }
 }
 
@@ -1150,6 +1182,14 @@ private struct ThumbnailBar: View {
   /// Too narrow for everything on one row (a narrow iPad window).
   @State private var narrow = false
   @FocusState private var focusedTag: String?
+
+  /// The height of the tag boxes, in lines of text. iPad's shows a line per tag, and with the
+  /// space between them three take four lines' height.
+  #if os(macOS)
+    private static let tagLines = 3
+  #else
+    private static let tagLines = 4
+  #endif
 
   /// The tags the selected styles use, `SUBJECT` first (alone when none is selected).
   private var tags: [String] {
@@ -1166,7 +1206,7 @@ private struct ThumbnailBar: View {
     row {
       // The Create screen's prompt box, with a box for each tag of the selected styles.
       StyleTagFields(
-        tags: tags, lines: 3, focus: $focusedTag,
+        tags: tags, lines: Self.tagLines, focus: $focusedTag,
         text: { tag in
           Binding(get: { styles.thumbnailValues[tag] ?? "" }, set: { styles.thumbnailValues[tag] = $0 })
         },
@@ -1174,33 +1214,40 @@ private struct ThumbnailBar: View {
           if let fallback = selected.lazy.compactMap({ $0.defaults[tag] }).first { return fallback }
           return tag == Style.subject ? "What every thumbnail shows" : "Optional: left out when empty"
         })
-        .promptBox(focused: focusedTag != nil)
-        .help("Written into each selected style's tags to make its thumbnail")
+        #if os(iOS)
+          // A line per tag, so the box shows whole rows; the text wraps while it's being edited.
+          .lineLimit(focusedTag == nil ? 1 : nil)
+        #endif
+          .promptBox(focused: focusedTag != nil)
+          .help("Written into each selected style's tags to make its thumbnail")
       HStack(spacing: 10) {
         Text(status)
           .font(.callout)
           .foregroundStyle(.secondary)
           .monospacedDigit()
           .lineLimit(1)
+          .frame(maxWidth: narrow ? .infinity : nil, alignment: .leading)
         // Both always there so the bar doesn't shift; each disabled when it can't act.
         Button("Stop", systemImage: "stop.fill") { styles.stopThumbnails() }
           .labelStyle(.iconOnly)
+          .fixedSize()
           .disabled(styles.thumbnailRun == nil)
           .help("Stop making thumbnails; the ones made are kept")
         Button(selected.count > 1 ? "Make \(selected.count) Thumbnails" : "Make Thumbnail") {
           styles.makeThumbnails(for: selected, create: create)
         }
         .buttonStyle(.borderedProminent)
+        .fixedSize()
         .disabled(selected.isEmpty || blocker != nil || styles.thumbnailRun != nil)
         .help(blocker ?? (selected.isEmpty ? "Select styles to make their thumbnails" : "Generate a thumbnail for each selected style with the model, settings and seed on Create. The images aren't saved to the project."))
       }
-      .fixedSize()
+      .fixedSize(horizontal: !narrow, vertical: true)
     }
     .padding(12)
     // Opaque, unlike the Create bar over the canvas: list rows would show through around the box.
     .background(.bar)
     #if os(iOS)
-      .onGeometryChange(for: Bool.self) { $0.size.width < 560 } action: { narrow = $0 }
+      .onGeometryChange(for: Bool.self) { $0.size.width < 700 } action: { narrow = $0 }
     #endif
   }
 
@@ -1266,6 +1313,10 @@ private struct ExportStylesSheet: View {
         .fixedSize(horizontal: false, vertical: true)
       }
       .formStyle(.grouped)
+      #if os(iOS)
+        // A grouped Form is a scrolling list with no height of its own to fit a sheet to.
+        .frame(idealHeight: 300)
+      #endif
       HStack {
         Spacer()
         Button("Cancel", role: .cancel) { dismiss() }
@@ -1410,7 +1461,9 @@ struct ImageViewer: View {
             .accessibilityAddTraits(.isImage)
             .offset(offset)
         } else if loaded {
+          // The background is dark whatever the appearance.
           ContentUnavailableView(emptyTitle, systemImage: "photo")
+            .environment(\.colorScheme, .dark)
         } else {
           ProgressView()
         }

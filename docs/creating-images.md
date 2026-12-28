@@ -15,7 +15,7 @@ While an image generates, the canvas shows a preview at each step. Click **Stop*
 
 ### Layout prompts
 
-FLUX.3, Ideogram 4, Ideogram 4.6 dev and MOSS Image can place things where you put them. With one of them picked, click **Layout** beside the prompt, above Generate:
+FLUX.3, Ideogram 4, Ideogram 4.6 dev and MOSS Image can place things where you put them. With one of them picked, click **Layout** beside the prompt:
 
 - **Drag on the canvas** to draw a box, or click **+** in the Layout panel to add one in the middle. Drag a box to move it; the picked box has corner handles to resize it. Right-click a box, or click its trash button, to delete it.
 - In the **Layout panel**, write the **Caption** (the whole image: medium, setting, light) and, for each box, what goes in it. Make a box **Text** to give the exact words to show; MOSS also has **Character**. Ideogram adds a **Background** field. FLUX.3 cites boxes in the caption by id, such as `<object_1>`: the button beside a box adds its id to the caption.
@@ -54,7 +54,7 @@ Click the size row in the inspector to open the size popover:
 
 The inspector lists the model's settings in sections: Essentials, Sampling, LoRAs, Hires Fix, Refiner, Upscaler, Image to Image and more. Show or hide it with the toolbar button or ⌥⌘I.
 
-**On iPad**, in a window too narrow for the canvas beside the inspector, the inspector starts hidden; the toolbar button opens it over the canvas (or as a sheet in a very narrow window). In a narrow window the buttons under the prompt move below it, and the sidebar hides (its toolbar button shows it).
+**On iPad**, in a window too narrow for the canvas beside the inspector, the inspector starts hidden; the toolbar button opens it over the canvas (or under it, in a very narrow window or where the sidebar takes the room). In a narrow window the controls beside the prompt move below it, the tools get a row of their own under the status, and the sidebar hides (its toolbar button shows it). A short window shows fewer lines of the prompt, and in the shortest the recent strip hides to leave room for the canvas. Opening the [layout editor](#layout-prompts) also hides the inspector when the canvas would be too narrow between them; the toolbar button still opens it, and it comes back when the editor closes.
 
 - **Search**: type in the search field at the top to find any setting, including hidden ones.
 - **Changed**: when any setting differs from the model's defaults, a Changed group at the top lists them all, so nothing you changed is out of sight.
@@ -179,7 +179,7 @@ To make a depth map of the canvas image, Control-click it and choose **Extract D
 
 ## Image to image
 
-The **Generate / Edit** switch beside the prompt, above the Generate button, decides whether the canvas is sent to the model.
+The **Generate / Edit** switch beside the prompt decides whether the canvas is sent to the model.
 
 - **Generate** makes an image from the prompt alone. The canvas is ignored.
 - **Edit** sends what's inside the frame on the canvas as the input image. Empty areas of the frame (where the image doesn't reach) are filled in, so moving or zooming the image out inside the frame extends it (outpainting). An **Input** badge on the frame tells you Edit is on.
@@ -264,7 +264,7 @@ Areas of an image that are transparent are treated as the region to fill in.
 
 #### After a generation
 
-To do it to an image that's already made, Control-click the edited image on the canvas and choose **Keep Unchanged Pixels**. It compares the image with the one it was edited from, as Match Colors to Original does, and the result is a new image in History after it, with the same settings; the status bar says how much of the picture was put back exactly. It's a job in the [Queue](queue.md) on this device (whatever **Run on** says), saved into the image's own project even if you open another before it runs. It works on an image a model made by editing the canvas, on the result of **Match Colors to Original**, and on its own results; not on videos, depth maps, Edit screen saves, images that weren't made from another image, or ones made with an upscaler.
+To do it to an image that's already made, Control-click the edited image on the canvas and choose **Keep Unchanged Pixels**. It compares the image with the one it was edited from, as Match Colors to Original does, and the result is a new image in History after it, with the same settings; the status bar says how much of the picture was put back exactly. It's a job in the [Queue](queue.md) on this device (whatever **Run on** says), saved into the image's own project even if you open another before it runs. It works on an image a model made by editing the canvas, on one an edit model made from the moodboard with nothing on the canvas ([below](#edits-of-a-moodboard-picture)), on the result of **Match Colors to Original**, and on its own results; not on videos, depth maps, Edit screen saves, images that weren't made from another image, or ones made with an upscaler.
 
 **Keep Unchanged Pixels…**, just below it, opens a sheet with the four settings and a preview: **Side by Side** shows the edit next to the result, **Slider** one picture with a divider you drag by its handle or line, and **Show Changed Areas** tints what's kept from the edit, as far as it's kept. The settings are in the image's own pixels:
 
@@ -279,9 +279,11 @@ The row under the pictures works in both views, and switching between them keeps
 - **Erase Changes** is a brush that takes out changed areas you don't want: wherever you paint on the result, the original's pixels come back exactly, whatever the four settings say, and what's kept beside them fades out over a few pixels. It turns on Show Changed Areas, so you can see what there is to erase. In Slider you can paint on either side of the divider; in Side by Side, on the result. Erasing a changed area whole takes the blend around it too, and Match shading then goes by the changes that are left. The size menu sets the brush's width on screen, the same at any zoom, so zoom in for finer work. Hold Space (on iPad, use two fingers) to drag the picture while erasing.
 - **Undo** (⌘Z) takes back the last stroke, or a Clear; **Clear** takes back everything you erased.
 
+Erase Changes is the way to bring back writing or a small detail the model mangled: garbled letters differ from the original, so the settings keep them as a change, and painting over them puts the original's back.
+
 What you erased is saved with the result, so opening the sheet on it again starts with the same strokes; it isn't carried to other images.
 
-Fitted, the preview compares both images at no more than 1280 pixels across, with Smoothing and Blend scaled down as far, so it's close to the full-size result but not exact; zoomed in, the part you see is compared from the full-size images, and at 100% and closer it's what the job makes, but for Match shading, which goes by the fitted preview. The line under the settings says how much is put back. The sheet starts from the settings you last applied there; the menu item always uses the defaults. **Apply** queues it; it's unavailable, with the reason under the settings, while the same is already waiting or running. The two images must be the same size, or the sheet says so ("The original is 1024×1024 and this image 2048×2048, so they don't line up."), and the original can't have transparent areas.
+Fitted, the preview compares both images at no more than 1280 pixels across, with Smoothing and Blend scaled down as far, so it's close to the full-size result but not exact; zoomed in, the part you see is compared from the full-size images, and at 100% and closer it's what the job makes, but for Match shading, which goes by the fitted preview. The line under the settings says how much is put back. The sheet starts from the settings you last applied there; the menu item always uses the defaults. **Apply** queues it; it's unavailable, with the reason under the settings, while the same is already waiting or running. The two images must be the same size, or the sheet says so ("The original is 1024×1024 and this image 2048×2048, so they don't line up."), and the original can't have transparent areas. A moodboard picture has a little more room, below.
 
 - On an image this made, it goes back to the edit it was made from and the same original, and the sheet starts from that image's settings, so you can try others without stacking one on another. The same settings and strokes again are unavailable: "This image already has these settings."
 - On an image made with the setting on, what was put back then is already the original's: a higher threshold puts back more, but nothing can bring back what was put back. The sheet says so.
@@ -289,14 +291,25 @@ Fitted, the preview compares both images at no more than 1280 pixels across, wit
 - A mask on the canvas doesn't count: for an inpainted or outpainted edit, what's outside the mask is already the original, and what's inside is compared like the rest. An outpaint that grew the picture isn't the original's size, so it's refused.
 - On a [server](remote.md), the server applies it. One running an older Atelier does it for Ideogram 4.6 dev only, so for other models Atelier does it on this device when the result comes back.
 
+#### Edits of a moodboard picture
+
+An image an edit model made with nothing on the canvas is compared with its first moodboard picture whose **Weight** is above 0%. Only the menu items do this: the setting in the inspector is for edits of the canvas.
+
+- The picture and the image have to show the same thing in the same place, so give them the same shape: set the frame to the picture's own size, or that size scaled down. At the same size its pixels come back exactly as they are; a larger picture is resized to the image first.
+- Generate at the picture's size where you can, or at 1,536 pixels on the long side if it's larger, which is the size the model gets it at. In an image smaller than that a model may put details several pixels from where they are in the picture, so what's put back can sit beside them. **Keep Unchanged Pixels** refuses such an image and points to **Keep Unchanged Pixels…**, which takes it with a caution under the settings: check the result at 100% before you apply it.
+- A shape off by more than 8 pixels a side is refused, and the sheet names a size that would fit, to generate at again. Resizing further would move what's put back out of place.
+- A picture smaller than the image is refused too: enlarging it would put back blur. Atelier keeps moodboard pictures at full size for this ([Moodboard](#moodboard)), but one that was on the moodboard before Atelier did that, and images already made from it, have it at no more than 1,536 pixels on the long side. Add the picture again and generate again to use its full size.
+
 ## Moodboard
 
-The **Moodboard** column on the right edge of the canvas holds reference images. Only models that take references (the edit models above, and MOSS Image with a MOSS Image Edit LoRA on) use it; with other models, such as MOSS Image on its own, it says "Not used by this model". Collapse or expand it with its own button or from the **View** menu (⌥⌘B).
+The **Moodboard** column on the right edge of the canvas holds reference images. Only models that take references (the edit models above, and MOSS Image with a MOSS Image Edit LoRA on) use it; with other models, such as MOSS Image on its own, it says "Not used by this model". Collapse or expand it with its own button or from the **View** menu (⌥⌘B). On iPad it starts collapsed when the canvas is narrow.
 
 - Add images by dropping them on the moodboard, with its **+** button (**Add Images…** for files, **Add from Photos…** for your photo library), or with **Add to Moodboard** from the canvas or the recent strip.
 - **Paste** (the clipboard button next to **+**) adds every image on the clipboard, each as its own moodboard image: images copied in another app, or image files copied in Finder or Files. With a model that takes audio, an audio file or audio on the clipboard goes in the **Audio** box instead (see [Audio](video.md#audio)); MiniMax H3 Ref2VA also takes videos and audio files on the moodboard (see [Several references](video.md#several-references)). The button is dimmed when the clipboard holds nothing it can add. Pasting can't be undone; remove an image you didn't want with its **×**.
 - Click an image to set its **Weight**. 0% leaves it out of the next run. For edit models such as FLUX.2, Kontext and MOSS Image Edit, any weight above 0% counts the same.
 - Edit models number the pictures they're given: in Edit mode the canvas is image 1 and the moodboard's images come after it, in board order; in Generate mode the moodboard starts at image 1. [Ideogram 4.6 dev](models-and-loras.md#ideogram-46-dev) has a limit on how much picture it takes in all, which Generate checks before it runs.
 - Right-click an image for **Show on Canvas**, **Remove** and **Clear Moodboard**.
+
+Models get moodboard images at no more than 1,536 pixels on the long side. Atelier also keeps a larger picture at its full size, on the moodboard and with the images edited from it alone, for [Keep Unchanged Pixels](#edits-of-a-moodboard-picture) to put details back from. The copy is made in the few seconds after you add the picture: if you quit Atelier before then, only the smaller picture is kept, and any transparent areas in it count as solid.
 
 Moodboard images are sent in both Generate and Edit modes, and are kept between launches. Each image you generate saves the moodboard it used. Every change to the moodboard is also recorded in History as a Moodboard [input entry](history.md#input-entries) holding the whole board, weight-0 images too, so you can get back to it; double-clicking an image in History brings back the moodboard it was made with.

@@ -479,7 +479,17 @@ nonisolated extension Snapback {
     guard VideoModel(model: model, loras: loras) == nil else { return false }
     let version = RemoteModelTraits.version(of: model)
     guard version != .seedvr2_3b, version != .seedvr2_7b else { return false }
-    if strength < 1 || version == .qwenImage2_1 { return true }
+    return strength < 1 || readsReferences(model: model, loras: loras)
+  }
+
+  /// Whether `model` with `loras` is an image model that takes reference images (edit models, the
+  /// FLUX.2 family, Qwen Image 2.1): with nothing on the canvas, what it makes is an edit of its
+  /// moodboard picture.
+  static func readsReferences(model: String, loras: [String]) -> Bool {
+    guard VideoModel(model: model, loras: loras) == nil else { return false }
+    let version = RemoteModelTraits.version(of: model)
+    guard version != .seedvr2_3b, version != .seedvr2_7b else { return false }
+    if version == .qwenImage2_1 { return true }
     let modifiers = [RemoteModelTraits.modifier(of: model)] + loras.map(RemoteModelTraits.modifier(ofLoRA:))
     return modifiers.contains {
       switch $0 {
@@ -487,6 +497,16 @@ nonisolated extension Snapback {
       default: false
       }
     }
+  }
+
+  /// The full-size copy of `request`'s moodboard picture at `index`, when the step it makes keeps
+  /// it: only the picture Keep Unchanged Pixels compares the step with (`unavailable`,
+  /// `Project.firstReference`), since each is as large as the step itself.
+  static func fullPicture(of request: GenerationEngine.Request, at index: Int) -> FullPicture? {
+    guard let full = request.moodboard[index].full, index == request.moodboard.firstIndex(where: { $0.weight > 0 }) else { return nil }
+    let isEdit = request.canvas == nil
+      && readsReferences(model: request.model, loras: request.configuration.loras.compactMap(\.file))
+    return isEdit || request.snapback != nil || request.colorMatch != nil ? full : nil
   }
 
   /// Why Keep Unchanged Pixels wouldn't run on a run of `model` that `sendsCanvas` (an image on the

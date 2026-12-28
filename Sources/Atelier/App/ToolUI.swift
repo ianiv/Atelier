@@ -50,7 +50,9 @@ struct ToolPicker<Tool: ScreenTool>: View {
 
 /// A tool's own bar over the bottom of the image: the glass panel, small borderless controls,
 /// callout font; one row when it fits, else `second` on a row of its own (an iPad in portrait, a
-/// narrow window). `footer` goes under the rows at the panel's width, not fixed-size, so a long
+/// narrow window). On iPad, controls that don't fit that way either wrap onto as many rows as they
+/// need, without their dividers (`ToolBarDivider`), or in an image area too short for those rows,
+/// scroll in one. `footer` goes under the rows at the panel's width, not fixed-size, so a long
 /// message wraps instead of widening the bar.
 ///
 /// The `second:` group decides the split by its type (anything but `EmptyView`), not by what it
@@ -74,10 +76,9 @@ struct ToolBarPanel<First: View, Second: View, Footer: View>: View {
 
   var body: some View {
     VStack(spacing: 4) {
-      rows
+      fittedRows
         .buttonStyle(.borderless)
         .controlSize(.small)
-        .fixedSize()
       footer
     }
     .font(.callout)
@@ -87,12 +88,59 @@ struct ToolBarPanel<First: View, Second: View, Footer: View>: View {
     .modifier(OptionalHelp(text: help))
   }
 
+  private var fittedRows: some View {
+    #if os(macOS)
+      rows.fixedSize()
+    #else
+      // `fixedSize` on each choice, not around them: inside it, ViewThatFits has no width to fit.
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 8) {
+          first
+          if splits {
+            ToolBarDivider()
+            second
+          }
+        }
+        .fixedSize()
+        if splits {
+          VStack(spacing: 6) {
+            HStack(spacing: 8) { first }
+            HStack(spacing: 8) { second }
+          }
+          .fixedSize()
+        }
+        // Measured at the width there is, so it's apart from the choices by width.
+        ViewThatFits(in: .vertical) {
+          // A control wider than the bar (a sliver of canvas beside the layout editor) shrinks.
+          FlowLayout(spacing: 8, lineSpacing: 6, holdsWidestSubview: false) {
+            first
+            second
+          }
+          .lineLimit(1)
+          .minimumScaleFactor(0.7)
+          .environment(\.toolBarWraps, true)
+          ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+              first
+              if splits {
+                ToolBarDivider()
+                second
+              }
+            }
+          }
+          .scrollIndicators(.never)
+          .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    #endif
+  }
+
   @ViewBuilder private var rows: some View {
     if splits {
       ViewThatFits(in: .horizontal) {
         HStack(spacing: 8) {
           first
-          Divider().frame(height: 18)
+          ToolBarDivider()
           second
         }
         VStack(spacing: 6) {
@@ -103,6 +151,21 @@ struct ToolBarPanel<First: View, Second: View, Footer: View>: View {
     } else {
       HStack(spacing: 8) { first }
     }
+  }
+}
+
+private extension EnvironmentValues {
+  /// The tool bar's controls are wrapped onto rows that break anywhere.
+  @Entry var toolBarWraps = false
+}
+
+/// A line between groups of controls in a tool bar. Wrapped rows have none: they'd be left at the
+/// ends of rows.
+struct ToolBarDivider: View {
+  @Environment(\.toolBarWraps) private var wraps
+
+  var body: some View {
+    if !wraps { Divider().frame(height: 18) }
   }
 }
 
@@ -164,11 +227,38 @@ extension View {
   /// Puts a tool's bar over the bottom of the image (8 pt up, 16 pt in), outside the image's
   /// gestures, so a click on the bar never reaches the tool.
   func toolBarOverlay<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
-    overlay(alignment: .bottom) {
-      bar().padding(.bottom, 8).padding(.horizontal, 16)
-    }
+    #if os(macOS)
+      overlay(alignment: .bottom) {
+        bar().padding(.bottom, 8).padding(.horizontal, 16)
+      }
+    #else
+      let bar = bar()
+      return overlay {
+        GeometryReader { area in
+          bar.padding(.bottom, 8).padding(.horizontal, 16)
+            .background {
+              GeometryReader { Color.clear.preference(key: ToolBarHeight.self, value: $0.size.height) }
+            }
+            // Offered about half the image's height, which is what a wrapped bar may cover.
+            .frame(maxHeight: area.size.height * 0.55, alignment: .bottom)
+            .frame(width: area.size.width, height: area.size.height, alignment: .bottom)
+        }
+      }
+    #endif
   }
 }
+
+#if os(iOS)
+  /// How much of the image's bottom a tool's bar takes (`toolBarOverlay`), for what else sits over
+  /// the image to stay clear of it; 0 with no bar.
+  nonisolated struct ToolBarHeight: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+      value = max(value, nextValue())
+    }
+  }
+#endif
 
 /// A brush cursor/outline: the circle of `radius` image pixels at the pointer, drawn at the zoom
 /// (`pointsPerPixel`), dark inside light so it shows on any image. Nothing when there's no pointer.
