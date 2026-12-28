@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreGraphics
 import Foundation
+@preconcurrency import LocalImageGenerator
 @preconcurrency import ModelZoo
 @preconcurrency import NNC
 
@@ -105,10 +106,10 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
         Self.pixelLimitForChecks ?? Self.kandinskyImagePixelLimit, 1,
         "Kandinsky ImageSR makes images up to \(Self.side(Self.pixelLimitForChecks ?? Self.kandinskyImagePixelLimit))"
       )
-    // ReCaVSR, Kandinsky VSR and SeedVR2 as a video upscaler aren't offered for images (a still
+    // ReCaVSR, Kandinsky VSR, H3 and SeedVR2 as a video upscaler aren't offered for images (a still
     // would pay for ReCaVSR's 21-frame first block; Kandinsky ImageSR is the image model, and
     // `seedVR2` runs SeedVR2 on one).
-    case .model, .video(.system, _), .video(.recaVSR, _), .video(.kandinskyVSR, _), .video(.seedVR2, _): nil
+    case .model, .video(.system, _), .video(.recaVSR, _), .video(.kandinskyVSR, _), .video(.seedVR2, _), .video(.h3, _): nil
     }
   }
 
@@ -189,6 +190,7 @@ nonisolated struct ImageUpscale: Codable, Sendable, Hashable {
       }
       if method == .recaVSR { return "ReCaVSR upscales videos, not images." }
       if method == .kandinskyVSR { return "Kandinsky VSR upscales videos; for images choose Kandinsky ImageSR." }
+      if method == .h3 { return "H3 upscales videos, not images." }
       if method == .seedVR2 { return "Choose a SeedVR2 model to upscale an image with it." }
       if method == .system {
         guard SystemSuperResolution.isSupported else { return "This device doesn't support Apple Super Resolution." }
@@ -299,6 +301,9 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
     /// A SeedVR2 model from the models folder (`seedVR2Model`), one step over many frames at once
     /// (`SeedVR2VideoUpscaler`).
     case seedVR2
+    /// MiniMax H3: its latents enlarged, then a light second pass with an H3 video model
+    /// (`H3VideoUpscaler`). Macs only (`H3UpscalerFiles.runsHere`).
+    case h3
   }
 
   var method: Method
@@ -320,6 +325,8 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
   var fractionalScale: Double?
   /// SeedVR2's model file, for `seedVR2`. Optional, so saved queues and peers from before it decode.
   var seedVR2Model: String?
+  /// H3's second pass and model, for `h3`. Optional, so saved queues and peers from before it decode.
+  var h3: H3UpscaleSettings?
 
   /// What the job scales by: `fractionalScale`, else `scale`.
   var factor: Double { fractionalScale ?? Double(scale) }
@@ -330,13 +337,13 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
   static let twoAndAQuarter = 2.25
 
   /// Max, as a factor and as `scale` 0: the largest size of the clip's shape within the method's
-  /// limit (`largestSize`). FlashVSR+, ReCaVSR and SeedVR2 restore the source stretched to the
+  /// limit (`largestSize`, H3's `H3VideoUpscaler.largestSize`). FlashVSR+, ReCaVSR and SeedVR2 restore the source stretched to the
   /// output size, so any size on their grid is one they can make; Kandinsky VSR's and Apple's
   /// models scale by set factors.
   static let maxFactor = 0.0
 
   /// The methods that offer Max.
-  static let maxMethods: Set<Method> = [.flashVSR, .recaVSR, .seedVR2]
+  static let maxMethods: Set<Method> = [.flashVSR, .recaVSR, .seedVR2, .h3]
 
   /// The factors the video Scale pickers show: the whole scales and ×2.25, which only Kandinsky
   /// VSR takes (the others keep their own scales).
@@ -393,11 +400,12 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
       case .flashVSR: return largestSize(width: width, height: height, pixels: flashVSRPixelLimit, grid: 128)
       case .recaVSR: return largestSize(width: width, height: height, pixels: recaVSRPixelLimit, grid: 16)
       case .seedVR2: return largestSize(width: width, height: height, pixels: SeedVR2VideoUpscaler.pixelLimit, grid: 16)
+      case .h3: return H3VideoUpscaler.largestSize(width: width, height: height)
       case .system, .kandinskyVSR: return (width, height)
       }
     }
     switch method {
-    case .system: return (width * whole, height * whole)
+    case .system, .h3: return (width * whole, height * whole)
     case .flashVSR: return FlashVSRUpscaler.outputSize(width: width, height: height, scale: whole)
     case .recaVSR: return ReCaVSRUpscaler.outputSize(width: width, height: height, scale: whole)
     case .seedVR2: return SeedVR2VideoUpscaler.outputSize(width: width, height: height, scale: whole)
@@ -449,10 +457,13 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
       (candidates, limit) = (scales.map(Double.init), SeedVR2VideoUpscaler.pixelLimit)
     case .kandinskyVSR:
       (candidates, limit) = (pickerFactors, kandinskyLimit)
+    case .h3:
+      guard min(width, height) >= MiniMaxH3VideoUpscale.minimumSourceSide else { return [] }
+      (candidates, limit) = (scales.map(Double.init), H3VideoUpscaler.pixelLimit)
     }
     let fitting = candidates.filter { scale in
       let size = outputSize(width: width, height: height, scale: scale, method: method)
-      return size.width * size.height <= limit
+      return size.width * size.height <= limit && (method != .h3 || H3VideoUpscaler.fits(size))
     }
     guard maxMethods.contains(method) else { return fitting }
     let pixels = { (size: (width: Int, height: Int)) in size.width * size.height }
@@ -464,7 +475,8 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
 
   /// Why `method` can't upscale a `width`×`height` clip by `scale` on this device; nil when it can.
   /// `kandinskyMissing` says what Kandinsky VSR's files still need for each weights, so a view
-  /// can pass what its downloader last looked at instead of reading the disk. `frames`, for a clip
+  /// can pass what its downloader last looked at instead of reading the disk; `h3Missing` says the
+  /// same for H3. `frames`, for a clip
   /// upscale into History (which holds the whole clip), checks Kandinsky VSR's memory for its
   /// length too; an export streams, and passes nil.
   static func problem(
@@ -472,7 +484,8 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
     weights: ReCaVSRFiles.Weights = .full, seedVR2Model: String = "", frames: Int? = nil,
     kandinskyMissing: (UpscaleWeights) -> KandinskyVSRFiles.Failure? = {
       KandinskyVSRFiles.runsHere ? KandinskyVSRFiles.missing($0, in: KandinskyVSRFiles.folder) : .notOnThisDevice
-    }
+    },
+    h3Missing: () -> H3UpscalerFiles.Failure? = { H3UpscalerFiles.missing() }
   ) -> String? {
     if method != .kandinskyVSR, scale == twoAndAQuarter {
       return "Only Kandinsky VSR scales by 2.25×; choose 2× or 4×."
@@ -531,6 +544,9 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
           ? "SeedVR2 makes videos up to 1920×1088, so this one is too large to upscale."
           : "SeedVR2 makes videos up to 1920×1088; pick a smaller scale."
       }
+    case .h3:
+      if let missing = h3Missing() { return missing.localizedDescription }
+      return H3VideoUpscaler.sizeProblem(width: width, height: height, scale: scale)
     case .kandinskyVSR:
       if let missing = kandinskyMissing(weights) { return missing.localizedDescription }
       guard kandinskyScale(scale) != nil else { return "Kandinsky VSR scales by 2×, 2.25× or 4×." }
@@ -581,7 +597,8 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
   static func problem(
     width: Int, height: Int, scale: Double, method: Method, variant: FlashVSRFiles.Variant, weights: ReCaVSRFiles.Weights,
     seedVR2Model: String, modelFiles: [String], frames: Int?, server: (name: String, upscalers: RemoteUpscalers)?,
-    kandinskyMissing: (UpscaleWeights) -> KandinskyVSRFiles.Failure?
+    kandinskyMissing: (UpscaleWeights) -> KandinskyVSRFiles.Failure?,
+    h3Missing: () -> H3UpscalerFiles.Failure? = { H3UpscalerFiles.missing() }
   ) -> String? {
     let offered = offeredScales(width: width, height: height, method: method, server: server?.upscalers)
     if let server {
@@ -614,13 +631,15 @@ nonisolated struct ClipUpscale: Codable, Sendable, Hashable {
           return "\(server.name) doesn't have a SeedVR2 model. Add one to its models folder."
         }
         return offered.contains(scale) ? nil : "That's too large for SeedVR2."
+      case .h3:
+        return "H3 upscaling runs on this device, not on \(server.name). Choose this device in Run on."
       }
     }
     let models = seedVR2Models(modelFiles: modelFiles, server: nil)
     return problem(
       width: width, height: height, scale: scale, method: method, variant: variant, weights: weights,
       seedVR2Model: models.contains { $0.file == seedVR2Model } ? seedVR2Model : "", frames: frames,
-      kandinskyMissing: kandinskyMissing)
+      kandinskyMissing: kandinskyMissing, h3Missing: h3Missing)
   }
 
   /// `samples` ([channels, samples] PCM) at `target` Hz instead of `source`; as they are when

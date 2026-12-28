@@ -961,6 +961,9 @@ final class RemoteServer {
       Task { await store.post(event) }
     case .preview(let image, let step, let total):
       Task { await store.post(await Self.previewEvent([image], step: step, total: total, job: job)) }
+    case .upscaling(_, let step, let total):
+      guard let event = Self.event(for: .generating(step: step, totalSteps: total), job: job) else { return }
+      Task { await store.post(event) }
     case .previewFrames(let images, let step, let total):
       Task { await store.post(await Self.previewEvent(images, step: step, total: total, job: job)) }
     }

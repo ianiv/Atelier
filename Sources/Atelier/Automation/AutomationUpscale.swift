@@ -8,7 +8,7 @@ extension Automation {
   /// or `--clip STEP_TENSOR_ID`) and prints how long it took and what came out. With
   /// `--export DIR`, writes the result as an MP4 there.
   ///
-  ///   Atelier --upscale-check --project NAME [--method flashVSR|recaVSR|kandinskyVSR|seedVR2|system] [--scale 2|2.25|4|max]
+  ///   Atelier --upscale-check --project NAME [--method flashVSR|recaVSR|kandinskyVSR|h3|seedVR2|system] [--scale 2|2.25|4|max]
   ///           [--variant turbo|base] [--weights full|eightBit] [--clip ID] [--frames N] [--export DIR]
   ///           [--kandinsky-vsr-folder DIR] [--input-clip FILE [--start N] [--source-size WxH]] [--recheck-sizes]
   ///           [--export-clip ID|latest] [--image] [--upscaler FILE] [--seedvr FILE] [--limit-pixels N]
@@ -37,7 +37,8 @@ extension Automation {
   /// publishes it, or one `--kandinsky-video-check --make-8bit` wrote, only read; the models
   /// folders are refused. `--input-clip FILE` first puts `--frames` frames of FILE (from `--start`,
   /// at `--source-size` when given) into the project as a clip of its own, and upscales that: the
-  /// project must be a scratch one, named `kvsr-…`, which is deleted when the check ends.
+  /// project must be a scratch one, named `kvsr-…` or `h3-upscale-…`, which is deleted when the check
+  /// ends.
   /// `--recheck-sizes` then checks that the result's exact size goes on (it's off the 64-pixel grid
   /// at ×2.25): History records it, a Fast upscale of it starts from it, and a timeline starting
   /// with it takes it and exports at it.
@@ -48,6 +49,9 @@ extension Automation {
   /// both weights:
   ///
   ///   Atelier --upscale-check --kandinsky-vsr-states DIR [--quit]
+  ///
+  /// H3's flags are at the top of `AutomationH3Upscale.swift`. `--cancel-at PERCENT` stops the
+  /// upscale once it's that far along, and checks how soon it ends and that it saved nothing.
   static func upscaleCheck(_ model: CreateModel) {
     let args = CommandLine.arguments
     func value(_ name: String) -> String? {
@@ -63,19 +67,10 @@ extension Automation {
       @MainActor func finish() {
         if args.contains("--quit") { AppLifecycle.quit() }
       }
-      /// Finishes, first deleting the scratch project: the one `--project` names, when that name
-      /// starts with `kis-` or `kvsr-` (so a mistyped `--project` can't take a real one), closed first, with
-      /// its sidecars and media folder (as `AutomationRemote.removeScratchFiles`).
+      /// Finishes, first deleting the scratch project: the one `--project` names, when that's a
+      /// scratch name (`isScratchProject`, so a mistyped `--project` can't take a real one).
       @MainActor func finishRemovingScratch() async {
-        if let index = args.firstIndex(of: "--project"), index + 1 < args.count,
-          args[index + 1].hasPrefix("kis-") || args[index + 1].hasPrefix("kvsr-")
-        {
-          let name = args[index + 1]
-          if model.history.project.name == name { await model.history.project.close() }
-          let file = HistoryStore.url(for: name)
-          for suffix in ["", "-wal", "-shm", Media.suffix] { try? FileManager.default.removeItem(atPath: file.path + suffix) }
-          log("removed the scratch project \(name)")
-        }
+        if let name = value("--project") { await removeScratchProject(name, model: model, log: log) }
         finish()
       }
       // Needs no models or project: the files are laid out in the folder named.
@@ -119,6 +114,13 @@ extension Automation {
         log("FAIL --method kandinskyVSR needs --kandinsky-vsr-folder DIR (the files are never read from the models folder here)")
         return finish()
       }
+      if value("--method") == ClipUpscale.Method.h3.rawValue || args.contains("--h3-download") || value("--h3-upscaler-folder") != nil {
+        guard await prepareH3Upscaler(model, value: value, log: log) else { return finish() }
+        if args.contains("--h3-download") {
+          await h3DownloadCheck(stopsOnce: args.contains("--stop-once"), log: log)
+          return await finishRemovingScratch()
+        }
+      }
       // A large project can still be reading in.
       for _ in 0..<300 where model.history.items.isEmpty {
         try? await Task.sleep(for: .milliseconds(100))
@@ -126,15 +128,15 @@ extension Automation {
       // `--input-clip FILE`: a clip of the file's frames, saved into the scratch project.
       var inputClip: HistoryItem?
       if let input = value("--input-clip") {
-        guard model.history.project.name.hasPrefix("kvsr-") else {
-          log("FAIL --input-clip writes a clip into the project: name a scratch one kvsr-… with --project")
+        guard isScratchProject(model.history.project.name) else {
+          log("FAIL --input-clip writes a clip into the project: name a scratch one kvsr-… or h3-upscale-… with --project")
           return finish()
         }
         let count = value("--frames").flatMap(Int.init) ?? 33
         let start = value("--start").flatMap(Int.init) ?? 0
         let size = value("--source-size").map { $0.split(separator: "x").compactMap { Int($0) } }
         do {
-          let item = try await saveInputClip(input, model: model, start: start, count: count, size: size)
+          let item = try await saveInputClip(input, model: model, start: start, count: count, size: size, withSound: value("--method") == ClipUpscale.Method.h3.rawValue)
           inputClip = item
           log("clip \(item.tensorId): \(item.clip?.frames.count ?? 0) frames of \(input) from \(start) at \(item.sidecar.width)x\(item.sidecar.height)")
         } catch {
@@ -206,14 +208,14 @@ extension Automation {
             let suffix = (weight.map { "-\($0.rawValue)" } ?? "") + (scale == 2 ? "" : "-\(ClipUpscale.fileLabel(scale))")
             let upscaleURL = URL(fileURLWithPath: directory).appending(path: "upscale-\(method.rawValue)\(suffix).png")
             let shot = AutomationWindows.snapshot(
-              UpscaleSheet(item: item).environment(model), size: CGSize(width: 500, height: 470), to: upscaleURL)
+              UpscaleSheet(item: item).environment(model), size: CGSize(width: 500, height: 610), to: upscaleURL)
             log("\(shot ? "PASS" : "FAIL") \(upscaleURL.path)")
             let exportURL = URL(fileURLWithPath: directory).appending(path: "export-\(method.rawValue)\(suffix).png")
             let exportShot = AutomationWindows.snapshot(
               VideoExportSheet(
                 width: item.sidecar.width, height: item.sidecar.height, frameCount: item.clip?.frames.count ?? 0
               ) { _ in }.environment(model),
-              size: CGSize(width: 500, height: 550), to: exportURL)
+              size: CGSize(width: 500, height: 670), to: exportURL)
             log("\(exportShot ? "PASS" : "FAIL") \(exportURL.path)")
           }
         }
@@ -310,6 +312,7 @@ extension Automation {
       log(
         "source \(source.tensorId): \(clip.frames.count) frames, \(source.sidecar.width)x\(source.sidecar.height), \(source.sidecar.model)"
       )
+      let h3 = h3Settings(value: value)
       if let problem = ClipUpscale.problem(
         width: source.sidecar.width, height: source.sidecar.height, scale: scale, method: method,
         variant: variant, weights: weights, seedVR2Model: seedVR2Model)
@@ -323,6 +326,7 @@ extension Automation {
         case .recaVSR: "ReCaVSR \(weights.title)"
         case .kandinskyVSR: "Kandinsky VSR \(weights.title)"
         case .seedVR2: seedVR2Model
+        case .h3: h3.settings.label
         case .system: "Apple Super Resolution"
         }
       log("upscaling \(ClipUpscale.label(scale)) with \(methodName)")
@@ -331,7 +335,11 @@ extension Automation {
       let frameLimit = value("--frames").flatMap(Int.init)
       await model.upscale(
         source, method: method, scale: scale, variant: variant, weights: weights, seedVR2Model: seedVR2Model,
-        frameLimit: frameLimit)
+        h3: h3.settings, frameLimit: frameLimit)
+      let cancelAt = value("--cancel-at").flatMap(Int.init)
+      let itemsBefore = model.history.items.count
+      var stopped: Date?
+      var lastTenth = -1
       var lastPhase = ""
       // What the Queue's progress counted: the largest total and the steps seen.
       var totalSteps = 0
@@ -347,10 +355,26 @@ extension Automation {
         if model.totalSteps > 0 {
           totalSteps = max(totalSteps, model.totalSteps)
           stepsSeen.insert(model.step)
+          let percent = model.step * 100 / model.totalSteps
+          if percent / 10 > lastTenth {
+            lastTenth = percent / 10
+            log("\(percent)%, \(memoryNote)")
+          }
+          if let cancelAt, stopped == nil, percent >= cancelAt {
+            stopped = Date()
+            model.cancel()
+          }
         }
         try? await Task.sleep(for: .milliseconds(100))
       }
       let seconds = Date().timeIntervalSince(upscaleStarted)
+      log(memoryNote)
+      if let stopped {
+        let wait = Date().timeIntervalSince(stopped)
+        let ok = model.queue.recent.first?.status == .cancelled && model.history.items.count == itemsBefore
+        log("\(ok && wait < 10 ? "PASS" : "FAIL") stopped \(String(format: "%.1f", wait))s after Stop: \(model.queue.recent.first.map { "\($0.status)" } ?? "no job"), nothing saved: \(model.history.items.count == itemsBefore)")
+        return await finishRemovingScratch()
+      }
       guard let job = model.queue.recent.first, case .finished(let tensorId) = job.status,
         let result = model.history.item(tensorId: tensorId), let out = result.clip
       else {
@@ -376,6 +400,10 @@ extension Automation {
           result.tensorId, out.frames.count, expected.width, expected.height, seconds,
           seconds / Double(max(out.frames.count, 1)), out.audioId == nil ? "none" : "kept",
           result.sidecar.model))
+      if method == .h3, frameLimit == nil || frameLimit == clip.frames.count {
+        let same = await sameSound(source, result, in: model.history) && out.framesPerSecond == clip.framesPerSecond
+        log("\(same ? "PASS" : "FAIL") its sound and \(out.framesPerSecond) frames a second are the source's")
+      }
       // Kandinsky VSR's progress is its work units (`KandinskyVSRUpscaler.work`).
       if method == .kandinskyVSR, let kandinskyScale = ClipUpscale.kandinskyScale(scale) {
         let units = KandinskyVSRUpscaler.work(
@@ -458,7 +486,7 @@ extension Automation {
   /// `--method none` exports as it is, as Export Video… does without upscaling. `--input FILE`
   /// upscales a video file as dropping it on the canvas does, with no timeline needed.
   ///
-  ///   Atelier --timeline-export-check --project NAME [--method none|system|flashVSR|recaVSR|kandinskyVSR|seedVR2] [--scale 4|max]
+  ///   Atelier --timeline-export-check --project NAME [--method none|system|flashVSR|recaVSR|kandinskyVSR|h3|seedVR2] [--scale 4|max]
   ///           [--variant turbo|base] [--weights full|eightBit] [--seedvr FILE] [--clip ID] [--input FILE] [--crossfade N] [--trim N]
   ///           [--kandinsky-vsr-folder DIR] [--cancel-at PERCENT] --export DIR [--quit]
   ///
@@ -480,6 +508,12 @@ extension Automation {
       @MainActor func finish() {
         if args.contains("--quit") { AppLifecycle.quit() }
       }
+      @MainActor func finishRemovingScratch() async {
+        if value("--scratch-timeline") != nil, let name = value("--project") {
+          await removeScratchProject(name, model: model, log: log)
+        }
+        finish()
+      }
       while !model.history.isLoaded || model.models.isEmpty || model.isBusy {
         try? await Task.sleep(for: .milliseconds(100))
       }
@@ -492,6 +526,10 @@ extension Automation {
         log("FAIL --method kandinskyVSR needs --kandinsky-vsr-folder DIR (the files are never read from the models folder here)")
         return finish()
       }
+      if value("--method") == ClipUpscale.Method.h3.rawValue {
+        guard await prepareH3Upscaler(model, value: value, log: log) else { return finish() }
+      }
+      let h3 = h3Settings(value: value)
       let factor = value("--scale").flatMap { $0 == "max" ? ClipUpscale.maxFactor : Double($0) }
       if let input = value("--input"), let directory = value("--export") {
         // A file as the canvas takes it when dropped: its name and frames, then the Queue.
@@ -505,7 +543,8 @@ extension Automation {
             variant: value("--variant").flatMap(FlashVSRFiles.Variant.init(rawValue:)) ?? .turbo,
             weights: value("--weights").flatMap(ReCaVSRFiles.Weights.init(rawValue:)) ?? .full,
             fractionalScale: split.fractionalScale,
-            seedVR2Model: value("--seedvr") ?? ImageUpscale.seedVR2Models(in: model.modelFiles).first?.file ?? "")
+            seedVR2Model: value("--seedvr") ?? ImageUpscale.seedVR2Models(in: model.modelFiles).first?.file ?? "",
+        h3: h3.settings, h3ModelBytes: h3.bytes)
           log("file: \(composition.frameCount) frames at \(composition.width)x\(composition.height), \(composition.framesPerSecond) fps")
           if let problem = ClipUpscale.problem(
             width: composition.width, height: composition.height, scale: upscale.factor,
@@ -527,14 +566,30 @@ extension Automation {
             log("FAIL \(model.queue.recent.first.map { "\($0.status)" } ?? "no job") \(model.errorMessage ?? "")")
             return finish()
           }
-          log(String(format: "PASS exported %@ in %.1fs", url.path, Date().timeIntervalSince(exportStarted)))
+          let size = upscale.outputSize(width: composition.width, height: composition.height)
+          await checkExport(url, of: composition, size: size, log: log)
+          log(String(format: "PASS exported %@ in %.1fs, %@", url.path, Date().timeIntervalSince(exportStarted), memoryNote))
         } catch {
           log("FAIL \(error as NSError)")
         }
         return finish()
       }
       let clip = value("--clip").flatMap(Int64.init).flatMap(model.history.item(tensorId:))
-      guard var timeline = model.timelines.timelines.first, let directory = value("--export") else {
+      var scratch: (Timeline, TimelineComposition)?
+      if let input = value("--scratch-timeline") {
+        guard isScratchProject(model.history.project.name) else {
+          log("FAIL --scratch-timeline writes clips into the project: name a scratch one h3-upscale-… with --project")
+          return finish()
+        }
+        do {
+          scratch = try await scratchTimeline(
+            input, model: model, size: value("--source-size").map { $0.split(separator: "x").compactMap { Int($0) } })
+        } catch {
+          log("FAIL --scratch-timeline: \(error.localizedDescription)")
+          return await finishRemovingScratch()
+        }
+      }
+      guard var timeline = scratch?.0 ?? model.timelines.timelines.first, let directory = value("--export") else {
         log("FAIL no timeline in \(model.history.project.name), or no --export")
         return finish()
       }
@@ -566,14 +621,17 @@ extension Automation {
         variant: value("--variant").flatMap(FlashVSRFiles.Variant.init(rawValue:)) ?? .turbo,
         weights: value("--weights").flatMap(ReCaVSRFiles.Weights.init(rawValue:)) ?? .full,
         fractionalScale: split.fractionalScale,
-        seedVR2Model: value("--seedvr") ?? ImageUpscale.seedVR2Models(in: model.modelFiles).first?.file ?? "")
+        seedVR2Model: value("--seedvr") ?? ImageUpscale.seedVR2Models(in: model.modelFiles).first?.file ?? "",
+        h3: h3.settings, h3ModelBytes: h3.bytes)
       do {
         var files: [URL] = []
-        for segment in layout.segments {
+        for segment in layout.segments where scratch == nil {
           files.append(try await model.history.videoFile(for: segment.item))
         }
         let composition: TimelineComposition
-        if let clip, value("--trim") == nil {
+        if let scratch {
+          composition = scratch.1
+        } else if let clip, value("--trim") == nil {
           composition = try await TimelineComposition.make(clip: clip, history: model.history)
         } else if let made = try await TimelineComposition.make(layout, files: files) {
           composition = made
@@ -603,15 +661,17 @@ extension Automation {
         log("queued: \(model.queue.running.map { _ in "running" } ?? "waiting"), \(model.queue.waiting.count) waiting")
         var lastTenth = -1
         var cancelled = false
+        var stopped = Date()
         while !model.queue.isEmpty {
           if model.queue.running?.export != nil, model.totalSteps > 0 {
             let tenth = model.step * 10 / model.totalSteps
             if tenth > lastTenth {
               lastTenth = tenth
-              log("\(tenth * 10)% (status bar: \(model.phase))")
+              log("\(tenth * 10)% (status bar: \(model.phase)), \(memoryNote)")
             }
             if let cancelAt = value("--cancel-at").flatMap(Int.init), !cancelled, tenth * 10 >= cancelAt {
               cancelled = true
+              stopped = Date()
               model.cancel()
             }
           }
@@ -621,16 +681,17 @@ extension Automation {
           let status = model.queue.recent.first?.status
           log(
             status == .cancelled && !FileManager.default.fileExists(atPath: url.path)
-              ? "PASS cancelling stopped the export and wrote nothing"
+              ? "PASS cancelling stopped the export in \(String(format: "%.1f", Date().timeIntervalSince(stopped)))s and wrote nothing"
               : "FAIL after cancelling: \(status.map { "\($0)" } ?? "no job")")
-          return finish()
+          return await finishRemovingScratch()
         }
         guard let job = model.queue.recent.first, case .exported(let written) = job.status,
           written == url
         else {
           log("FAIL \(model.queue.recent.first.map { "\($0.status)" } ?? "no job") \(model.errorMessage ?? "")")
-          return finish()
+          return await finishRemovingScratch()
         }
+        await checkExport(url, of: composition, size: size, log: log)
         log(
           String(
             format: "PASS exported %@ in %.1fs, recent row: %@, took %@", url.path,
@@ -639,7 +700,7 @@ extension Automation {
       } catch {
         log("FAIL \(error as NSError)")
       }
-      finish()
+      await finishRemovingScratch()
     }
   }
 }
@@ -822,7 +883,7 @@ extension Automation {
   /// the open project as a clip of its own, made with the selected model's settings, for checks
   /// that upscale a clip: an imported video isn't one (`HistoryItem.notUpscaled`).
   @MainActor static func saveInputClip(
-    _ input: String, model: CreateModel, start: Int, count: Int, size: [Int]?
+    _ input: String, model: CreateModel, start: Int, count: Int, size: [Int]?, withSound: Bool = false
   ) async throws -> HistoryItem {
     let (images, fps) = try await Task.detached {
       try readVideoFrames(input, start: start, limit: count, size: size)
@@ -837,6 +898,10 @@ extension Automation {
       model: file, prompt: "a clip for an upscale check", negativePrompt: "", seed: 7, configuration: configuration)
     var output = GenerationEngine.Output(frames: tensors)
     output.framesPerSecond = fps
+    if withSound {
+      output.audioSampleRate = RemoteModelTraits.audioSampleRate(of: file)
+      output.audio = tone(seconds: Double(count) / fps, rate: output.audioSampleRate)
+    }
     return try await model.history.save(output, request: request, startedAt: Date(), finishedAt: Date())
   }
 

@@ -691,6 +691,8 @@ final class CreateModel {
   private(set) var runStartedAt: Date?
   /// The first sampling step seen and when, and when the latest one arrived, for the estimate.
   private var samplingStart: (date: Date, step: Int)?
+  /// What an H3 upscale was estimated to take, for its time left (`H3VideoUpscaler.remaining`).
+  private var expectedRun: (job: UUID, seconds: TimeInterval)?
   private var lastStepAt: Date?
   /// Each running local job's phase timings, as its progress arrives (see `GenerationTimings`).
   private var timingRecorders: [UUID: GenerationTimingRecorder] = [:]
@@ -3570,6 +3572,10 @@ final class CreateModel {
       run.previewFrames = frames
       run.step = step
       run.totalSteps = total
+    case .upscaling(let message, let step, let total):
+      run.message = message
+      run.step = step
+      run.totalSteps = total
     case .state(let state):
       run.message = Self.describe(state)
       run.transfer = Self.transfer(in: state)
@@ -4043,6 +4049,7 @@ final class CreateModel {
   /// Runs an export job, its progress in the status bar like a generation's.
   private func run(_ export: TimelineExportJob, job: JobQueue.Job) {
     beginRun(job, message: "Exporting “\(export.title)” upscaled…", totalSteps: 1_000)
+    if export.upscale.method == .h3 { expectedRun = (job.id, export.estimatedSeconds) }
     let backend = backend(for: job.target)
     let task = Task {
       var status = JobQueue.Job.Status.cancelled
@@ -4051,6 +4058,7 @@ final class CreateModel {
           Task { @MainActor in
             self.remoteRuns[job.id]?.step = Int(fraction * 1_000)
             guard job.id == self.foregroundJobID, self.phase != .cancelling else { return }
+            if Int(fraction * 1_000) != self.step { self.lastStepAt = Date() }
             self.step = Int(fraction * 1_000)
             self.syncBackgroundTask()
           }
@@ -4071,18 +4079,18 @@ final class CreateModel {
   }
 
   /// Queues upscaling `item`, a clip, `scale` times with `method` (FlashVSR+ as `variant`, ReCaVSR
-  /// and Kandinsky VSR with `weights`, SeedVR2 with `seedVR2Model`; ×2.25 only for Kandinsky
-  /// VSR). The result is a new clip after it, with its model, prompt, seed and settings at the
+  /// and Kandinsky VSR with `weights`, SeedVR2 with `seedVR2Model`, H3 with `h3`; ×2.25 only for
+  /// Kandinsky VSR). The result is a new clip after it, with its model, prompt, seed and settings at the
   /// new size.
   func upscale(
     _ item: HistoryItem, method: ClipUpscale.Method, scale: Double,
     variant: FlashVSRFiles.Variant = .turbo, weights: ReCaVSRFiles.Weights = .full, seedVR2Model: String = "",
-    frameLimit: Int? = nil
+    h3: H3UpscaleSettings = H3UpscaleSettings(), frameLimit: Int? = nil
   ) async {
     let target = runTarget
     guard let request = await clipUpscaleRequest(
       item, method: method, scale: scale, variant: variant, weights: weights, seedVR2Model: seedVR2Model,
-      frameLimit: frameLimit, target: target)
+      h3: h3, frameLimit: frameLimit, target: target)
     else { return }
     statusNote = nil
     queue.append([request], currentTensorId: history.currentTensorId, target: target, project: history.project.name)
@@ -4094,7 +4102,8 @@ final class CreateModel {
   /// start from.
   func clipUpscaleRequest(
     _ item: HistoryItem, method: ClipUpscale.Method, scale: Double, variant: FlashVSRFiles.Variant = .turbo,
-    weights: ReCaVSRFiles.Weights = .full, seedVR2Model: String = "", frameLimit: Int? = nil, target: JobTarget
+    weights: ReCaVSRFiles.Weights = .full, seedVR2Model: String = "", h3: H3UpscaleSettings = H3UpscaleSettings(),
+    frameLimit: Int? = nil, target: JobTarget
   ) async -> GenerationEngine.Request? {
     guard item.isVideo else { return nil }
     let sidecar = item.sidecar
@@ -4123,7 +4132,7 @@ final class CreateModel {
       method: method, scale: split.scale, sourceTensorId: item.tensorId, frameLimit: frameLimit,
       variant: method == .flashVSR ? variant : nil,
       weights: method == .recaVSR || method == .kandinskyVSR ? weights : nil, fractionalScale: split.fractionalScale,
-      seedVR2Model: method == .seedVR2 ? seedVR2Model : nil)
+      seedVR2Model: method == .seedVR2 ? seedVR2Model : nil, h3: method == .h3 ? h3 : nil)
     return request
   }
 
@@ -4644,6 +4653,23 @@ final class CreateModel {
     }
     if let remote, let cachedClip {
       output = try await remote.upscale(request, frames: [], sourceClip: cachedClip, job: job.id, progress: progress)
+    } else if upscale.method == .h3 {
+      guard backend is GenerationEngine else {
+        throw ImageUpscaleError(message: "H3 upscaling runs on this device. Choose it in Run on.")
+      }
+      let count = min(upscale.frameLimit ?? .max, clip.frames.count)
+      let ids = clip.frames
+      let size = Self.clipSize(of: source)
+      let made = (width: Int(request.configuration.width), height: Int(request.configuration.height))
+      let h3 = upscale.h3 ?? H3UpscaleSettings(secondPass: .off)
+      expectedRun = (
+        job.id,
+        H3VideoUpscaler.estimatedSeconds(
+          width: size.width, height: size.height, size: made, frames: count, settings: h3,
+          modelBytes: H3UpscaleModelList.shared.models.first { $0.file == h3.model }?.bytes ?? 0))
+      output = try await engine.upscaleClipWithH3(
+        request, count: count, width: size.width, height: size.height,
+        read: { index in await project.read { $0.clipFrame(tensorId: ids[index]) } }, progress: progress)
     } else {
       setRunMessage("Reading \(clip.frames.count) frames…", job)
       var frames = await history.frames(of: source, in: project)
@@ -4810,6 +4836,12 @@ final class CreateModel {
 
   /// Seconds left in sampling, from the pace of the steps so far; nil until two steps are in.
   func estimatedRemaining(at now: Date) -> TimeInterval? {
+    if let expectedRun, expectedRun.job == foregroundJobID, let runStartedAt, totalSteps > 0 {
+      let reported = lastStepAt ?? runStartedAt
+      return H3VideoUpscaler.remaining(
+        expected: expectedRun.seconds, fraction: Double(step) / Double(totalSteps), elapsed: reported.timeIntervalSince(runStartedAt),
+        sinceProgress: now.timeIntervalSince(reported))
+    }
     guard let samplingStart, let lastStepAt, step > samplingStart.step else { return nil }
     // A sampling step is reported as it starts (MGK's `.generating`, from the engine's
     // `feedback(.sampling(step))` at the top of each sampler iteration), so step n of n still has
@@ -5168,6 +5200,9 @@ final class CreateModel {
       livePreview = first
       livePreviewFrames = frames
       if canvasFollowsRun, showsOnCanvas { coverCanvas(with: first) }
+      noteStep(step, of: total)
+    case .upscaling(let message, let step, let total):
+      phase = .running(message)
       noteStep(step, of: total)
     case .state(let state):
       switch state {

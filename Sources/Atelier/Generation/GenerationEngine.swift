@@ -142,6 +142,8 @@ actor GenerationEngine {
     case preview(CGImage, step: Int, totalSteps: Int)
     /// A video run's preview: one image per latent frame, played as a flip-book.
     case previewFrames([CGImage], step: Int, totalSteps: Int)
+    /// H3's upscale: what it's doing, and how far the whole job is.
+    case upscaling(String, step: Int, totalSteps: Int)
   }
 
   private var pipeline: MediaGenerationPipeline?
@@ -981,6 +983,74 @@ actor GenerationEngine {
         ) { tensors.append($0) }
         return Output(frames: tensors)
       }
+    case .h3:
+      // Its frames are read one at a time, and never sent from another device (`upscaleClipWithH3`).
+      throw MediaGenerationKitError.generationFailed("H3 upscaling runs on the device that has the video.")
+    }
+  }
+
+  /// Upscales a clip with H3 as `request.upscale` says, from `width`×`height` to the
+  /// `request.configuration`'s size. `read` gives a frame of the clip, whenever it's needed, so
+  /// neither the clip nor its result is ever held whole: the frames made are in a file.
+  func upscaleClipWithH3(
+    _ request: Request, count: Int, width: Int, height: Int, read: @escaping H3ClipFrames.Read,
+    progress: @escaping @Sendable (Progress) -> Void
+  ) async throws -> Output {
+    await waitForTurn()
+    defer { endTurn() }
+    try Task.checkCancellation()
+    progress(.state(.preparing))
+    let size = (width: Int(request.configuration.width), height: Int(request.configuration.height))
+    let upscaler = H3VideoUpscaler(
+      width: width, height: height, size: size, settings: request.upscale?.h3 ?? H3UpscaleSettings(secondPass: .off),
+      seed: request.seed)
+    if let failure = upscaler.job.problem() { throw H3VideoUpscaler.worded(failure) }
+    let frames = try H3ClipFrames(count: count, size: size, read: read)
+    let shots = try await H3ClipFrames.shots(count: count, read: read)
+    let parts = 1000
+    try await upscaleWithH3(upscaler, shots: shots, frames: frames) { update in
+      progress(.upscaling(H3VideoUpscaler.title(update.phase), step: Int(update.fraction * Double(parts)), totalSteps: parts))
+    }
+    return Output(frames: OutputFrames(frames.output))
+  }
+
+  /// Runs H3's upscaler in the engine's turn. MGK makes the engine from a model: the second pass's,
+  /// or without one any installed model, of which nothing is loaded.
+  private func upscaleWithH3(
+    _ upscaler: H3VideoUpscaler, shots: [Range<Int>], frames: H3FrameStream,
+    progress: @escaping @Sendable (MiniMaxH3VideoUpscale.Progress) -> Void
+  ) async throws {
+    let job = upscaler.job
+    if let failure = job.problem() { throw H3VideoUpscaler.worded(failure) }
+    var engineModel = pipeline?.model
+    if case .subtle(let file) = job.secondPass { engineModel = file }
+    if engineModel == nil { engineModel = await downloadedModels().first?.file }
+    guard let engineModel else {
+      throw MediaGenerationKitError.generationFailed("Add a model to the models folder first; H3 upscaling needs the engine it starts.")
+    }
+    await applyPerformanceSettings(using: try await pipeline(for: engineModel))
+    guard let generator = Self.engineResources()?.generator else {
+      throw H3VideoUpscaler.worded(MiniMaxH3VideoUpscale.Failure.generationFailed)
+    }
+    ModelRewriteGuard.refuseRewritesInScriptedRun(generator.filesRewritten(by: job))
+    try await checkModelFiles(job.filesOpened())
+    nonisolated(unsafe) let engine = generator
+    try await onEngineQueueCancellable { cancellation in
+      do {
+        try engine.upscaleVideo(
+          job, shots: shots, frame: frames.frame, sourceFrame: frames.sourceFrame,
+          cancellation: { stop in
+            nonisolated(unsafe) let stop = stop
+            cancellation.set { stop() }
+          },
+          progress: { update in
+            progress(update)
+            return !cancellation.isCancelled
+          },
+          output: frames.write)
+      } catch {
+        throw H3VideoUpscaler.worded(error)
+      }
     }
   }
 
@@ -1001,6 +1071,17 @@ actor GenerationEngine {
         try await self.onEngineQueue { shouldContinue in
           try composition.writeStreamed(
             to: url, codec: codec, upscale: upscale, shouldContinue: shouldContinue, progress: progress)
+        }
+      case .h3:
+        let size = upscale.outputSize(width: composition.width, height: composition.height)
+        let upscaler = H3VideoUpscaler(
+          width: composition.width, height: composition.height, size: size, settings: upscale.h3,
+          // An export has no seed of its own: the same export makes the same frames.
+          seed: 0)
+        if let failure = upscaler.job.problem() { throw H3VideoUpscaler.worded(failure) }
+        let shots = try await composition.shots()
+        try await composition.writeWithH3(to: url, codec: codec, size: size) { frames in
+          try await self.upscaleWithH3(upscaler, shots: shots, frames: frames) { progress($0.fraction) }
         }
       }
     }
@@ -1053,6 +1134,14 @@ actor GenerationEngine {
   private func onEngineQueue<T: Sendable>(
     _ work: @escaping @Sendable (_ shouldContinue: @escaping () -> Bool) throws -> T
   ) async throws -> T {
+    try await onEngineQueueCancellable { cancellation in try work { !cancellation.isCancelled } }
+  }
+
+  /// `onEngineQueue` for work that hands the engine's own way to stop to `EngineCancellation.set`,
+  /// so a step stops midway.
+  private func onEngineQueueCancellable<T: Sendable>(
+    _ work: @escaping @Sendable (_ cancellation: EngineCancellation) throws -> T
+  ) async throws -> T {
     if var dictionary = Self.engineWorkspace()?.dictionary {
       for key in ["total_weights_cache", "keep_model_in_memory"] {
         let value = dictionary[key, Int.self]
@@ -1068,8 +1157,9 @@ actor GenerationEngine {
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         queue.async {
+          defer { cancellation.finish() }
           do {
-            continuation.resume(returning: try work { !cancellation.isCancelled })
+            continuation.resume(returning: try work(cancellation))
           } catch {
             continuation.resume(throwing: error)
           }

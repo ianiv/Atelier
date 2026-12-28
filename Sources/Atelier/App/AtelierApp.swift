@@ -330,6 +330,9 @@ struct AboutSettingsView: View {
         detail: "The Kandinsky video upscaler, its KVAE video autoencoder, latent upscalers and weights. Kandinsky Lab, MIT.",
         url: "https://github.com/kandinskylab/kandinsky-video-sr"),
       Credit(
+        name: "MiniMax H3 latent upscaler", detail: "The H3 video upscaler's network and its weights. LBH-123-AI, MIT and Apache-2.0.",
+        url: "https://huggingface.co/LBH-123-AI/Minimax_h3_latent_Upscaler"),
+      Credit(
         name: "FLUX.1 autoencoder", detail: "Kandinsky ImageSR's image encoder and decoder. Black Forest Labs, Apache-2.0.",
         url: "https://huggingface.co/black-forest-labs/FLUX.1-schnell"),
       Credit(

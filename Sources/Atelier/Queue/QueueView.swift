@@ -414,6 +414,7 @@ struct ExportQueueRow: View {
       case .recaVSR: "ReCaVSR \(upscale.weights.title)"
       case .kandinskyVSR: "Kandinsky VSR \(upscale.weights.title)"
       case .seedVR2: ImageUpscale.seedVR2Models(in: [upscale.seedVR2Model]).first?.name ?? "SeedVR2"
+      case .h3: upscale.h3.label
       case .system: "Apple Super Resolution"
       }
     HStack(spacing: 10) {
