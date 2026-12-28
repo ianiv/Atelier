@@ -136,7 +136,7 @@ final nonisolated class CompiledPipelines: Sendable {
     archiver.use(archives, part)
   }
 
-  /// Once per launch: a folder that can't be written fails after every run.
+  /// Once per launch: a folder that can't be written fails again after each run that compiles more.
   private func logFailure(in folder: PipelineArchiveFolder) {
     let isFirst = state.withLock { state in
       defer { state.hasLoggedFailure = true }
