@@ -8,6 +8,7 @@ import Testing
 /// with a stand-in for ccv, which needs a GPU to read and write pipelines.
 @Suite(.tags(.smoke)) struct CompiledPipelinesTests {
   private let folder: PipelineArchiveFolder
+  private let queue = DispatchQueue(label: "CompiledPipelinesTests")
 
   init() {
     folder = PipelineArchiveFolder(
@@ -135,6 +136,8 @@ import Testing
       var part: URL?
       var opened: [URL] = []
       var writes = 0
+      /// As with a full disk: a write leaves part of a file.
+      var failsWriting = false
     }
 
     let state = Mutex(State())
@@ -161,12 +164,22 @@ import Testing
         write: {
           self.state.withLock { state in
             state.writes += 1
+            if state.failsWriting, let part = state.part {
+              try? Data("cut sh".utf8).write(to: part)
+              return nil
+            }
             guard let part = state.part, (try? Data("\(state.unsaved) of \(state.compiled)".utf8).write(to: part)) != nil else { return nil }
             defer { state.unsaved = 0 }
             return state.unsaved
           }
         })
     }
+  }
+
+  /// Saves as at a run's end, and waits for it.
+  private func saveNew(_ pipelines: CompiledPipelines) {
+    pipelines.saveNew()
+    queue.sync {}
   }
 
   private func texts() throws -> [String] {
@@ -214,15 +227,50 @@ import Testing
       remove()
     }
     let ccv = FakeArchiver()
-    let pipelines = CompiledPipelines(folder: folder, archiver: ccv.archiver)
+    let pipelines = CompiledPipelines(folder: folder, archiver: ccv.archiver, queue: queue)
     await pipelines.open()
     #expect(folder.makeWritable())
     try manager.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.folder.path)
     ccv.compile(20)
-    pipelines.saveBeforeQuitting()
-    #expect(folder.archives().isEmpty)
+    saveNew(pipelines)
+    // ccv isn't asked to write where it can't.
+    #expect(ccv.writes == 0)
     try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.folder.path)
-    // Nothing new has to be compiled for it.
+    ccv.compile(1)
+    saveNew(pipelines)
+    #expect(try texts() == ["21 of 21"])
+  }
+
+  @Test func aFailedWriteLeavesNoFileAndWaitsForMoreToSave() async throws {
+    defer { remove() }
+    let ccv = FakeArchiver()
+    let pipelines = CompiledPipelines(folder: folder, archiver: ccv.archiver, queue: queue)
+    await pipelines.open()
+    ccv.state.withLock { $0.failsWriting = true }
+    ccv.compile(20)
+    saveNew(pipelines)
+    #expect(ccv.writes == 1)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.folder.path).isEmpty)
+    // Runs that compile nothing don't try again, even once it would work.
+    ccv.state.withLock { $0.failsWriting = false }
+    saveNew(pipelines)
+    #expect(ccv.writes == 1)
+    // One more is enough, and everything is saved.
+    ccv.compile(1)
+    saveNew(pipelines)
+    #expect(ccv.writes == 2)
+    #expect(try texts() == ["21 of 21"])
+  }
+
+  @Test func quittingTriesAFailedSaveAgain() async throws {
+    defer { remove() }
+    let ccv = FakeArchiver()
+    let pipelines = CompiledPipelines(folder: folder, archiver: ccv.archiver, queue: queue)
+    await pipelines.open()
+    ccv.state.withLock { $0.failsWriting = true }
+    ccv.compile(20)
+    saveNew(pipelines)
+    ccv.state.withLock { $0.failsWriting = false }
     pipelines.saveBeforeQuitting()
     #expect(try texts() == ["20 of 20"])
   }

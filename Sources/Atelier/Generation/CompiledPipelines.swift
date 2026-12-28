@@ -38,20 +38,26 @@ final nonisolated class CompiledPipelines: Sendable {
   private let folder: PipelineArchiveFolder?
   private let archiver: Archiver
   /// Everything below runs here: `DynamicGraph.binaryArtifacts` isn't safe to set from two threads.
-  private let queue = DispatchQueue(label: "Atelier.pipelines", qos: .utility)
+  private let queue: DispatchQueue
   private struct State {
     /// Where ccv writes next, named by `PipelineArchiveFolder.newPart`; nil until `open`.
     var part: URL?
     /// `Archiver.counts().compiled` as of the last save.
     var saved = 0
+    /// The same as of the last save that failed.
+    var failed: Int?
     var hasLoggedFailure = false
   }
 
   private let state = Mutex(State())
 
-  init(folder: PipelineArchiveFolder?, archiver: Archiver = .ccv) {
+  init(
+    folder: PipelineArchiveFolder?, archiver: Archiver = .ccv,
+    queue: DispatchQueue = DispatchQueue(label: "Atelier.pipelines", qos: .utility)
+  ) {
     self.folder = folder
     self.archiver = archiver
+    self.queue = queue
   }
 
   /// Has the engine read the kept pipelines, and collect the ones it compiles. Call it before the
@@ -76,7 +82,7 @@ final nonisolated class CompiledPipelines: Sendable {
   /// caller or the engine. Call it when a run ends.
   func saveNew() {
     guard folder != nil else { return }
-    queue.async { self.save() }
+    queue.async { self.save(isQuitting: false) }
   }
 
   /// Finishes a save under way before the app quits, and saves what was compiled since. A scripted
@@ -87,7 +93,7 @@ final nonisolated class CompiledPipelines: Sendable {
       if folder.isDiscardedAtQuit {
         try? FileManager.default.removeItem(at: folder.root)
       } else {
-        save()
+        save(isQuitting: true)
       }
       guard state.withLock({ $0.part }) != nil else { return }
       let counts = archiver.counts()
@@ -95,14 +101,18 @@ final nonisolated class CompiledPipelines: Sendable {
     }
   }
 
-  private func save() {
-    let (part, saved) = state.withLock { ($0.part, $0.saved) }
+  private func save(isQuitting: Bool) {
+    let (part, saved, failed) = state.withLock { ($0.part, $0.saved, $0.failed) }
     guard let folder, let part else { return }
     let compiled = archiver.counts().compiled
     guard compiled - saved >= Self.minimumToSave else { return }
+    // On a full disk every attempt writes the whole archive for nothing, so runs that compile
+    // nothing don't try again.
+    guard isQuitting || compiled != failed else { return }
     let start = Date()
     guard folder.makeWritable(), let written = archiver.write() else {
-      // Not counted as saved, so the next run's end tries again with these too.
+      // Not counted as saved: ccv still has them, and a later save takes them along.
+      state.withLock { $0.failed = compiled }
       try? FileManager.default.removeItem(at: part)
       logFailure(in: folder)
       return
@@ -110,6 +120,7 @@ final nonisolated class CompiledPipelines: Sendable {
     state.withLock { $0.saved = compiled }
     guard written > 0 else { return }
     guard let archive = folder.commit(part) else {
+      // ccv has let go of these, so they're lost, and compiled again in a later launch.
       try? FileManager.default.removeItem(at: part)
       logFailure(in: folder)
       return
