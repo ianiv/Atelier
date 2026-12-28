@@ -23,9 +23,18 @@ extension ModelLibrary {
   nonisolated static let addFolderKey = "addModelsFolder"
 
   /// Where new files go: the chosen folder while it can be reached, else the first folder.
-  var addFolder: URL {
-    let chosen = addFolderPath.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL }
-    return directories.first { $0.standardizedFileURL == chosen } ?? directory
+  var addFolder: URL { Self.addFolder(chosen: addFolderPath, among: directories) ?? directory }
+
+  private static func addFolder(chosen: String?, among directories: [URL]) -> URL? {
+    let chosen = chosen.map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL }
+    return directories.first { $0.standardizedFileURL == chosen }
+  }
+
+  /// `addFolder`, for code without the library.
+  static var folderForNewFiles: URL {
+    let directories = MediaGenerationEnvironment.default.externalUrls
+    return addFolder(chosen: UserDefaults.standard.string(forKey: addFolderKey), among: directories) ?? directories.first
+      ?? URL(fileURLWithPath: AppSettings.modelsDirectory, isDirectory: true)
   }
 
   /// Says so when the chosen folder is still a models folder but can't be reached (a drive

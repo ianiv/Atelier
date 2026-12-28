@@ -38,6 +38,8 @@ nonisolated struct H3UpscaleModel: Identifiable, Hashable, Sendable {
   /// The file's size with its `-tensordata`.
   var bytes: Int64
   var isHyperFlow: Bool
+  /// Its text encoder and VAE, those that no models folder has.
+  var missing: [String] = []
 
   var id: String { file }
 
@@ -57,17 +59,30 @@ nonisolated struct H3UpscaleModel: Identifiable, Hashable, Sendable {
     files.filter { ModelZoo.versionForModel($0) == .minimaxH3 && ModelZoo.specificationForModel($0) != nil }
   }
 
+  /// Why `file` can't run a second pass: files it needs aren't there. Nil when it can.
+  static func problem(_ file: String, in models: [H3UpscaleModel]) -> String? {
+    guard let model = models.first(where: { $0.file == file }), !model.missing.isEmpty else { return nil }
+    let one = model.missing.count == 1
+    return "\(model.name) needs \(model.missing.joined(separator: " and ")), which \(one ? "isn't" : "aren't") in the models folder. Download \(one ? "it" : "them") in Models, or choose another H3 Model or Second Pass Off."
+  }
+
+  /// What `file` weighs, for an estimate; 0 for none, or one that isn't there.
+  @concurrent static func bytes(of file: String?) async -> Int64 {
+    guard let file else { return 0 }
+    let path = ModelZoo.filePathForModelDownloaded(file)
+    return [path, path + "-tensordata"].reduce(0) { $0 + (H3UpscalerFiles.size(of: URL(fileURLWithPath: $1)) ?? 0) }
+  }
+
   @concurrent static func installed(in files: [String]) async -> [H3UpscaleModel] {
     var models: [H3UpscaleModel] = []
     for file in Self.files(in: files) {
-      let path = ModelZoo.filePathForModelDownloaded(file)
-      guard let size = H3UpscalerFiles.size(of: URL(fileURLWithPath: path)), size > 0,
-            let kind = MiniMaxH3VideoUpscale.kind(ofModel: file)
-      else { continue }
-      let weights = H3UpscalerFiles.size(of: URL(fileURLWithPath: path + "-tensordata")) ?? 0
+      let bytes = await bytes(of: file)
+      guard bytes > 0, let kind = MiniMaxH3VideoUpscale.kind(ofModel: file) else { continue }
       models.append(
         H3UpscaleModel(
-          file: file, name: ModelZoo.humanReadableNameForModel(file), bytes: size + weights, isHyperFlow: kind == .hyperFlow))
+          file: file, name: ModelZoo.humanReadableNameForModel(file), bytes: bytes, isHyperFlow: kind == .hyperFlow,
+          missing: [ModelZoo.textEncoderForModel(file), ModelZoo.autoencoderForModel(file)].compactMap(\.self)
+            .filter { !ModelZoo.isModelDownloaded($0) }))
     }
     return models.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
   }
@@ -82,9 +97,14 @@ final class H3UpscaleModelList {
   private(set) var models: [H3UpscaleModel] = []
   /// Whether the first look is done: until then an empty list doesn't mean there are none.
   private(set) var isLoaded = false
+  @ObservationIgnored private var looks = 0
 
   func refresh(_ files: [String]) async {
+    looks += 1
+    let look = looks
     let found = await H3UpscaleModel.installed(in: files)
+    // A later look knows better, whichever ends first.
+    guard look == looks else { return }
     models = found
     isLoaded = true
   }

@@ -936,9 +936,14 @@ final class HistoryStore {
       let value = await read.read(body)
       // A rename closes the project before another takes its place; a switch leaves it open.
       if read.isOpen { return read === project ? value : nil }
-      if isMoving { await withCheckedContinuation { moveWaiters.append($0) } }
+      await renameFinished()
     }
     return nil
+  }
+
+  /// Waits for a rename under way, whose project is closed while its files move.
+  func renameFinished() async {
+    if isMoving { await withCheckedContinuation { moveWaiters.append($0) } }
   }
 
   /// A step's moodboard images, clips and audio files, and which of the images have full-size copies

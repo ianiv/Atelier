@@ -300,6 +300,7 @@ nonisolated extension TimelineComposition {
     to url: URL, codec: VideoCodec, upscale: TimelineUpscale, on backend: RemoteBackend,
     progress: @escaping @Sendable (Double) -> Void
   ) async throws {
+    if upscale.method == .h3 { throw H3UpscalerFiles.Failure.notOnServers }
     let total = Double(max(frameCount, 1))
     var hashes: [String] = []
     let reader = try ComposedFrames(self)

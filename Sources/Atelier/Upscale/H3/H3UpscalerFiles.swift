@@ -9,13 +9,14 @@ import Foundation
 /// which H3 models share.
 nonisolated enum H3UpscalerFiles {
   enum Failure: LocalizedError, Equatable {
-    case missing, missingVAE, notOnThisDevice, wrongFile
+    case missing, missingVAE, notOnThisDevice, notOnServers, wrongFile
 
     var errorDescription: String? {
       switch self {
       case .missing: "Download the H3 upscaler to use it."
       case .missingVAE: "The H3 upscaler needs MiniMax H3's VAE, which isn't in the models folder. Click Download H3 Upscaler."
       case .notOnThisDevice: "The H3 upscaler runs on Macs only."
+      case .notOnServers: "H3 upscaling runs on this device. Choose it in Run on."
       case .wrongFile: "The file that arrived isn't the one published. Try again."
       }
     }
@@ -47,6 +48,7 @@ nonisolated enum H3UpscalerFiles {
   /// MiniMax H3's VAE, which every H3 video model in the catalog names.
   static let vaeName = "minimax_h3_vae_f16.ckpt"
   static let vaeBytes: Int64 = 5_511_926_272
+  static let vaeSHA256 = "d77c20bb0e092eb25e11d7b711f87293217350f129fa49010e9ee309f83ad14d"
 
   static var folder: URL {
     folderForChecks ?? URL(fileURLWithPath: AppSettings.modelsDirectory).appending(path: folderName)
@@ -76,6 +78,14 @@ nonisolated enum H3UpscalerFiles {
   static func remainingBytes(in folder: URL = folder, hasVAE: Bool) -> Int64 {
     (hasUpscaler(in: folder) || size(of: folder.appending(path: sourceName)) == sourceBytes ? 0 : sourceBytes)
       + (hasVAE ? 0 : vaeBytes)
+  }
+
+  /// What's missing, and what Download would fetch, off the main actor: a models folder can be on a
+  /// disk that takes seconds to wake.
+  @concurrent static func look() async -> (missing: Failure?, remaining: Int64) {
+    let folder = folder
+    let hasVAE = ModelZoo.isModelDownloaded(vaeName)
+    return (missing(in: folder, hasVAE: { hasVAE }), remainingBytes(in: folder, hasVAE: hasVAE))
   }
 
   /// Puts the converted upscaler in `folder`: `fetch` downloads the published file there unless a

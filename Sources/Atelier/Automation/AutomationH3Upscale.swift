@@ -32,7 +32,7 @@
       }
       requireScratch([folder], for: "--h3-upscaler-folder")
       H3UpscalerFiles.folderForChecks = URL(fileURLWithPath: folder, isDirectory: true)
-      H3UpscalerDownload.shared.refresh()
+      await H3UpscalerDownload.shared.refresh()
       await H3UpscaleModelList.shared.refresh(model.modelFiles)
       return true
     }
@@ -106,6 +106,11 @@
       log("\(before == after && before != nil ? "PASS" : "FAIL") a second download leaves it alone")
     }
 
+    /// The project file with its write-ahead log.
+    static func projectBytes(_ url: URL) -> Int64 {
+      ["", "-wal"].reduce(0) { $0 + (H3UpscalerFiles.size(of: URL(fileURLWithPath: url.path + $1)) ?? 0) }
+    }
+
     /// Two channels of a rising tone, `seconds` long, at `rate`.
     nonisolated static func tone(seconds: Double, rate: Int) -> Tensor<Float> {
       let count = Int(seconds * Double(rate))
@@ -168,10 +173,11 @@
       }
     }
 
+    typealias Sound = (samples: Tensor<Float>, sampleRate: Int)
+
     /// Whether the two clips' soundtracks are the same samples.
-    @MainActor static func sameSound(_ a: HistoryItem, _ b: HistoryItem, in history: HistoryStore) async -> Bool {
-      let sounds = (await history.audio(of: a), await history.audio(of: b))
-      guard let first = sounds.0, let second = sounds.1 else { return sounds.0 == nil && sounds.1 == nil }
+    @MainActor static func sameSound(_ a: Sound?, _ b: Sound?) -> Bool {
+      guard let first = a, let second = b else { return a == nil && b == nil }
       let bytes = (first.samples.withUnsafeBytes { Data($0) }, second.samples.withUnsafeBytes { Data($0) })
       return first.sampleRate == second.sampleRate && bytes.0 == bytes.1
     }

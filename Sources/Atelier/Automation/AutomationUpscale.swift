@@ -52,6 +52,9 @@ extension Automation {
   ///
   /// H3's flags are at the top of `AutomationH3Upscale.swift`. `--cancel-at PERCENT` stops the
   /// upscale once it's that far along, and checks how soon it ends and that it saved nothing.
+  /// `--rename-at PERCENT` and `--delete-source-at PERCENT` rename the project (a scratch one, to
+  /// `NAME-renamed`) and delete the source clip once it's that far along: the result is to be saved
+  /// in the renamed project, whole and with the clip's sound.
   /// `--frame-pngs DIR` writes the middle frame of the source and of the result there, at full size
   /// as the project holds them.
   static func upscaleCheck(_ model: CreateModel) {
@@ -72,7 +75,11 @@ extension Automation {
       /// Finishes, first deleting the scratch project: the one `--project` names, when that's a
       /// scratch name (`isScratchProject`, so a mistyped `--project` can't take a real one).
       @MainActor func finishRemovingScratch() async {
-        if let name = value("--project") { await removeScratchProject(name, model: model, log: log) }
+        if let name = value("--project") {
+          let open = model.history.project.name
+          if open.hasPrefix(name) { await removeScratchProject(open, model: model, log: log) }
+          if open != name { await removeScratchProject(name, model: model, log: log) }
+        }
         finish()
       }
       // Needs no models or project: the files are laid out in the folder named.
@@ -340,6 +347,13 @@ extension Automation {
         h3: h3.settings, frameLimit: frameLimit)
       let cancelAt = value("--cancel-at").flatMap(Int.init)
       let itemsBefore = model.history.items.count
+      let sound = await model.history.audio(of: source)
+      let bytesBefore = projectBytes(model.history.project.url)
+      var renameAt = value("--rename-at").flatMap(Int.init), deleteAt = value("--delete-source-at").flatMap(Int.init)
+      guard renameAt == nil && deleteAt == nil || isScratchProject(model.history.project.name) else {
+        log("FAIL --rename-at and --delete-source-at need a scratch project")
+        return finish()
+      }
       var stopped: Date?
       var lastTenth = -1
       var lastPhase = ""
@@ -361,6 +375,20 @@ extension Automation {
           if percent / 10 > lastTenth {
             lastTenth = percent / 10
             log("\(percent)%, \(memoryNote)")
+          }
+          if let at = renameAt, percent >= at {
+            renameAt = nil
+            do {
+              let names = try await model.history.renameCurrent(to: model.history.project.name + "-renamed")
+              log("renamed \(names.from) to \(names.to) at \(percent)%")
+            } catch {
+              log("FAIL renaming: \(error.localizedDescription)")
+            }
+          }
+          if let at = deleteAt, percent >= at {
+            deleteAt = nil
+            try? await model.history.delete([source])
+            log("\(model.history.item(tensorId: source.tensorId) == nil ? "PASS" : "FAIL") deleted the source clip at \(percent)%")
           }
           if let cancelAt, stopped == nil, percent >= cancelAt {
             stopped = Date()
@@ -418,12 +446,16 @@ extension Automation {
         }
       }
       if method == .h3 {
+        // What `FrameFile.projectShare` allows for.
+        let grew = projectBytes(model.history.project.url) - bytesBefore
+        let share = Double(grew) / Double(out.frames.count * expected.width * expected.height * 6)
+        log("\(share <= FrameFile.projectShare ? "PASS" : "FAIL") the project grew \(String(format: "%.3f GB, %.2f", Double(grew) / 1e9, share)) of the frames' bytes")
         let used = job.request?.upscale?.h3
         let wanted = value("--h3-model-menu") ?? value("--h3-model") ?? h3.settings.model
         log("\(used == h3.settings && used?.model == wanted ? "PASS" : "FAIL") the job ran with \(used?.model ?? "no H3 settings"), the model chosen")
       }
       if method == .h3, frameLimit == nil || frameLimit == clip.frames.count {
-        let same = await sameSound(source, result, in: model.history) && out.framesPerSecond == clip.framesPerSecond
+        let same = await sameSound(sound, model.history.audio(of: result)) && out.framesPerSecond == clip.framesPerSecond
         log("\(same ? "PASS" : "FAIL") its sound and \(out.framesPerSecond) frames a second are the source's")
       }
       // Kandinsky VSR's progress is its work units (`KandinskyVSRUpscaler.work`).

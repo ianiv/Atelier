@@ -31,6 +31,11 @@ nonisolated struct OutputFrames: Sendable {
 
   var isEmpty: Bool { count == 0 }
 
+  /// Whether they're in a file, because they're too large together to hold.
+  var isInFile: Bool {
+    if case .file = storage { true } else { false }
+  }
+
   func frame(_ index: Int) throws -> Tensor<FloatType> {
     switch storage {
     case .memory(let frames): frames[index]
@@ -56,14 +61,14 @@ nonisolated struct OutputFrames: Sendable {
 final nonisolated class FrameFile: Sendable {
   enum Failure: LocalizedError {
     case wrongShape
-    case noSpace(needed: Int64)
+    case noSpace(needed: Int64, disk: String?)
     case failed(Int32)
 
     var errorDescription: String? {
       switch self {
       case .wrongShape: "The upscaler made a frame of the wrong size."
-      case .noSpace(let needed):
-        "This needs about \(ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)) of free disk space while it runs and saves. Free some, or use Export Video…, which needs much less."
+      case .noSpace(let needed, let disk):
+        "This needs about \(ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)) free\(disk.map { " on “\($0)”" } ?? " disk space") while it runs and saves. Free some, or use Export Video…, which needs much less."
       case .failed(let code): "The frames couldn't be kept on disk: \(String(cString: strerror(code)))."
       }
     }
@@ -95,22 +100,57 @@ final nonisolated class FrameFile: Sendable {
     if descriptor >= 0 { close(descriptor) }
   }
 
-  /// What `frames` frames take: the file, and the project's compressed copies of them, which are
-  /// written while the file is still there.
-  static func neededBytes(frames: Int, width: Int, height: Int) -> Int64 {
-    Int64(Double(frames * frameBytes(width: width, height: height)) * 1.7)
+  /// The most a project's compressed copy of a frame takes of the frame's own bytes, for pictures
+  /// of real scenes.
+  static let projectShare = 0.7
+
+  /// What upscaling `frames` frames takes: files of the source's and the result's in the temporary
+  /// folder, and the project's copies of the result's, written while its file is still there.
+  static func neededBytes(
+    frames: Int, source: (width: Int, height: Int), result: (width: Int, height: Int)
+  ) -> (temporary: Int64, project: Int64) {
+    let made = frames * frameBytes(width: result.width, height: result.height)
+    return (
+      Int64(frames * frameBytes(width: source.width, height: source.height) + made), Int64(Double(made) * projectShare)
+    )
   }
 
-  /// Throws when the temporary folder's disk hasn't room for `frames` frames, before hours of work
-  /// that couldn't be saved.
-  static func checkSpace(frames: Int, width: Int, height: Int, available: Int64? = availableBytes) throws {
-    let needed = neededBytes(frames: frames, width: width, height: height)
-    if let available, available < needed { throw Failure.noSpace(needed: needed) }
+  /// A disk as the space check sees it; nil values for what the system can't tell.
+  struct Disk {
+    var id: String?
+    var name: String?
+    var available: Int64?
+
+    init(id: String?, name: String? = nil, available: Int64?) {
+      self.id = id
+      self.name = name
+      self.available = available
+    }
+
+    /// The one `url` is on.
+    init(holding url: URL) {
+      let values = try? url.resourceValues(
+        forKeys: [.volumeUUIDStringKey, .volumeLocalizedNameKey, .volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+      id = values?.volumeUUIDString
+      name = values?.volumeLocalizedName
+      // Disks other than the system's can report no room for important use.
+      available = values?.volumeAvailableCapacityForImportantUsage.flatMap { $0 > 0 ? $0 : nil }
+        ?? values?.volumeAvailableCapacity.map(Int64.init)
+    }
   }
 
-  static var availableBytes: Int64? {
-    try? FileManager.default.temporaryDirectory
-      .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+  /// Throws when a disk hasn't room for its part of `needed`, before hours of work that couldn't be
+  /// saved.
+  static func checkSpace(_ needed: (temporary: Int64, project: Int64), temporary: Disk, project: Disk) throws {
+    func check(_ bytes: Int64, on disk: Disk) throws {
+      if let available = disk.available, available < bytes { throw Failure.noSpace(needed: bytes, disk: disk.name) }
+    }
+    if temporary.id == project.id {
+      try check(needed.temporary + needed.project, on: temporary)
+    } else {
+      try check(needed.temporary, on: temporary)
+      try check(needed.project, on: project)
+    }
   }
 
   /// Adds the next frame, `[1, height, width, 3]`.

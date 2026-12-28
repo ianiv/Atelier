@@ -42,8 +42,23 @@ struct OutputFramesTests {
   }
 
   @Test func refusesWithoutSpace() throws {
-    #expect(throws: FrameFile.Failure.self) { try FrameFile.checkSpace(frames: 1000, width: 3840, height: 2160, available: 40_000_000_000) }
-    try FrameFile.checkSpace(frames: 100, width: 3840, height: 2160, available: 40_000_000_000)
+    let needed = FrameFile.neededBytes(frames: 100, source: (1920, 1080), result: (3840, 2160))
+    #expect(needed.temporary == 6_220_800_000 && needed.project == 3_483_648_000)
+    func check(_ temporary: (String?, Int64?), _ project: (String?, Int64?)) throws {
+      try FrameFile.checkSpace(
+        needed, temporary: FrameFile.Disk(id: temporary.0, available: temporary.1),
+        project: FrameFile.Disk(id: project.0, name: "Work", available: project.1))
+    }
+    // On one disk they add up; each of two needs only its own.
+    try check(("a", 10_000_000_000), ("a", 10_000_000_000))
+    #expect(throws: FrameFile.Failure.self) { try check(("a", 9_000_000_000), ("a", 9_000_000_000)) }
+    try check(("a", 7_000_000_000), ("b", 4_000_000_000))
+    #expect(throws: FrameFile.Failure.self) { try check(("a", 6_000_000_000), ("b", 90_000_000_000)) }
+    let short = #expect(throws: FrameFile.Failure.self) { try check(("a", 90_000_000_000), ("b", 3_000_000_000)) }
+    #expect(short?.localizedDescription.contains("“Work”") == true)
+    // What can't be told doesn't stop anything.
+    try check((nil, nil), (nil, nil))
+    #expect(FrameFile.Disk(holding: FileManager.default.temporaryDirectory).available ?? 0 > 0)
   }
 
   private static func save(_ frames: OutputFrames, in project: Project) async throws -> HistoryItem {
@@ -69,6 +84,43 @@ struct OutputFramesTests {
       await project.close()
     }
     #expect(saved[0].count == 6 && saved[0] == saved[1])
+  }
+
+  /// A clip of more frames than a batch of thumbnails has each frame's own.
+  @Test func savesEveryThumbnail() async throws {
+    let folder = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let tensors = (0..<35).map { Self.tensor($0) }
+    let file = try FrameFile(width: 24, height: 16)
+    for tensor in tensors { try file.append(tensor) }
+    var thumbnails: [[Data?]] = []
+    for (name, frames) in [("memory", OutputFrames(tensors)), ("file", OutputFrames(file))] {
+      let project = Project(url: folder.appending(path: "\(name).sqlite3"))
+      let clip = try #require(try await Self.save(frames, in: project).clip)
+      thumbnails.append(await project.read { project in
+        clip.frames.flatMap { id in [true, false].map { project.thumbnailData(previewId: id &+ clip.previewOffset, half: $0) } }
+      })
+      await project.close()
+    }
+    #expect(thumbnails[0].count == 70 && !thumbnails[0].contains(nil) && thumbnails[0] == thumbnails[1])
+    #expect(Set(thumbnails[1]).count > 1)
+  }
+
+  /// A frame that can't be read when its thumbnail is made, after a batch of them is written.
+  @Test func aFailedThumbnailLeavesNothing() async throws {
+    let folder = try Self.folder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let project = Project(url: folder.appending(path: "Project.sqlite3"))
+    _ = try await Self.save(OutputFrames([Self.tensor(0), Self.tensor(1)]), in: project)
+    let before = await project.read { $0.contents() }
+    let file = try FrameFile(width: 24, height: 16)
+    for index in 0..<35 { try file.append(Self.tensor(index)) }
+    await Project.$interruption.withValue({ _ in file.truncateForTests(frames: 20) }) {
+      await #expect(throws: (any Error).self) { try await Self.save(OutputFrames(file), in: project) }
+    }
+    let after = await project.read { $0.contents() }
+    #expect(after == before)
+    await project.close()
   }
 
   /// A frame that can't be read when it's stored leaves nothing of the clip behind.

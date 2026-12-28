@@ -119,9 +119,11 @@ nonisolated struct H3VideoUpscaler: Sendable {
       "The H3 upscaler in \(H3UpscalerFiles.folderName) is damaged. Delete that folder from the models folder and download it again."
     case .modelMissing(let file) where file == H3UpscalerFiles.vaeName: H3UpscalerFiles.Failure.missingVAE.localizedDescription
     case .modelMissing(let file):
-      "\(ModelZoo.specificationForModel(file)?.name ?? file) isn't in the models folder. Download it, or choose another H3 Model or Second Pass Off."
+      "\(ModelZoo.specificationForModel(file)?.name ?? file) isn't in the models folder. Download it in Models, or choose another H3 Model or Second Pass Off."
     case .notAnH3VideoModel(let file):
       "\(ModelZoo.specificationForModel(file)?.name ?? file) isn't a MiniMax H3 video model. Choose another H3 Model."
+    case .autoencoderUnusable(let file):
+      "\(file), the VAE H3 uses, is damaged. Delete it from the models folder and download it again, or choose another H3 Model."
     case .autoencoderNeeded: H3UpscalerFiles.Failure.missingVAE.localizedDescription
     case .unsupportedSize: "H3 can't make this video that size. Pick another scale."
     case .invalidShots, .wrongFrame: "The video's frames couldn't be read."
@@ -133,51 +135,56 @@ nonisolated struct H3VideoUpscaler: Sendable {
 
 /// What `GenerationEngine.upscaleWithH3` reads frames from and hands the result to, on the engine's
 /// queue. `frame` and `sourceFrame` each go through the video once, in order, and `frame` runs up to
-/// about 520 frames ahead, so the two never share a reader.
+/// about 593 frames ahead, so the two never share a reader.
 nonisolated protocol H3FrameStream: Sendable {
   func frame(_ index: Int) throws -> Tensor<FloatType>
   func sourceFrame(_ index: Int) throws -> Tensor<FloatType>
   func write(_ index: Int, _ frame: Tensor<FloatType>) throws
 }
 
-/// A History clip's frames, read from its project as they're needed, and its result kept in a file.
+/// A History clip's frames and its result, each in a file. All of the clip is read before the engine
+/// starts (`read`), so what happens to its project meanwhile, a rename or the clip's delete, doesn't
+/// reach a run that can take hours.
 final nonisolated class H3ClipFrames: H3FrameStream {
-  typealias Read = @Sendable (_ index: Int) async -> CGImage?
+  /// Gives a frame of the clip; throws, or gives nil, when it isn't there.
+  typealias Read = @Sendable (_ index: Int) async throws -> CGImage?
 
-  private let read: Read
+  private let source: FrameFile
   let output: FrameFile
 
-  /// `read` gives a frame of the clip.
-  init(count: Int, size: (width: Int, height: Int), read: @escaping Read) throws {
-    try FrameFile.checkSpace(frames: count, width: size.width, height: size.height)
-    self.read = read
+  /// `project` is the file the result is to be saved in.
+  init(count: Int, source: (width: Int, height: Int), size: (width: Int, height: Int), project: URL) throws {
+    try FrameFile.checkSpace(
+      FrameFile.neededBytes(frames: count, source: source, result: size),
+      temporary: FrameFile.Disk(holding: FileManager.default.temporaryDirectory),
+      project: FrameFile.Disk(holding: project.deletingLastPathComponent()))
+    self.source = try FrameFile(width: source.width, height: source.height)
     output = try FrameFile(width: size.width, height: size.height)
   }
 
-  func frame(_ index: Int) throws -> Tensor<FloatType> {
-    let read = read
-    guard let image = try EngineQueueWait.value({ await read(index) }), let tensor = ImageTensor.tensor(from: image) else {
-      throw ProjectError.badImage
+  /// Reads the clip's `count` frames, and gives its shots.
+  @concurrent func read(count: Int, _ read: Read) async throws -> [Range<Int>] {
+    var cuts = ShotCuts()
+    for index in 0..<count {
+      try Task.checkCancellation()
+      let image = try await read(index)
+      // A stop can be why there's no frame.
+      try Task.checkCancellation()
+      try autoreleasepool {
+        guard let tensor = image.flatMap(ImageTensor.tensor(from:)) else { throw ProjectError.badImage }
+        try source.append(tensor)
+        cuts.add(ShotCuts.thumbnail(of: tensor))
+      }
     }
-    return tensor
+    return ShotCuts.shots([0..<count], cuts: cuts.cuts)
   }
 
-  func sourceFrame(_ index: Int) throws -> Tensor<FloatType> { try frame(index) }
+  func frame(_ index: Int) throws -> Tensor<FloatType> { try source.frame(index) }
+  func sourceFrame(_ index: Int) throws -> Tensor<FloatType> { try source.frame(index) }
 
   func write(_ index: Int, _ frame: Tensor<FloatType>) throws {
     guard index == output.count else { throw ProjectError.badImage }
     try output.append(frame)
-  }
-
-  /// The clip's shots, from its frames.
-  @concurrent static func shots(count: Int, read: Read) async throws -> [Range<Int>] {
-    var cuts = ShotCuts()
-    for index in 0..<count {
-      try Task.checkCancellation()
-      guard let tensor = await read(index).flatMap(ImageTensor.tensor(from:)) else { throw ProjectError.badImage }
-      cuts.add(ShotCuts.thumbnail(of: tensor))
-    }
-    return ShotCuts.shots([0..<count], cuts: cuts.cuts)
   }
 }
 

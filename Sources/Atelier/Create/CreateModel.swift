@@ -4641,35 +4641,37 @@ final class CreateModel {
     }
     // Its frames aren't project steps; Export Video… upscales it.
     if clip.media != nil { throw ImageUpscaleError(message: HistoryItem.notUpscaled) }
+    // Read first: by the end of a long run the project may be renamed, or the clip deleted.
+    let sound = try await readingClip(of: job) { [history] in await history.audio(of: source, in: $0) }
     var output: GenerationEngine.Output
-    // A clip made on this server may still be there, which saves sending its frames back.
-    let remote = backend as? RemoteBackend
-    var cachedClip: UUID?
-    if let remote, case .remote(let server) = job.target,
-       let clipJob = clientJobs.clip(tensorId: upscale.sourceTensorId, project: project.name, server: server),
-       await remote.hasClip(clipJob)
-    {
-      cachedClip = clipJob
-    }
-    if let remote, let cachedClip {
-      output = try await remote.upscale(request, frames: [], sourceClip: cachedClip, job: job.id, progress: progress)
-    } else if upscale.method == .h3 {
+    if upscale.method == .h3 {
       guard backend is GenerationEngine else {
-        throw ImageUpscaleError(message: "H3 upscaling runs on this device. Choose it in Run on.")
+        throw H3UpscalerFiles.Failure.notOnServers
       }
       let count = min(upscale.frameLimit ?? .max, clip.frames.count)
       let ids = clip.frames
       let size = Self.clipSize(of: source)
       let made = (width: Int(request.configuration.width), height: Int(request.configuration.height))
       let h3 = upscale.h3 ?? H3UpscaleSettings(secondPass: .off)
-      expectedRun = (
+      expectedRun = await (
         job.id,
         H3VideoUpscaler.estimatedSeconds(
           width: size.width, height: size.height, size: made, frames: count, settings: h3,
-          modelBytes: H3UpscaleModelList.shared.models.first { $0.file == h3.model }?.bytes ?? 0))
+          modelBytes: H3UpscaleModel.bytes(of: h3.secondPassModel)))
       output = try await engine.upscaleClipWithH3(
-        request, count: count, width: size.width, height: size.height,
-        read: { index in await project.read { $0.clipFrame(tensorId: ids[index]) } }, progress: progress)
+        request, count: count, width: size.width, height: size.height, project: project.url,
+        read: { index in
+          let id = ids[index]
+          guard let frame = try await self.readingClip(of: job, { project in await project.read { $0.clipFrame(tensorId: id) } })
+          else { throw UpscaleError.sourceMissing }
+          return frame
+        }, progress: progress)
+    } else if let remote = backend as? RemoteBackend, case .remote(let server) = job.target,
+              let clipJob = clientJobs.clip(tensorId: upscale.sourceTensorId, project: project.name, server: server),
+              await remote.hasClip(clipJob)
+    {
+      // A clip made on this server that's still there, which saves sending its frames back.
+      output = try await remote.upscale(request, frames: [], sourceClip: clipJob, job: job.id, progress: progress)
     } else {
       setRunMessage("Reading \(clip.frames.count) frames…", job)
       var frames = await history.frames(of: source, in: project)
@@ -4679,7 +4681,7 @@ final class CreateModel {
     }
     let frameCount = output.frames.count
     output.framesPerSecond = clip.framesPerSecond
-    if let audio = await history.audio(of: source, in: project) {
+    if let audio = sound {
       let rate = RemoteModelTraits.audioSampleRate(of: request.model)
       var samples = ClipUpscale.resample(audio.samples, from: audio.sampleRate, to: rate)
       if frameCount < clip.frames.count {
@@ -4691,6 +4693,18 @@ final class CreateModel {
       output.audioSampleRate = rate
     }
     return output
+  }
+
+  /// `body`'s read of `job`'s project, made again under the new name when a rename closed the project
+  /// meanwhile: what a closing project gives can be missing parts.
+  private func readingClip<T>(of job: JobQueue.Job, _ body: (Project) async -> T?) async throws -> T? {
+    for _ in 0..<2 {
+      await history.renameFinished()
+      let project = try self.project(for: job)
+      let value = await body(project)
+      if project.isOpen { return value }
+    }
+    throw JobProjectError.missing(queue.projectName(of: job.id) ?? "")
   }
 
   /// A reference clip ready for its run: its frames read (`referenceFrames`), its soundtrack when

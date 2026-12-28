@@ -990,10 +990,11 @@ actor GenerationEngine {
   }
 
   /// Upscales a clip with H3 as `request.upscale` says, from `width`×`height` to the
-  /// `request.configuration`'s size. `read` gives a frame of the clip, whenever it's needed, so
-  /// neither the clip nor its result is ever held whole: the frames made are in a file.
+  /// `request.configuration`'s size, to be saved in `project`. `read` gives a frame of the clip;
+  /// every frame is read before the work starts, and they and the frames made are in files, never
+  /// held whole.
   func upscaleClipWithH3(
-    _ request: Request, count: Int, width: Int, height: Int, read: @escaping H3ClipFrames.Read,
+    _ request: Request, count: Int, width: Int, height: Int, project: URL, read: @escaping H3ClipFrames.Read,
     progress: @escaping @Sendable (Progress) -> Void
   ) async throws -> Output {
     await waitForTurn()
@@ -1005,9 +1006,10 @@ actor GenerationEngine {
       width: width, height: height, size: size, settings: request.upscale?.h3 ?? H3UpscaleSettings(secondPass: .off),
       seed: request.seed)
     if let failure = upscaler.job.problem() { throw H3VideoUpscaler.worded(failure) }
-    let frames = try H3ClipFrames(count: count, size: size, read: read)
-    let shots = try await H3ClipFrames.shots(count: count, read: read)
+    let frames = try H3ClipFrames(count: count, source: (width, height), size: size, project: project)
     let parts = 1000
+    progress(.upscaling("Reading the video…", step: 0, totalSteps: parts))
+    let shots = try await frames.read(count: count, read)
     try await upscaleWithH3(upscaler, shots: shots, frames: frames) { update in
       progress(.upscaling(H3VideoUpscaler.title(update.phase), step: Int(update.fraction * Double(parts)), totalSteps: parts))
     }
@@ -1040,7 +1042,8 @@ actor GenerationEngine {
       var steps = H3VideoUpscaler.ProgressSteps()
       do {
         try engine.upscaleVideo(
-          job, shots: shots, frame: frames.frame, sourceFrame: frames.sourceFrame,
+          job, shots: shots, frame: { index in try autoreleasepool { try frames.frame(index) } },
+          sourceFrame: { index in try autoreleasepool { try frames.sourceFrame(index) } },
           cancellation: { stop in
             nonisolated(unsafe) let stop = stop
             cancellation.set { stop() }
@@ -1049,7 +1052,7 @@ actor GenerationEngine {
             if steps.isNew(update) { progress(update) }
             return !cancellation.isCancelled
           },
-          output: frames.write)
+          output: { index, frame in try autoreleasepool { try frames.write(index, frame) } })
       } catch {
         throw H3VideoUpscaler.worded(error)
       }

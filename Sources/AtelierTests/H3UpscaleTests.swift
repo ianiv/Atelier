@@ -1,7 +1,9 @@
 @testable import Atelier
+import CoreGraphics
 @preconcurrency import Diffusion
 import Foundation
 @preconcurrency import LocalImageGenerator
+@preconcurrency import ModelZoo
 @preconcurrency import NNC
 import Synchronization
 import Testing
@@ -111,8 +113,38 @@ struct H3UpscaleTests {
   }
 
   @Test func onlyH3VideoModels() {
-    let files = ["minimax_h3_fl2va_i8x.ckpt", "minimax_h3_image_i8x.ckpt", "flux_1_dev_q8p.ckpt", "not_listed.ckpt"]
-    #expect(H3UpscaleModel.files(in: files).allSatisfy { $0 == "minimax_h3_fl2va_i8x.ckpt" })
+    let listed: [(file: String, name: String, version: ModelVersion)] = [
+      ("h3upscaletests_imported_f16.ckpt", "Imported", .minimaxH3),
+      ("h3upscaletests_merged_f16.ckpt", "FL2VA + LoRA", .minimaxH3),
+      ("h3upscaletests_merged_i8x.ckpt", "FL2VA + LoRA (8-bit S)", .minimaxH3),
+      ("h3upscaletests_image_i8x.ckpt", "H3 Image", .minimaxH3Image),
+      ("h3upscaletests_flux.ckpt", "FLUX", .flux1),
+    ]
+    for model in listed {
+      ModelZoo.overrideMapping[model.file] = ModelZoo.Specification(name: model.name, file: model.file, prefix: "", version: model.version)
+    }
+    defer { for model in listed { ModelZoo.overrideMapping[model.file] = nil } }
+    let files = listed.map(\.file) + ["h3upscaletests_not_listed.ckpt"]
+    #expect(H3UpscaleModel.files(in: files) == Array(files.prefix(3)))
+  }
+
+  @MainActor @Test func choicesWaitForTheModels() {
+    let saved = UpscaleControls.h3(secondPass: .subtle, model: "a_fl2va.ckpt", models: nil)
+    #expect(saved == H3UpscaleSettings(secondPass: .subtle, model: "a_fl2va.ckpt"))
+    #expect(UpscaleControls.h3Problem(saved, models: nil)?.contains("Looking") == true)
+    #expect(UpscaleControls.h3Problem(saved, models: Self.models) == nil)
+  }
+
+  @MainActor @Test func modelsMissingFilesSaySo() {
+    var models = Self.models
+    models[0].missing = ["te.ckpt"]
+    let settings = H3UpscaleSettings(secondPass: .subtle, model: "a_fl2va.ckpt")
+    let problem = UpscaleControls.h3Problem(settings, models: models)
+    #expect(problem?.contains("FL2VA needs te.ckpt, which isn't") == true)
+    models[0].missing.append("vae.ckpt")
+    #expect(UpscaleControls.h3Problem(settings, models: models)?.contains("te.ckpt and vae.ckpt, which aren't") == true)
+    #expect(UpscaleControls.h3Problem(H3UpscaleSettings(secondPass: .off, model: "a_fl2va.ckpt"), models: models) == nil)
+    #expect(UpscaleControls.h3Problem(H3UpscaleSettings(secondPass: .subtle, model: "b_ref2va.ckpt"), models: models) == nil)
   }
 
   @Test func theEngineGetsWhatWasChosen() {
@@ -233,6 +265,49 @@ struct H3UpscaleTests {
     #expect(thumbnail.allSatisfy { abs($0 - 1) < 0.001 })
   }
 
+  // MARK: - A clip's frames
+
+  private static func image(_ level: Int) -> CGImage? {
+    var tensor = Tensor<FloatType>(.CPU, .NHWC(1, 64, 96, 3))
+    tensor.withUnsafeMutableBytes { $0.bindMemory(to: FloatType.self).update(repeating: FloatType(Float(level) / 127.5 - 1)) }
+    return ImageTensor.cgImage(from: tensor)
+  }
+
+  private static func clipFrames(_ count: Int) throws -> H3ClipFrames {
+    try H3ClipFrames(
+      count: count, source: (96, 64), size: (192, 128), project: FileManager.default.temporaryDirectory.appending(path: "P.sqlite3"))
+  }
+
+  /// Every frame is read once, before the engine asks for any.
+  @Test func keepsTheClipsFrames() async throws {
+    let reads = Counter()
+    let frames = try Self.clipFrames(5)
+    let shots = try await frames.read(count: 5) { index in
+      reads.add()
+      return Self.image(index * 20)
+    }
+    #expect(shots == [0..<5] && reads.count == 5)
+    for index in 0..<5 {
+      for tensor in try [frames.frame(index), frames.sourceFrame(index)] {
+        #expect(abs(Float(tensor[0, 0, 0, 0]) - (Float(index * 20) / 127.5 - 1)) < 0.01)
+      }
+    }
+    #expect(reads.count == 5)
+  }
+
+  /// A stop while a frame is being read is a stop, though the frame didn't come.
+  @Test func aStopWhileReadingIsAStop() async throws {
+    let frames = try Self.clipFrames(5)
+    let task = Task {
+      try await frames.read(count: 5) { index in
+        if index == 2 { withUnsafeCurrentTask { $0?.cancel() } }
+        return index == 2 ? nil : Self.image(0)
+      }
+    }
+    await #expect(throws: CancellationError.self) { try await task.value }
+    await #expect(throws: ProjectError.self) { try await Self.clipFrames(2).read(count: 2) { _ in nil } }
+  }
+
   // MARK: - The download
 
   private final nonisolated class Counter: Sendable {
@@ -331,6 +406,7 @@ struct H3UpscaleTests {
     #expect(H3VideoUpscaler.worded(MiniMaxH3VideoUpscale.Failure.cancelled) is CancellationError)
     #expect(H3VideoUpscaler.message(.modelMissing(H3UpscalerFiles.vaeName)).contains("VAE"))
     #expect(H3VideoUpscaler.message(.modelMissing("gone.ckpt")).contains("gone.ckpt"))
+    #expect(H3VideoUpscaler.message(.autoencoderUnusable("vae.ckpt")).contains("vae.ckpt"))
     #expect(H3VideoUpscaler.worded(URLError(.badURL)) is URLError)
   }
 }

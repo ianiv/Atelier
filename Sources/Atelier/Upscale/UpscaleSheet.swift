@@ -507,7 +507,9 @@ struct UpscaleControls: View {
 
   /// H3's settings as a job gets them: without an H3 video model there's no second pass, whatever
   /// was chosen, and a model that's gone gives way to the default.
-  var h3: H3UpscaleSettings { Self.h3(secondPass: h3SecondPass, model: h3Model, models: h3Models.models) }
+  var h3: H3UpscaleSettings {
+    Self.h3(secondPass: h3SecondPass, model: h3Model, models: h3Models.isLoaded ? h3Models.models : nil)
+  }
 
   static let h3SecondPassKey = "upscaleH3SecondPass"
   static let h3ModelKey = "upscaleH3Model"
@@ -516,7 +518,9 @@ struct UpscaleControls: View {
   var h3SecondPassChoice: Binding<H3SecondPass> { Binding(get: { h3.secondPass }, set: { h3SecondPass = $0 }) }
   var h3ModelChoice: Binding<String> { Binding(get: { h3.model }, set: { h3Model = $0 }) }
 
-  static func h3(secondPass: H3SecondPass, model: String, models: [H3UpscaleModel]) -> H3UpscaleSettings {
+  /// `models` is nil until they've been looked for, when the choices stay as they are.
+  static func h3(secondPass: H3SecondPass, model: String, models: [H3UpscaleModel]?) -> H3UpscaleSettings {
+    guard let models else { return H3UpscaleSettings(secondPass: secondPass, model: model) }
     let model = H3UpscaleModel.resolved(model, in: models)
     return H3UpscaleSettings(secondPass: model.isEmpty ? .off : secondPass, model: model)
   }
@@ -542,10 +546,19 @@ struct UpscaleControls: View {
   var problem: String? {
     guard let method else { return nil }
     let kandinsky = kandinsky, h3Files = h3Files
-    return ClipUpscale.problem(
+    let problem = ClipUpscale.problem(
       width: width, height: height, scale: scale, method: method, variant: variant, weights: weights,
       seedVR2Model: seedVR2Model, modelFiles: modelFiles, frames: heldFrames, server: server,
       kandinskyMissing: { kandinsky.missing[$0] }, h3Missing: { h3Files.missing })
+    if let problem { return problem }
+    guard method == .h3 else { return nil }
+    return Self.h3Problem(h3, models: h3Files.hasLooked && h3Models.isLoaded ? h3Models.models : nil)
+  }
+
+  /// Why H3 can't upscale yet with `settings`; `models` is nil while they're being looked for.
+  static func h3Problem(_ settings: H3UpscaleSettings, models: [H3UpscaleModel]?) -> String? {
+    guard let models else { return "Looking for H3 models…" }
+    return settings.secondPassModel.flatMap { H3UpscaleModel.problem($0, in: models) }
   }
 
   /// The caption under the method picker.
@@ -562,6 +575,14 @@ struct UpscaleControls: View {
       "MiniMax H3 enlarges videos of any length up to 4K, then refines them with a light second pass. Stays close to the original; softer than Kandinsky, but much faster at 4K."
     case .system: "Apple Super Resolution runs on the Neural Engine in seconds. macOS downloads its model the first time."
     case nil: "At its own size."
+    }
+  }
+
+  private static func h3Title(_ phase: H3UpscalerDownload.Phase) -> String {
+    switch phase {
+    case .downloading: "Downloading the H3 upscaler…"
+    case .converting: "Checking and converting the H3 upscaler…"
+    case .waiting: "Waiting for a model's download, which brings the VAE…"
     }
   }
 
@@ -603,6 +624,11 @@ struct UpscaleControls: View {
       }
       .pickerStyle(.menu)
       .fixedSize()
+      // On one control: on the group, each of them would look.
+      .task(id: modelFiles) {
+        await self.h3Files.refresh()
+        await self.h3Models.refresh(modelFiles)
+      }
       Text(Self.caption(method))
         .font(.caption).foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
@@ -635,15 +661,15 @@ struct UpscaleControls: View {
       .disabled(method != .seedVR2 || seedVR2Models.isEmpty)
       Picker("Second Pass", selection: h3SecondPassChoice) {
         ForEach(H3SecondPass.allCases, id: \.self) { pass in
-          Text(pass.title).tag(pass).selectionDisabled(pass == .subtle && h3Models.isEmpty)
+          Text(pass.title).tag(pass).selectionDisabled(pass == .subtle && h3Loaded && h3Models.isEmpty)
         }
       }
       .pickerStyle(.segmented)
       .disabled(method != .h3)
       .help("Subtle runs two light steps of an H3 video model over the larger video, for finer detail; Off only enlarges it, which is faster")
       Picker("H3 Model", selection: h3ModelChoice) {
-        if h3Models.isEmpty { Text(h3Loaded ? "None in the models folder" : "Looking…").tag("") }
-        ForEach(h3Models) { Text($0.name).tag($0.file) }
+        if !h3Loaded || h3Models.isEmpty { Text(h3Loaded ? "None in the models folder" : "Looking…").tag(h3.model) }
+        ForEach(h3Loaded ? h3Models : []) { Text($0.name).tag($0.file) }
       }
       .pickerStyle(.menu)
       .fixedSize()
@@ -672,12 +698,12 @@ struct UpscaleControls: View {
         } else if method == .h3 {
           if let phase = h3Files.phase {
             ProgressView(value: h3Files.fraction) {
-              Text(phase == .downloading ? "Downloading the H3 upscaler…" : "Checking and converting the H3 upscaler…").font(.caption)
+              Text(Self.h3Title(phase)).font(.caption)
             }
             Button("Cancel") { h3Files.cancel() }
           } else {
             Button("Download H3 Upscaler" + (h3Files.remaining > 0 ? " (\(Self.bytes(h3Files.remaining)))" : "")) { h3Files.start() }
-              .disabled(h3Files.missing == nil || !h3Offered)
+              .disabled(!h3Files.hasLooked || h3Files.missing == nil || !h3Offered)
               .help("Downloads it into \(H3UpscalerFiles.folderName) in the models folder, from Hugging Face, and MiniMax H3's VAE when it isn't there")
           }
         } else if let downloading, downloading == variant {
@@ -761,9 +787,7 @@ struct UpscaleControls: View {
       offerModel()
       recaVSR.refresh()
       kandinsky.refresh()
-      h3Files.refresh()
     }
-    .task(id: modelFiles) { await self.h3Models.refresh(modelFiles) }
     .onChange(of: method) { offerScale() }
     // Another server (or this device) offers other scales: Kandinsky VSR's limit is the server's.
     .onChange(of: server?.upscalers) {

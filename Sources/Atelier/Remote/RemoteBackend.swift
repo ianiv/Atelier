@@ -119,6 +119,7 @@ nonisolated struct RemoteBackend: GenerationBackend {
     _ request: GenerationEngine.Request, frames: [CGImage], sourceClip: UUID?, job: UUID,
     progress: @escaping @Sendable (GenerationEngine.Progress) -> Void
   ) async throws -> GenerationEngine.Output {
+    if request.upscale?.method == .h3 { throw H3UpscalerFiles.Failure.notOnServers }
     let client = try paired()
     let updates = await client.startUpdates(job: job)
     defer { Task { await client.endUpdates(job: job) } }
