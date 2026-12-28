@@ -1015,7 +1015,8 @@ actor GenerationEngine {
   }
 
   /// Runs H3's upscaler in the engine's turn. MGK makes the engine from a model: the second pass's,
-  /// or without one any installed model, of which nothing is loaded.
+  /// or without one any installed model, of which nothing is loaded. `progress` hears only what
+  /// changes on screen, since the engine reports every tile.
   private func upscaleWithH3(
     _ upscaler: H3VideoUpscaler, shots: [Range<Int>], frames: H3FrameStream,
     progress: @escaping @Sendable (MiniMaxH3VideoUpscale.Progress) -> Void
@@ -1036,6 +1037,7 @@ actor GenerationEngine {
     try await checkModelFiles(job.filesOpened())
     nonisolated(unsafe) let engine = generator
     try await onEngineQueueCancellable { cancellation in
+      var steps = H3VideoUpscaler.ProgressSteps()
       do {
         try engine.upscaleVideo(
           job, shots: shots, frame: frames.frame, sourceFrame: frames.sourceFrame,
@@ -1044,7 +1046,7 @@ actor GenerationEngine {
             cancellation.set { stop() }
           },
           progress: { update in
-            progress(update)
+            if steps.isNew(update) { progress(update) }
             return !cancellation.isCancelled
           },
           output: frames.write)

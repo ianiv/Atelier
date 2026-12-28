@@ -3,14 +3,16 @@
   @preconcurrency import Diffusion
   import Foundation
   @preconcurrency import NNC
+  import SwiftUI
 
   /// H3's part of `--upscale-check` and `--timeline-export-check`:
   ///
-  ///   --method h3 --h3-upscaler-folder DIR [--h3-model FILE] [--second-pass off|subtle]
+  ///   --method h3 --h3-upscaler-folder DIR [--h3-model FILE | --h3-model-menu FILE] [--second-pass off|subtle]
   ///
   /// `--h3-upscaler-folder` is where the converted upscaler is read from and `--h3-download` puts it:
   /// a temporary folder, never the models folder. `--h3-model` is an H3 video model in the models
-  /// folders (without it, the sheets' default).
+  /// folders (without it, the sheets' default); `--h3-model-menu` picks it as the sheets' H3 Model menu
+  /// does, and uses what a sheet opened afterwards has chosen.
   ///
   ///   Atelier --upscale-check --h3-download --h3-upscaler-folder DIR --project NAME [--stop-once] [--quit]
   ///
@@ -38,10 +40,23 @@
     /// `--h3-model` and `--second-pass` as the sheets would settle them, and the model's size.
     @MainActor static func h3Settings(value: (String) -> String?) -> (settings: H3UpscaleSettings, bytes: Int64) {
       let models = H3UpscaleModelList.shared.models
+      if let picked = value("--h3-model-menu") {
+        h3SheetControls().h3ModelChoice.wrappedValue = picked
+        let settings = h3SheetControls().h3
+        return (settings, models.first { $0.file == settings.model }?.bytes ?? 0)
+      }
       let settings = UpscaleControls.h3(
         secondPass: value("--second-pass").flatMap(H3SecondPass.init(rawValue:)) ?? .subtle, model: value("--h3-model") ?? "",
         models: models)
       return (settings, models.first { $0.file == settings.model }?.bytes ?? 0)
+    }
+
+    /// The controls as a newly opened sheet has them, with the choices it remembers.
+    @MainActor private static func h3SheetControls() -> UpscaleControls {
+      UpscaleControls(
+        width: 960, height: 544, method: .constant(.h3), scale: .constant(2), variant: .constant(.turbo), weights: .constant(.full),
+        h3SecondPass: AppStorage(wrappedValue: .subtle, UpscaleControls.h3SecondPassKey, store: RunDefaults.store).projectedValue,
+        h3Model: AppStorage(wrappedValue: "", UpscaleControls.h3ModelKey, store: RunDefaults.store).projectedValue)
     }
 
     /// Whether `name` is a scratch project a check may delete.
@@ -130,14 +145,15 @@
         guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw ClipVideoError.noFrames }
         let natural = try await track.load(.naturalSize)
         let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        let output = AVAssetReaderTrackOutput(
+          track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_32BGRA)])
         let provider = reader.outputProvider(for: output)
         try reader.start()
         var times: [Double] = []
         while let sample = try await provider.next() {
-          if sample.presentationTimeStamp.isValid { times.append(sample.presentationTimeStamp.seconds) }
+          guard let frame = CMReadySampleBuffer<CVReadOnlyPixelBuffer>(sample) else { continue }
+          times.append(frame.presentationTimeStamp.seconds)
         }
-        times.sort()
         let onTime = times.enumerated().allSatisfy { abs($1 - Double($0) / composition.framesPerSecond) < 0.002 }
         let right = Int(natural.width) == size.width && Int(natural.height) == size.height
           && times.count == composition.frameCount && onTime

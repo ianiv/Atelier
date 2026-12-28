@@ -14,8 +14,8 @@ struct UpscaleSheet: View {
   @AppStorage("upscaleFlashVSRVariant", store: RunDefaults.store) private var variant = FlashVSRFiles.Variant.turbo
   @AppStorage("upscaleReCaVSRWeights", store: RunDefaults.store) private var weights = ReCaVSRFiles.Weights.full
   @AppStorage("upscaleSeedVR2Model", store: RunDefaults.store) private var seedVR2Model = ""
-  @AppStorage("upscaleH3SecondPass", store: RunDefaults.store) private var h3SecondPass = H3SecondPass.subtle
-  @AppStorage("upscaleH3Model", store: RunDefaults.store) private var h3Model = ""
+  @AppStorage(UpscaleControls.h3SecondPassKey, store: RunDefaults.store) private var h3SecondPass = H3SecondPass.subtle
+  @AppStorage(UpscaleControls.h3ModelKey, store: RunDefaults.store) private var h3Model = ""
 
   var body: some View {
     // The frames' size: an imported video's own, a generated one's exact size (`ProjectMapping.size`).
@@ -368,8 +368,8 @@ struct VideoExportSheet: View {
   @AppStorage("upscaleFlashVSRVariant", store: RunDefaults.store) private var variant = FlashVSRFiles.Variant.turbo
   @AppStorage("upscaleReCaVSRWeights", store: RunDefaults.store) private var weights = ReCaVSRFiles.Weights.full
   @AppStorage("upscaleSeedVR2Model", store: RunDefaults.store) private var seedVR2Model = ""
-  @AppStorage("upscaleH3SecondPass", store: RunDefaults.store) private var h3SecondPass = H3SecondPass.subtle
-  @AppStorage("upscaleH3Model", store: RunDefaults.store) private var h3Model = ""
+  @AppStorage(UpscaleControls.h3SecondPassKey, store: RunDefaults.store) private var h3SecondPass = H3SecondPass.subtle
+  @AppStorage(UpscaleControls.h3ModelKey, store: RunDefaults.store) private var h3Model = ""
 
   private var method: ClipUpscale.Method? {
     // Without None, a saved None falls to the method that needs no download.
@@ -509,6 +509,13 @@ struct UpscaleControls: View {
   /// was chosen, and a model that's gone gives way to the default.
   var h3: H3UpscaleSettings { Self.h3(secondPass: h3SecondPass, model: h3Model, models: h3Models.models) }
 
+  static let h3SecondPassKey = "upscaleH3SecondPass"
+  static let h3ModelKey = "upscaleH3Model"
+
+  /// What the Second Pass and H3 Model pickers show, and where a choice goes.
+  var h3SecondPassChoice: Binding<H3SecondPass> { Binding(get: { h3.secondPass }, set: { h3SecondPass = $0 }) }
+  var h3ModelChoice: Binding<String> { Binding(get: { h3.model }, set: { h3Model = $0 }) }
+
   static func h3(secondPass: H3SecondPass, model: String, models: [H3UpscaleModel]) -> H3UpscaleSettings {
     let model = H3UpscaleModel.resolved(model, in: models)
     return H3UpscaleSettings(secondPass: model.isEmpty ? .off : secondPass, model: model)
@@ -626,7 +633,7 @@ struct UpscaleControls: View {
       .pickerStyle(.menu)
       .fixedSize()
       .disabled(method != .seedVR2 || seedVR2Models.isEmpty)
-      Picker("Second Pass", selection: Binding(get: { h3.secondPass }, set: { h3SecondPass = $0 })) {
+      Picker("Second Pass", selection: h3SecondPassChoice) {
         ForEach(H3SecondPass.allCases, id: \.self) { pass in
           Text(pass.title).tag(pass).selectionDisabled(pass == .subtle && h3Models.isEmpty)
         }
@@ -634,7 +641,7 @@ struct UpscaleControls: View {
       .pickerStyle(.segmented)
       .disabled(method != .h3)
       .help("Subtle runs two light steps of an H3 video model over the larger video, for finer detail; Off only enlarges it, which is faster")
-      Picker("H3 Model", selection: Binding(get: { h3.model }, set: { h3Model = $0 })) {
+      Picker("H3 Model", selection: h3ModelChoice) {
         if h3Models.isEmpty { Text(h3Loaded ? "None in the models folder" : "Looking…").tag("") }
         ForEach(h3Models) { Text($0.name).tag($0.file) }
       }

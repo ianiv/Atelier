@@ -417,6 +417,11 @@ extension Automation {
           }
         }
       }
+      if method == .h3 {
+        let used = job.request?.upscale?.h3
+        let wanted = value("--h3-model-menu") ?? value("--h3-model") ?? h3.settings.model
+        log("\(used == h3.settings && used?.model == wanted ? "PASS" : "FAIL") the job ran with \(used?.model ?? "no H3 settings"), the model chosen")
+      }
       if method == .h3, frameLimit == nil || frameLimit == clip.frames.count {
         let same = await sameSound(source, result, in: model.history) && out.framesPerSecond == clip.framesPerSecond
         log("\(same ? "PASS" : "FAIL") its sound and \(out.framesPerSecond) frames a second are the source's")
@@ -561,7 +566,7 @@ extension Automation {
             weights: value("--weights").flatMap(ReCaVSRFiles.Weights.init(rawValue:)) ?? .full,
             fractionalScale: split.fractionalScale,
             seedVR2Model: value("--seedvr") ?? ImageUpscale.seedVR2Models(in: model.modelFiles).first?.file ?? "",
-        h3: h3.settings, h3ModelBytes: h3.bytes)
+            h3: h3.settings, h3ModelBytes: h3.bytes)
           log("file: \(composition.frameCount) frames at \(composition.width)x\(composition.height), \(composition.framesPerSecond) fps")
           if let problem = ClipUpscale.problem(
             width: composition.width, height: composition.height, scale: upscale.factor,
@@ -576,9 +581,7 @@ extension Automation {
             TimelineExportJob(
               composition: composition, upscale: upscale,
               title: file.deletingPathExtension().lastPathComponent, destination: url))
-          while !model.queue.isEmpty {
-            try? await Task.sleep(for: .milliseconds(200))
-          }
+          if await watchExport(to: url, model: model, cancelAt: value("--cancel-at").flatMap(Int.init), log: log) { return finish() }
           guard let job = model.queue.recent.first, case .exported(let written) = job.status, written == url else {
             log("FAIL \(model.queue.recent.first.map { "\($0.status)" } ?? "no job") \(model.errorMessage ?? "")")
             return finish()
@@ -676,30 +679,7 @@ extension Automation {
           TimelineExportJob(
             composition: composition, upscale: upscale, title: timeline.name, destination: url))
         log("queued: \(model.queue.running.map { _ in "running" } ?? "waiting"), \(model.queue.waiting.count) waiting")
-        var lastTenth = -1
-        var cancelled = false
-        var stopped = Date()
-        while !model.queue.isEmpty {
-          if model.queue.running?.export != nil, model.totalSteps > 0 {
-            let tenth = model.step * 10 / model.totalSteps
-            if tenth > lastTenth {
-              lastTenth = tenth
-              log("\(tenth * 10)% (status bar: \(model.phase)), \(memoryNote)")
-            }
-            if let cancelAt = value("--cancel-at").flatMap(Int.init), !cancelled, tenth * 10 >= cancelAt {
-              cancelled = true
-              stopped = Date()
-              model.cancel()
-            }
-          }
-          try? await Task.sleep(for: .milliseconds(200))
-        }
-        if cancelled {
-          let status = model.queue.recent.first?.status
-          log(
-            status == .cancelled && !FileManager.default.fileExists(atPath: url.path)
-              ? "PASS cancelling stopped the export in \(String(format: "%.1f", Date().timeIntervalSince(stopped)))s and wrote nothing"
-              : "FAIL after cancelling: \(status.map { "\($0)" } ?? "no job")")
+        if await watchExport(to: url, model: model, cancelAt: value("--cancel-at").flatMap(Int.init), log: log) {
           return await finishRemovingScratch()
         }
         guard let job = model.queue.recent.first, case .exported(let written) = job.status,
@@ -723,6 +703,36 @@ extension Automation {
 }
 
 extension Automation {
+  /// Logs a queued export's progress until the Queue is empty, stopping it at `cancelAt` percent;
+  /// true when it was stopped, once it's checked that nothing is left at `url`.
+  @MainActor private static func watchExport(
+    to url: URL, model: CreateModel, cancelAt: Int?, log: (String) -> Void
+  ) async -> Bool {
+    var lastTenth = -1
+    var stopped: Date?
+    while !model.queue.isEmpty {
+      if model.queue.running?.export != nil, model.totalSteps > 0 {
+        let tenth = model.step * 10 / model.totalSteps
+        if tenth > lastTenth {
+          lastTenth = tenth
+          log("\(tenth * 10)% (status bar: \(model.phase)), \(memoryNote)")
+        }
+        if let cancelAt, stopped == nil, tenth * 10 >= cancelAt {
+          stopped = Date()
+          model.cancel()
+        }
+      }
+      try? await Task.sleep(for: .milliseconds(200))
+    }
+    guard let stopped else { return false }
+    let status = model.queue.recent.first?.status
+    log(
+      status == .cancelled && !FileManager.default.fileExists(atPath: url.path)
+        ? "PASS cancelling stopped the export in \(String(format: "%.1f", Date().timeIntervalSince(stopped)))s and wrote nothing"
+        : "FAIL after cancelling: \(status.map { "\($0)" } ?? "no job")")
+    return true
+  }
+
   /// Upscales the first frames of an MP4 with FlashVSR+ and writes the result as an MP4, with
   /// how long each part took. Reads the weights from the models folder's "FlashVSR+".
   ///

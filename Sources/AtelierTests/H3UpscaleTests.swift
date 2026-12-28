@@ -139,6 +139,15 @@ struct H3UpscaleTests {
     #expect(seconds(0, 2, .subtle) == 0)
   }
 
+  @Test func showsOnlyProgressThatChanges() {
+    var steps = H3VideoUpscaler.ProgressSteps()
+    var shown = 0
+    for tile in 0...100_000 where steps.isNew(.init(phase: .decoding, fraction: Double(tile) / 100_000)) { shown += 1 }
+    #expect(shown == 1001)
+    let changed = steps.isNew(.init(phase: .encoding, fraction: 1)), again = steps.isNew(.init(phase: .encoding, fraction: 1))
+    #expect(changed && !again)
+  }
+
   @Test func timeLeftStaysSensible() {
     func left(_ fraction: Double, _ elapsed: Double, _ since: Double) -> Double {
       H3VideoUpscaler.remaining(expected: 1000, fraction: fraction, elapsed: elapsed, sinceProgress: since)

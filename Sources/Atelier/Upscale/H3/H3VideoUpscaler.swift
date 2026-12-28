@@ -78,6 +78,18 @@ nonisolated struct H3VideoUpscaler: Sendable {
     }
   }
 
+  /// Tells the reports worth showing from the many that change nothing on screen.
+  struct ProgressSteps {
+    private var last: (phase: MiniMaxH3VideoUpscale.Phase, step: Int)?
+
+    mutating func isNew(_ update: MiniMaxH3VideoUpscale.Progress) -> Bool {
+      let step = Int(update.fraction * 1000)
+      if let last, last == (update.phase, step) { return false }
+      last = (update.phase, step)
+      return true
+    }
+  }
+
   /// About how long is left, `sinceProgress` seconds after a job reported `fraction` of its work
   /// done at `elapsed` seconds. The engine can take minutes between reports, so the pace so far
   /// counts for as much as is done and the estimate (`expected`) for the rest, and a report that's
