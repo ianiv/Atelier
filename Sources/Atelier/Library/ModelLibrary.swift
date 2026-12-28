@@ -446,7 +446,9 @@ final class ModelLibrary {
           self.downloads[file] = progress
         }
       }
+      defer { Self.endH3VAE(file) }
       do {
+        try await Self.waitForH3VAE(file)
         if viaEngine {
           _ = try await MediaGenerationEnvironment.default.ensure(file, offline: false) { state in
             guard case .downloading(let name, let index, let total, let written, let expected) = state

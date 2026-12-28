@@ -96,7 +96,7 @@ actor GenerationEngine {
 
   /// What a run made: one frame for an image, every frame of a clip and its soundtrack for video.
   nonisolated struct Output: Sendable {
-    var frames: [Tensor<FloatType>]
+    var frames: OutputFrames
     /// PCM in [channels, samples] order at `audioSampleRate`.
     var audio: Tensor<Float>?
     var audioSampleRate: Int = 0
@@ -106,6 +106,26 @@ actor GenerationEngine {
     var audioInput: Tensor<Float>?
 
     var isVideo: Bool { framesPerSecond != nil }
+
+    init(
+      frames: OutputFrames, audio: Tensor<Float>? = nil, audioSampleRate: Int = 0, framesPerSecond: Double? = nil,
+      audioInput: Tensor<Float>? = nil
+    ) {
+      self.frames = frames
+      self.audio = audio
+      self.audioSampleRate = audioSampleRate
+      self.framesPerSecond = framesPerSecond
+      self.audioInput = audioInput
+    }
+
+    init(
+      frames: [Tensor<FloatType>], audio: Tensor<Float>? = nil, audioSampleRate: Int = 0, framesPerSecond: Double? = nil,
+      audioInput: Tensor<Float>? = nil
+    ) {
+      self.init(
+        frames: OutputFrames(frames), audio: audio, audioSampleRate: audioSampleRate, framesPerSecond: framesPerSecond,
+        audioInput: audioInput)
+    }
   }
 
   nonisolated struct Reference: Sendable {
@@ -122,6 +142,8 @@ actor GenerationEngine {
     case preview(CGImage, step: Int, totalSteps: Int)
     /// A video run's preview: one image per latent frame, played as a flip-book.
     case previewFrames([CGImage], step: Int, totalSteps: Int)
+    /// H3's upscale: what it's doing, and how far the whole job is.
+    case upscaling(String, step: Int, totalSteps: Int)
   }
 
   private var pipeline: MediaGenerationPipeline?
@@ -961,6 +983,79 @@ actor GenerationEngine {
         ) { tensors.append($0) }
         return Output(frames: tensors)
       }
+    case .h3:
+      // Its frames are read one at a time, and never sent from another device (`upscaleClipWithH3`).
+      throw MediaGenerationKitError.generationFailed("H3 upscaling runs on the device that has the video.")
+    }
+  }
+
+  /// Upscales a clip with H3 as `request.upscale` says, from `width`×`height` to the
+  /// `request.configuration`'s size, to be saved in `project`. `read` gives a frame of the clip;
+  /// every frame is read before the work starts, and they and the frames made are in files, never
+  /// held whole.
+  func upscaleClipWithH3(
+    _ request: Request, count: Int, width: Int, height: Int, project: URL, read: @escaping H3ClipFrames.Read,
+    progress: @escaping @Sendable (Progress) -> Void
+  ) async throws -> Output {
+    await waitForTurn()
+    defer { endTurn() }
+    try Task.checkCancellation()
+    progress(.state(.preparing))
+    let size = (width: Int(request.configuration.width), height: Int(request.configuration.height))
+    let upscaler = H3VideoUpscaler(
+      width: width, height: height, size: size, settings: request.upscale?.h3 ?? H3UpscaleSettings(secondPass: .off),
+      seed: request.seed)
+    if let failure = upscaler.job.problem() { throw H3VideoUpscaler.worded(failure) }
+    let frames = try H3ClipFrames(count: count, source: (width, height), size: size, project: project)
+    let parts = 1000
+    progress(.upscaling("Reading the video…", step: 0, totalSteps: parts))
+    let shots = try await frames.read(count: count, read)
+    try await upscaleWithH3(upscaler, shots: shots, frames: frames) { update in
+      progress(.upscaling(H3VideoUpscaler.title(update.phase), step: Int(update.fraction * Double(parts)), totalSteps: parts))
+    }
+    return Output(frames: OutputFrames(frames.output))
+  }
+
+  /// Runs H3's upscaler in the engine's turn. MGK makes the engine from a model: the second pass's,
+  /// or without one any installed model, of which nothing is loaded. `progress` hears only what
+  /// changes on screen, since the engine reports every tile.
+  private func upscaleWithH3(
+    _ upscaler: H3VideoUpscaler, shots: [Range<Int>], frames: H3FrameStream,
+    progress: @escaping @Sendable (MiniMaxH3VideoUpscale.Progress) -> Void
+  ) async throws {
+    let job = upscaler.job
+    if let failure = job.problem() { throw H3VideoUpscaler.worded(failure) }
+    var engineModel = pipeline?.model
+    if case .subtle(let file) = job.secondPass { engineModel = file }
+    if engineModel == nil { engineModel = await downloadedModels().first?.file }
+    guard let engineModel else {
+      throw MediaGenerationKitError.generationFailed("Add a model to the models folder first; H3 upscaling needs the engine it starts.")
+    }
+    await applyPerformanceSettings(using: try await pipeline(for: engineModel))
+    guard let generator = Self.engineResources()?.generator else {
+      throw H3VideoUpscaler.worded(MiniMaxH3VideoUpscale.Failure.generationFailed)
+    }
+    ModelRewriteGuard.refuseRewritesInScriptedRun(generator.filesRewritten(by: job))
+    try await checkModelFiles(job.filesOpened())
+    nonisolated(unsafe) let engine = generator
+    try await onEngineQueueCancellable { cancellation in
+      var steps = H3VideoUpscaler.ProgressSteps()
+      do {
+        try engine.upscaleVideo(
+          job, shots: shots, frame: { index in try autoreleasepool { try frames.frame(index) } },
+          sourceFrame: { index in try autoreleasepool { try frames.sourceFrame(index) } },
+          cancellation: { stop in
+            nonisolated(unsafe) let stop = stop
+            cancellation.set { stop() }
+          },
+          progress: { update in
+            if steps.isNew(update) { progress(update) }
+            return !cancellation.isCancelled
+          },
+          output: { index, frame in try autoreleasepool { try frames.write(index, frame) } })
+      } catch {
+        throw H3VideoUpscaler.worded(error)
+      }
     }
   }
 
@@ -981,6 +1076,17 @@ actor GenerationEngine {
         try await self.onEngineQueue { shouldContinue in
           try composition.writeStreamed(
             to: url, codec: codec, upscale: upscale, shouldContinue: shouldContinue, progress: progress)
+        }
+      case .h3:
+        let size = upscale.outputSize(width: composition.width, height: composition.height)
+        let upscaler = H3VideoUpscaler(
+          width: composition.width, height: composition.height, size: size, settings: upscale.h3,
+          // An export has no seed of its own: the same export makes the same frames.
+          seed: 0)
+        if let failure = upscaler.job.problem() { throw H3VideoUpscaler.worded(failure) }
+        let shots = try await composition.shots()
+        try await composition.writeWithH3(to: url, codec: codec, size: size) { frames in
+          try await self.upscaleWithH3(upscaler, shots: shots, frames: frames) { progress($0.fraction) }
         }
       }
     }
@@ -1033,6 +1139,14 @@ actor GenerationEngine {
   private func onEngineQueue<T: Sendable>(
     _ work: @escaping @Sendable (_ shouldContinue: @escaping () -> Bool) throws -> T
   ) async throws -> T {
+    try await onEngineQueueCancellable { cancellation in try work { !cancellation.isCancelled } }
+  }
+
+  /// `onEngineQueue` for work that hands the engine's own way to stop to `EngineCancellation.set`,
+  /// so a step stops midway.
+  private func onEngineQueueCancellable<T: Sendable>(
+    _ work: @escaping @Sendable (_ cancellation: EngineCancellation) throws -> T
+  ) async throws -> T {
     if var dictionary = Self.engineWorkspace()?.dictionary {
       for key in ["total_weights_cache", "keep_model_in_memory"] {
         let value = dictionary[key, Int.self]
@@ -1048,8 +1162,9 @@ actor GenerationEngine {
     return try await withTaskCancellationHandler {
       try await withCheckedThrowingContinuation { continuation in
         queue.async {
+          defer { cancellation.finish() }
           do {
-            continuation.resume(returning: try work { !cancellation.isCancelled })
+            continuation.resume(returning: try work(cancellation))
           } catch {
             continuation.resume(throwing: error)
           }

@@ -376,7 +376,7 @@ extension AgentTools {
       case .flashVSR: used["variant"] = choice.variant.rawValue
       case .recaVSR, .kandinskyVSR: used["weights"] = choice.weights == .full ? "full" : "8bit"
       case .seedVR2: used["model"] = choice.seedVR2Model
-      case .system: break
+      case .system, .h3: break
       }
       if let server = create.runTargetServerName { used["runs_on"] = server }
     }

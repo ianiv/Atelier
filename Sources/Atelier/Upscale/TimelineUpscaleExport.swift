@@ -6,7 +6,6 @@ import CoreVideo
 @preconcurrency import Diffusion
 import Foundation
 @preconcurrency import NNC
-import Synchronization
 
 /// How Export Upscaled… makes a timeline larger.
 nonisolated struct TimelineUpscale: Sendable, Hashable {
@@ -20,6 +19,9 @@ nonisolated struct TimelineUpscale: Sendable, Hashable {
   var fractionalScale: Double?
   /// SeedVR2's model file.
   var seedVR2Model = ""
+  /// H3's second pass and model, and that model's size on disk, which its loading time follows.
+  var h3 = H3UpscaleSettings()
+  var h3ModelBytes: Int64 = 0
 
   /// What it scales by: `fractionalScale`, else `scale`.
   var factor: Double { fractionalScale ?? Double(scale) }
@@ -35,7 +37,8 @@ nonisolated struct TimelineUpscale: Sendable, Hashable {
   /// 0.04 s a megapixel, ReCaVSR about 0.65 s a frame per megapixel (0.6 s at 1280×720, 1.3 s at
   /// 1920×1080, either weights) after about 15 s loading and its slower first block, SeedVR2
   /// (7B, 8-bit) about 2.6 s a frame per output megapixel (5.4 s at 1920×1088) after about 10 s
-  /// loading, Kandinsky VSR as `KandinskyVSRUpscaler.estimatedSeconds` measures it.
+  /// loading, Kandinsky VSR and H3 as `KandinskyVSRUpscaler.estimatedSeconds` and the engine's
+  /// `MiniMaxH3VideoUpscale.estimatedSeconds` measure them.
   func estimatedSeconds(frames: Int, width: Int, height: Int) -> Double {
     let size = outputSize(width: width, height: height)
     let megapixels = Double(size.width * size.height) / 1_000_000
@@ -48,6 +51,9 @@ nonisolated struct TimelineUpscale: Sendable, Hashable {
     case .kandinskyVSR:
       guard let scale = ClipUpscale.kandinskyScale(factor) else { return 0 }
       return KandinskyVSRUpscaler.estimatedSeconds(width: width, height: height, scale: scale, frames: frames)
+    case .h3:
+      return H3VideoUpscaler.estimatedSeconds(
+        width: width, height: height, size: size, frames: frames, settings: h3, modelBytes: h3ModelBytes)
     }
   }
 }
@@ -250,15 +256,15 @@ nonisolated extension TimelineComposition {
       // An export has no seed of its own: the same export makes the same frames.
       upscaler = KandinskyVSRUpscaler(
         files: try KandinskyVSRFiles.forJob(upscale.weights), width: width, height: height, scale: scale, seed: 0)
-    case .system:
-      preconditionFailure("Apple Super Resolution isn't a streaming upscaler")
+    case .system, .h3:
+      preconditionFailure("\(upscale.method.rawValue) isn't a streaming upscaler")
     }
     let reader = try ComposedFrames(self)
     let writer = try UpscaledVideoWriter(url: url, codec: codec, width: size.width, height: size.height)
     // The frame last read; past the end, the last frame repeats.
     var last: (index: Int, image: CGImage)?
     func frame(_ index: Int) -> CGImage? {
-      while (last?.index ?? -1) < index, let (buffer, _) = try? Self.waitFor({ try await reader.next() }) {
+      while (last?.index ?? -1) < index, let (buffer, _) = try? EngineQueueWait.value({ try await reader.next() }) {
         guard let image = buffer.withUnsafeBuffer({ Self.image($0) }) else { return nil }
         last = ((last?.index ?? -1) + 1, image)
       }
@@ -275,12 +281,12 @@ nonisolated extension TimelineComposition {
         buffer.withUnsafeBuffer { Self.fill($0, with: tensor) }
         let ready = CVReadOnlyPixelBuffer(buffer)
         let time = Self.frameTime(count, framesPerSecond)
-        try Self.waitFor { try await writer.append(ready, at: time) }
+        try EngineQueueWait.value { try await writer.append(ready, at: time) }
         count += 1
         if !upscaler.reportsProgress { progress(Double(count) / total) }
       }
       try reader.finish()
-      try Self.waitFor { try await writer.finish() }
+      try EngineQueueWait.value { try await writer.finish() }
     } catch {
       writer.cancel()
       throw error
@@ -294,6 +300,7 @@ nonisolated extension TimelineComposition {
     to url: URL, codec: VideoCodec, upscale: TimelineUpscale, on backend: RemoteBackend,
     progress: @escaping @Sendable (Double) -> Void
   ) async throws {
+    if upscale.method == .h3 { throw H3UpscalerFiles.Failure.notOnServers }
     let total = Double(max(frameCount, 1))
     var hashes: [String] = []
     let reader = try ComposedFrames(self)
@@ -332,21 +339,71 @@ nonisolated extension TimelineComposition {
     await backend.acknowledge(job: job)
   }
 
-  /// Waits for async work from the upscaler, which is synchronous and calls back on the engine's
-  /// queue. That queue is the engine's alone, so blocking it holds up no other work. Never call
-  /// this from async code: there it would block one of the threads Swift tasks share.
-  private static func waitFor<T: Sendable>(_ work: @escaping @Sendable () async throws -> T) throws -> T {
-    let done = DispatchSemaphore(value: 0)
-    let result = Mutex<Result<T, Error>?>(nil)
-    Task(priority: .userInitiated) {
-      let outcome: Result<T, Error>
-      do { outcome = try .success(await work()) } catch { outcome = .failure(error) }
-      result.withLock { $0 = outcome }
-      done.signal()
+  /// H3: `run` gets the composed frames twice over and gives the restored ones, on the engine's queue
+  /// (`GenerationEngine.upscaleWithH3`), and each goes straight into the MP4.
+  func writeWithH3(
+    to url: URL, codec: VideoCodec, size: (width: Int, height: Int), run: (H3FrameStream) async throws -> Void
+  ) async throws {
+    let writer = try UpscaledVideoWriter(url: url, codec: codec, width: size.width, height: size.height)
+    do {
+      let frames = try H3ExportFrames(self, writer: writer)
+      try await run(frames)
+      try frames.finish()
+      try await writer.finish()
+    } catch {
+      writer.cancel()
+      throw error
     }
-    done.wait()
-    guard let outcome = result.withLock({ $0 }) else { throw ClipVideoError.cantWrite }
-    return try outcome.get()
+  }
+
+  /// The timeline's shots: its hard cuts (`runs`), and those inside its clips. Goes through every
+  /// composed frame once.
+  @concurrent func shots() async throws -> [Range<Int>] {
+    let reader = try ComposedFrames(self)
+    var cuts = ShotCuts()
+    var count = 0
+    while count < frameCount, let (buffer, _) = try await reader.next() {
+      try Task.checkCancellation()
+      cuts.add(buffer.withUnsafeBuffer { Self.thumbnail($0) })
+      count += 1
+    }
+    try reader.finish()
+    return ShotCuts.shots(runs, cuts: cuts.cuts)
+  }
+
+  private static func thumbnail(_ buffer: CVPixelBuffer) -> [Float] {
+    CVPixelBufferLockBaseAddress(buffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+    guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return [] }
+    let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+    return ShotCuts.thumbnail(width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer)) { x, y in
+      let pixel = base + y * bytesPerRow + x * 4
+      return (0.114 * Float(pixel[0]) + 0.587 * Float(pixel[1]) + 0.299 * Float(pixel[2])) / 255
+    }
+  }
+
+  /// A composed frame as a `[1, height, width, 3]` tensor in [-1, 1].
+  fileprivate static func tensor(_ buffer: CVPixelBuffer) -> Tensor<FloatType>? {
+    CVPixelBufferLockBaseAddress(buffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+    guard let base = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+    let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+    let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+    let levels = (0..<256).map { FloatType(Float($0) / 127.5 - 1) }
+    var tensor = Tensor<FloatType>(.CPU, .NHWC(1, height, width, 3))
+    tensor.withUnsafeMutableBytes { raw in
+      let values = raw.bindMemory(to: FloatType.self)
+      for y in 0..<height {
+        let row = base + y * bytesPerRow
+        for x in 0..<width {
+          let target = (y * width + x) * 3
+          values[target] = levels[Int(row[x * 4 + 2])]
+          values[target + 1] = levels[Int(row[x * 4 + 1])]
+          values[target + 2] = levels[Int(row[x * 4])]
+        }
+      }
+    }
+    return tensor
   }
 
   /// A composed frame as an image of its own (the reader reuses its buffers).
@@ -367,7 +424,7 @@ nonisolated extension TimelineComposition {
   }
 
   /// Writes a `[1, height, width, 3]` tensor in [-1, 1] into a BGRA buffer of its size.
-  private static func fill(_ buffer: CVPixelBuffer, with tensor: Tensor<FloatType>) {
+  fileprivate static func fill(_ buffer: CVPixelBuffer, with tensor: Tensor<FloatType>) {
     CVPixelBufferLockBaseAddress(buffer, [])
     defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
     guard let base = CVPixelBufferGetBaseAddress(buffer) else { return }
@@ -469,6 +526,59 @@ private final nonisolated class ComposedFrames: @unchecked Sendable {
 
   func finish() throws {
     if reader.status == .failed { throw reader.error ?? ClipVideoError.cantWrite }
+  }
+}
+
+/// A timeline's frames for H3, through two readers, since it reads them at two places, and its
+/// result, encoded as it comes. The engine's queue uses it, a call at a time.
+private final nonisolated class H3ExportFrames: H3FrameStream, @unchecked Sendable {
+  /// One pass over the composed frames; past the end, the last frame repeats.
+  private final class Pass: @unchecked Sendable {
+    let reader: ComposedFrames
+    var last: (index: Int, frame: Tensor<FloatType>)?
+
+    init(_ timeline: TimelineComposition) throws { reader = try ComposedFrames(timeline) }
+
+    func frame(_ index: Int) throws -> Tensor<FloatType> {
+      let reader = reader
+      while (last?.index ?? -1) < index, let (buffer, _) = try EngineQueueWait.value({ try await reader.next() }) {
+        var tensor: Tensor<FloatType>?
+        buffer.withUnsafeBuffer { tensor = TimelineComposition.tensor($0) }
+        guard let tensor else { throw ClipVideoError.noFrames }
+        last = ((last?.index ?? -1) + 1, tensor)
+      }
+      guard let last else { throw ClipVideoError.noFrames }
+      return last.frame
+    }
+  }
+
+  private let framesPerSecond: Double
+  private let writer: UpscaledVideoWriter
+  private let ahead: Pass
+  private let behind: Pass
+
+  init(_ timeline: TimelineComposition, writer: UpscaledVideoWriter) throws {
+    framesPerSecond = timeline.framesPerSecond
+    self.writer = writer
+    ahead = try Pass(timeline)
+    behind = try Pass(timeline)
+  }
+
+  func frame(_ index: Int) throws -> Tensor<FloatType> { try ahead.frame(index) }
+  func sourceFrame(_ index: Int) throws -> Tensor<FloatType> { try behind.frame(index) }
+
+  func write(_ index: Int, _ frame: Tensor<FloatType>) throws {
+    let buffer = try writer.makeBuffer()
+    buffer.withUnsafeBuffer { TimelineComposition.fill($0, with: frame) }
+    let ready = CVReadOnlyPixelBuffer(buffer)
+    let time = TimelineComposition.frameTime(index, framesPerSecond)
+    let writer = writer
+    try EngineQueueWait.value { try await writer.append(ready, at: time) }
+  }
+
+  func finish() throws {
+    try ahead.reader.finish()
+    try behind.reader.finish()
   }
 }
 

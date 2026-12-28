@@ -1115,7 +1115,7 @@ struct HistoryDetail: View {
               .disabled(item.isImported)
               .help(
                 item.isImported
-                  ? HistoryItem.notUpscaled : "Make a sharper, larger copy of the video with FlashVSR+, ReCaVSR, Kandinsky VSR, SeedVR2 or Apple Super Resolution")
+                  ? HistoryItem.notUpscaled : "Make a sharper, larger copy of the video with FlashVSR+, ReCaVSR, Kandinsky VSR, H3, SeedVR2 or Apple Super Resolution")
           }
         }
       }

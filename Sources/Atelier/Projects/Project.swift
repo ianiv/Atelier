@@ -518,7 +518,7 @@ final nonisolated class Project: Sendable {
   /// it. A read that's already cancelled skips the decode.
   @TaskLocal static var isCanvasRead = false
 
-  private func tensor(named name: String) -> Tensor<FloatType>? {
+  func tensor(named name: String) -> Tensor<FloatType>? {
     if Self.isCanvasRead {
       guard !Task.isCancelled else { return nil }
       var tensor: Tensor<FloatType>?
@@ -1044,7 +1044,7 @@ final nonisolated class Project: Sendable {
     depthMap: DepthMap.Record? = nil, snapback: Snapback.Record? = nil, media: Media.Record? = nil, agentJobID: String? = nil
   ) async throws -> HistoryItem {
     try await append(
-      frames: [tensor], clip: nil, model: model, prompt: prompt, negativePrompt: negativePrompt,
+      frames: OutputFrames([tensor]), clip: nil, model: model, prompt: prompt, negativePrompt: negativePrompt,
       seed: seed, settings: settings, createdAt: createdAt, duration: duration, timings: timings,
       reason: reason, generated: generated, moodboard: moodboard, inputTensorId: inputTensorId,
       after: parentTensorId, refined: refined, colorMatch: colorMatch, edit: edit.map { ($0, editBlobs) }, depthMap: depthMap,
@@ -1082,6 +1082,19 @@ final nonisolated class Project: Sendable {
   /// (an `audio_<id>` tensor). Returns the first frame's step, which stands for the clip.
   @concurrent func appendClip(
     frames: [Tensor<FloatType>], clip: ClipContent, model: String, prompt: String,
+    negativePrompt: String, seed: UInt32, settings: [String: JSONValue], createdAt: Date,
+    duration: Double, timings: GenerationTimings? = nil, moodboard: [MoodboardTensor] = [],
+    inputTensorId: Int64? = nil, after parentTensorId: Int64? = nil, references: [RunReference] = [],
+    agentJobID: String? = nil
+  ) async throws -> HistoryItem {
+    try await appendClip(
+      frames: OutputFrames(frames), clip: clip, model: model, prompt: prompt, negativePrompt: negativePrompt, seed: seed,
+      settings: settings, createdAt: createdAt, duration: duration, timings: timings, moodboard: moodboard,
+      inputTensorId: inputTensorId, after: parentTensorId, references: references, agentJobID: agentJobID)
+  }
+
+  @concurrent func appendClip(
+    frames: OutputFrames, clip: ClipContent, model: String, prompt: String,
     negativePrompt: String, seed: UInt32, settings: [String: JSONValue], createdAt: Date,
     duration: Double, timings: GenerationTimings? = nil, moodboard: [MoodboardTensor] = [],
     inputTensorId: Int64? = nil, after parentTensorId: Int64? = nil, references: [RunReference] = [],
@@ -1639,7 +1652,7 @@ final nonisolated class Project: Sendable {
   }
 
   private func append(
-    frames tensors: [Tensor<FloatType>], clip: ClipContent?, model: String, prompt: String,
+    frames tensors: OutputFrames, clip: ClipContent?, model: String, prompt: String,
     negativePrompt: String, seed: UInt32, settings: [String: JSONValue], createdAt: Date,
     duration: Double, timings: GenerationTimings?, reason: ProjectFormat.Reason, generated: Bool,
     moodboard: [MoodboardTensor], inputTensorId: Int64?,
@@ -1648,40 +1661,33 @@ final nonisolated class Project: Sendable {
     media: Media.Record? = nil,
     references: [RunReference] = [], agentJobID: String? = nil
   ) async throws -> HistoryItem {
-    // Each frame's thumbnails, a few frames at a time across the cores (a clip's frames
-    // together are large, so each image is dropped once its thumbnails are made).
-    typealias Thumbnails = (size: (width: Int32, height: Int32), full: [UInt8]?, half: [UInt8]?)
-    let made = Mutex([Thumbnails?](repeating: nil, count: tensors.count))
-    nonisolated(unsafe) let sources = tensors
-    DispatchQueue.concurrentPerform(iterations: tensors.count) { index in
-      guard let image = ImageTensor.cgImage(from: sources[index]) else { return }
-      let thumbnails = (
-        size: (Int32(image.width), Int32(image.height)),
-        full: ImageTensor.jpeg(image, quality: 0.75),
-        half: ImageTensor.downsampled(image).flatMap { ImageTensor.jpeg($0, quality: 0.5) })
-      made.withLock { $0[index] = thumbnails }
-    }
-    let results = made.withLock { $0 }
-    guard !results.isEmpty, !results.contains(where: { $0 == nil }) else { throw ProjectError.badImage }
-    var thumbnails = results.map { (full: $0!.full, half: $0!.half) }
+    guard !tensors.isEmpty else { throw ProjectError.badImage }
+    // Frames in a file are too many to hold even their thumbnails: those are written a batch at a
+    // time before the step (`placeThumbnails`).
+    var thumbnails = try Self.thumbnails(of: tensors, in: 0..<(tensors.isInFile ? 1 : tensors.count))
+    let size = thumbnails[0].size
     if let composite = refined?.composite, refined?.layers != nil {
       // A layered step's thumbnail is its whole canvas, as Draw Things shows it.
       thumbnails[0] = (
-        ImageTensor.jpeg(composite, quality: 0.75),
+        size, ImageTensor.jpeg(composite, quality: 0.75),
         ImageTensor.downsampled(composite).flatMap { ImageTensor.jpeg($0, quality: 0.5) })
     }
-    let size = results[0]!.size
-    var tensorIds: [Int64] = []
-    while tensorIds.count < tensors.count {
-      let id = Int64.random(in: 100_000_000...299_999_999)
-      if !tensorIds.contains(id) { tensorIds.append(id) }
-    }
+    var ids = NewIds(tensors: Set(storedTensorNames()), previews: Set(workspace.fetch(for: TensorHistoryNode.self).all().map(\.previewId)))
     // As addImage: moodboard tensors are "shuffle_<id>" with ids in their own band. A clip's
     // frames share them.
-    let shuffleIds = moodboard.map { _ in Int64.random(in: 1_600_000_000...1_799_999_999) }
+    let shuffleIds = moodboard.map { _ in ids.next(in: 1_600_000_000...1_799_999_999, prefix: "shuffle_") }
+    // As in pushHistory: the preview id is the sum of the step's layer ids, plus each moodboard
+    // image's id times its weight in thousandths.
+    var moodboardPreview: Int64 = 0
+    for (entry, shuffleId) in zip(moodboard, shuffleIds) {
+      moodboardPreview &+= shuffleId &* Int64((entry.weight * 1000).rounded())
+    }
+    let tensorIds = (0..<tensors.count).map { _ in
+      ids.next(in: 100_000_000...299_999_999, prefix: "tensor_history_", previewOffset: moodboardPreview)
+    }
     // As addAudio: "audio_<id>" in the band above.
-    let audioId = clip?.audio.map { _ in Int64.random(in: 1_800_000_000...2_199_999_999) }
-    let inputAudioId = clip?.audioInput.map { _ in Int64.random(in: 1_800_000_000...2_199_999_999) }
+    let audioId = clip?.audio.map { _ in ids.next(in: 1_800_000_000...2_199_999_999, prefix: "audio_") }
+    let inputAudioId = clip?.audioInput.map { _ in ids.next(in: 1_800_000_000...2_199_999_999, prefix: "audio_") }
     let layered = refined?.layers.flatMap { layeredRefine($0, frameTensorId: tensorIds[0]) }
     // The record as saved, naming its data's tensors.
     var edit: Edit.Record?
@@ -1690,10 +1696,10 @@ final nonisolated class Project: Sendable {
     var runReferences: (records: [ProjectMapping.Ref2VAReferenceRecord], sounds: [String: Tensor<Float>])?
     var written: [String] = []
     do {
-      try writeTensors(
-        zip(tensors, tensorIds).map { ("tensor_history_\($1)", $0) }
-          + zip(moodboard, shuffleIds).map { ("shuffle_\($1)", $0.tensor) })
+      // Named before they're written: a frame that can't be read or stored takes back the ones before it.
       written = tensorIds.map { "tensor_history_\($0)" } + shuffleIds.map { "shuffle_\($0)" }
+      try writeFrames(tensors, names: tensorIds.map { "tensor_history_\($0)" })
+      if !moodboard.isEmpty { try writeTensors(zip(moodboard, shuffleIds).map { ("shuffle_\($1)", $0.tensor) }) }
       if let audioId, let audio = clip?.audio {
         try writeTensor(audio, name: "audio_\(audioId)")
         written.append("audio_\(audioId)")
@@ -1723,16 +1729,19 @@ final nonisolated class Project: Sendable {
     }
     await Self.interruption?(.placed)
 
-    // As in pushHistory: the preview id is the sum of the step's layer ids, plus each moodboard
-    // image's id times its weight in thousandths.
-    var moodboardPreview: Int64 = 0
-    for (entry, shuffleId) in zip(moodboard, shuffleIds) {
-      moodboardPreview &+= shuffleId &* Int64((entry.weight * 1000).rounded())
-    }
     var previewIds = tensorIds.map { $0 &+ moodboardPreview }
     if let layered {
       // Every layer's tensor and mask (`ImageHistoryManager.pushHistory`).
       previewIds[0] = layered.rows.reduce(moodboardPreview) { $0 &+ $1.tensorId &+ $1.maskId }
+    }
+    if tensors.isInFile {
+      do {
+        try await placeThumbnails(of: tensors, ids: previewIds)
+      } catch {
+        await removeThumbnails(previewIds)
+        removeTensors(written)
+        throw error
+      }
     }
     let (width, height) = size
     let wallClock = Int64(createdAt.timeIntervalSince1970 * 1_000_000)
@@ -1814,16 +1823,7 @@ final nonisolated class Project: Sendable {
                   lineage: id.lineage, logicalTime: id.logicalTime, index: Int64(moodIndex),
                   shuffleId: shuffleId, weight: entry.weight)))
           }
-          if let full = thumbnails[index].full {
-            transaction.try(
-              submit: ThumbnailHistoryNodeChangeRequest.upsertRequest(
-                ThumbnailHistoryNode(id: previewIds[index], data: full)))
-          }
-          if let half = thumbnails[index].half {
-            transaction.try(
-              submit: ThumbnailHistoryHalfNodeChangeRequest.upsertRequest(
-                ThumbnailHistoryHalfNode(id: previewIds[index], data: half)))
-          }
+          if !tensors.isInFile { Self.submit(thumbnails[index], id: previewIds[index], to: transaction) }
         }
         if let clip, let clipId {
           transaction.try(
@@ -1835,6 +1835,7 @@ final nonisolated class Project: Sendable {
       } completionHandler: { continuation.resume(returning: $0) }
     }
     guard succeeded, let node = appended else {
+      if tensors.isInFile { await removeThumbnails(previewIds) }
       removeTensors(written)
       throw writeFailure
     }
@@ -1854,6 +1855,98 @@ final nonisolated class Project: Sendable {
           clipId: node.clipId, frames: tensorIds, framesPerSecond: clip?.framesPerSecond ?? 0,
           audioId: audioId, inputAudioId: inputAudioId, previewOffset: moodboardPreview)
         : media.map { .media($0, tensorId: tensorIds[0], previewOffset: previewIds[0] &- tensorIds[0]) })
+  }
+
+  /// Picks a save's random ids among those the project doesn't use: writing under a name the store
+  /// has replaces what's there, and a failed save removes what it wrote.
+  private struct NewIds {
+    /// The names of the store's tensors, and the ids the steps' thumbnails are under, with those
+    /// picked so far.
+    var tensors: Set<String>
+    var previews: Set<Int64>
+
+    /// An id for the tensor `prefix` begins the name of; with `previewOffset`, its thumbnails are
+    /// under the two's sum.
+    mutating func next(in range: ClosedRange<Int64>, prefix: String, previewOffset: Int64? = nil) -> Int64 {
+      while true {
+        let id = Project.randomId(range)
+        let preview = previewOffset.map { id &+ $0 }
+        if tensors.contains(prefix + String(id)) || preview.map(previews.contains) == true { continue }
+        tensors.insert(prefix + String(id))
+        if let preview { previews.insert(preview) }
+        return id
+      }
+    }
+  }
+
+  /// Where a saved run's ids come from, for tests to choose them.
+  @TaskLocal static var randomId: @Sendable (ClosedRange<Int64>) -> Int64 = { Int64.random(in: $0) }
+
+  private typealias Thumbnails = (size: (width: Int32, height: Int32), full: [UInt8]?, half: [UInt8]?)
+
+  /// The thumbnails of `range`'s frames, a few frames at a time across the cores (a clip's frames
+  /// together are large, so each image is dropped once its thumbnails are made).
+  private static func thumbnails(of tensors: OutputFrames, in range: Range<Int>) throws -> [Thumbnails] {
+    let made = Mutex([Thumbnails?](repeating: nil, count: range.count))
+    DispatchQueue.concurrentPerform(iterations: range.count) { index in
+      autoreleasepool {
+        guard let image = (try? tensors.frame(range.lowerBound + index)).flatMap(ImageTensor.cgImage(from:)) else { return }
+        let thumbnails = (
+          size: (Int32(image.width), Int32(image.height)),
+          full: ImageTensor.jpeg(image, quality: 0.75),
+          half: ImageTensor.downsampled(image).flatMap { ImageTensor.jpeg($0, quality: 0.5) })
+        made.withLock { $0[index] = thumbnails }
+      }
+    }
+    let results = made.withLock { $0 }.compactMap(\.self)
+    guard results.count == range.count else { throw ProjectError.badImage }
+    return results
+  }
+
+  private static func submit(_ thumbnails: Thumbnails, id: Int64, to transaction: TransactionContext) {
+    if let full = thumbnails.full {
+      transaction.try(submit: ThumbnailHistoryNodeChangeRequest.upsertRequest(ThumbnailHistoryNode(id: id, data: full)))
+    }
+    if let half = thumbnails.half {
+      transaction.try(submit: ThumbnailHistoryHalfNodeChangeRequest.upsertRequest(ThumbnailHistoryHalfNode(id: id, data: half)))
+    }
+  }
+
+  /// Writes the frames' thumbnails under `ids`, which no step names yet, a batch to a transaction: a
+  /// transaction holds everything in it until it ends.
+  private func placeThumbnails(of tensors: OutputFrames, ids: [Int64]) async throws {
+    let batch = 16
+    for start in stride(from: 0, to: tensors.count, by: batch) {
+      let range = start..<min(start + batch, tensors.count)
+      let made = try Self.thumbnails(of: tensors, in: range)
+      let succeeded = await withCheckedContinuation { continuation in
+        workspace.performChanges([ThumbnailHistoryNode.self, ThumbnailHistoryHalfNode.self]) { transaction in
+          for (index, thumbnails) in zip(range, made) { Self.submit(thumbnails, id: ids[index], to: transaction) }
+        } completionHandler: { continuation.resume(returning: $0) }
+      }
+      guard succeeded else { throw writeFailure }
+    }
+  }
+
+  /// Takes back what `placeThumbnails` wrote.
+  private func removeThumbnails(_ ids: [Int64]) async {
+    let workspace = workspace
+    await withCheckedContinuation { continuation in
+      workspace.performChanges([ThumbnailHistoryNode.self, ThumbnailHistoryHalfNode.self]) { transaction in
+        for id in ids {
+          if let thumbnail = workspace.fetch(for: ThumbnailHistoryNode.self).where(ThumbnailHistoryNode.id == id).first,
+             let request = ThumbnailHistoryNodeChangeRequest.deletionRequest(thumbnail)
+          {
+            transaction.try(submit: request)
+          }
+          if let thumbnail = workspace.fetch(for: ThumbnailHistoryHalfNode.self).where(ThumbnailHistoryHalfNode.id == id).first,
+             let request = ThumbnailHistoryHalfNodeChangeRequest.deletionRequest(thumbnail)
+          {
+            transaction.try(submit: request)
+          }
+        }
+      } completionHandler: { _ in continuation.resume() }
+    }
   }
 
   /// One layer row of a layered step (`TensorData`): x and y in canvas units (the source's
@@ -2669,8 +2762,7 @@ final nonisolated class Project: Sendable {
 
   // MARK: - Edit data
 
-  /// Every tensor's name in the store, sorted; empty when it won't open. Read-only, for the
-  /// scripted checks (which run in Release builds too) and `contents()`.
+  /// Every tensor's name in the store, sorted; empty when it won't open. Read-only.
   func storedTensorNames() -> [String] {
     storeAccess.withLock { _ in
       var names: [String] = []
@@ -2901,6 +2993,30 @@ final nonisolated class Project: Sendable {
       }
     }
     if !written { throw writeFailure }
+  }
+
+  /// Writes a run's frames. Those in a file, which can take many minutes, are read outside
+  /// `storeAccess` and written one opening of the store each, so what else needs the store gets its
+  /// turn in between.
+  private func writeFrames(_ frames: OutputFrames, names: [String]) throws {
+    func write(_ tensors: [(name: String, tensor: Tensor<FloatType>)]) throws {
+      var failure: Error?
+      let opened = storeAccess.withLock { _ in
+        withWritableStore { store in
+          do {
+            for (name, tensor) in tensors { try store.write(name, tensor: tensor, strict: true, codec: [.fpzip, .zip]) }
+          } catch {
+            failure = error
+          }
+        }
+      }
+      if let failure { throw failure }
+      if !opened { throw writeFailure }
+    }
+    guard frames.isInFile else { return try write(names.enumerated().map { ($1, try frames.frame($0)) }) }
+    for (index, name) in names.enumerated() {
+      try autoreleasepool { try write([(name, frames.frame(index))]) }
+    }
   }
 
   /// Removes tensors, but never a moodboard sound (`MoodboardMediaRecord.audioIds`) or full-size

@@ -330,7 +330,7 @@ struct KeepUnchangedPixelsTests {
     }
     let output = GenerationEngine.Output(frames: [made])
     func restored(_ output: GenerationEngine.Output) -> Bool {
-      let frame = output.frames[0]
+      guard let frame = output.frames.first else { return false }
       return (0..<reference.count).allSatisfy {
         UInt8(clamping: Int(((Float(frame[0, $0 / 192, $0 / 3 % 64, $0 % 3]) + 1) * 127.5).rounded())) == reference[$0]
       }
