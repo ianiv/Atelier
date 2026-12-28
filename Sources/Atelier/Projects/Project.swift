@@ -1044,7 +1044,7 @@ final nonisolated class Project: Sendable {
     depthMap: DepthMap.Record? = nil, snapback: Snapback.Record? = nil, media: Media.Record? = nil, agentJobID: String? = nil
   ) async throws -> HistoryItem {
     try await append(
-      frames: [tensor], clip: nil, model: model, prompt: prompt, negativePrompt: negativePrompt,
+      frames: OutputFrames([tensor]), clip: nil, model: model, prompt: prompt, negativePrompt: negativePrompt,
       seed: seed, settings: settings, createdAt: createdAt, duration: duration, timings: timings,
       reason: reason, generated: generated, moodboard: moodboard, inputTensorId: inputTensorId,
       after: parentTensorId, refined: refined, colorMatch: colorMatch, edit: edit.map { ($0, editBlobs) }, depthMap: depthMap,
@@ -1082,6 +1082,19 @@ final nonisolated class Project: Sendable {
   /// (an `audio_<id>` tensor). Returns the first frame's step, which stands for the clip.
   @concurrent func appendClip(
     frames: [Tensor<FloatType>], clip: ClipContent, model: String, prompt: String,
+    negativePrompt: String, seed: UInt32, settings: [String: JSONValue], createdAt: Date,
+    duration: Double, timings: GenerationTimings? = nil, moodboard: [MoodboardTensor] = [],
+    inputTensorId: Int64? = nil, after parentTensorId: Int64? = nil, references: [RunReference] = [],
+    agentJobID: String? = nil
+  ) async throws -> HistoryItem {
+    try await appendClip(
+      frames: OutputFrames(frames), clip: clip, model: model, prompt: prompt, negativePrompt: negativePrompt, seed: seed,
+      settings: settings, createdAt: createdAt, duration: duration, timings: timings, moodboard: moodboard,
+      inputTensorId: inputTensorId, after: parentTensorId, references: references, agentJobID: agentJobID)
+  }
+
+  @concurrent func appendClip(
+    frames: OutputFrames, clip: ClipContent, model: String, prompt: String,
     negativePrompt: String, seed: UInt32, settings: [String: JSONValue], createdAt: Date,
     duration: Double, timings: GenerationTimings? = nil, moodboard: [MoodboardTensor] = [],
     inputTensorId: Int64? = nil, after parentTensorId: Int64? = nil, references: [RunReference] = [],
@@ -1639,7 +1652,7 @@ final nonisolated class Project: Sendable {
   }
 
   private func append(
-    frames tensors: [Tensor<FloatType>], clip: ClipContent?, model: String, prompt: String,
+    frames tensors: OutputFrames, clip: ClipContent?, model: String, prompt: String,
     negativePrompt: String, seed: UInt32, settings: [String: JSONValue], createdAt: Date,
     duration: Double, timings: GenerationTimings?, reason: ProjectFormat.Reason, generated: Bool,
     moodboard: [MoodboardTensor], inputTensorId: Int64?,
@@ -1652,14 +1665,15 @@ final nonisolated class Project: Sendable {
     // together are large, so each image is dropped once its thumbnails are made).
     typealias Thumbnails = (size: (width: Int32, height: Int32), full: [UInt8]?, half: [UInt8]?)
     let made = Mutex([Thumbnails?](repeating: nil, count: tensors.count))
-    nonisolated(unsafe) let sources = tensors
     DispatchQueue.concurrentPerform(iterations: tensors.count) { index in
-      guard let image = ImageTensor.cgImage(from: sources[index]) else { return }
-      let thumbnails = (
-        size: (Int32(image.width), Int32(image.height)),
-        full: ImageTensor.jpeg(image, quality: 0.75),
-        half: ImageTensor.downsampled(image).flatMap { ImageTensor.jpeg($0, quality: 0.5) })
-      made.withLock { $0[index] = thumbnails }
+      autoreleasepool {
+        guard let image = (try? tensors.frame(index)).flatMap(ImageTensor.cgImage(from:)) else { return }
+        let thumbnails = (
+          size: (Int32(image.width), Int32(image.height)),
+          full: ImageTensor.jpeg(image, quality: 0.75),
+          half: ImageTensor.downsampled(image).flatMap { ImageTensor.jpeg($0, quality: 0.5) })
+        made.withLock { $0[index] = thumbnails }
+      }
     }
     let results = made.withLock { $0 }
     guard !results.isEmpty, !results.contains(where: { $0 == nil }) else { throw ProjectError.badImage }
@@ -1690,10 +1704,10 @@ final nonisolated class Project: Sendable {
     var runReferences: (records: [ProjectMapping.Ref2VAReferenceRecord], sounds: [String: Tensor<Float>])?
     var written: [String] = []
     do {
-      try writeTensors(
-        zip(tensors, tensorIds).map { ("tensor_history_\($1)", $0) }
-          + zip(moodboard, shuffleIds).map { ("shuffle_\($1)", $0.tensor) })
+      // Named before they're written: a frame that can't be read or stored takes back the ones before it.
       written = tensorIds.map { "tensor_history_\($0)" } + shuffleIds.map { "shuffle_\($0)" }
+      try writeFrames(tensors, names: tensorIds.map { "tensor_history_\($0)" })
+      if !moodboard.isEmpty { try writeTensors(zip(moodboard, shuffleIds).map { ("shuffle_\($1)", $0.tensor) }) }
       if let audioId, let audio = clip?.audio {
         try writeTensor(audio, name: "audio_\(audioId)")
         written.append("audio_\(audioId)")
@@ -2901,6 +2915,26 @@ final nonisolated class Project: Sendable {
       }
     }
     if !written { throw writeFailure }
+  }
+
+  /// Writes a run's frames in one opening of the store, reading each only when it's its turn.
+  private func writeFrames(_ frames: OutputFrames, names: [String]) throws {
+    var failure: Error?
+    let opened = storeAccess.withLock { _ in
+      withWritableStore { store in
+        do {
+          for (index, name) in names.enumerated() {
+            try autoreleasepool {
+              try store.write(name, tensor: frames.frame(index), strict: true, codec: [.fpzip, .zip])
+            }
+          }
+        } catch {
+          failure = error
+        }
+      }
+    }
+    if let failure { throw failure }
+    if !opened { throw writeFailure }
   }
 
   /// Removes tensors, but never a moodboard sound (`MoodboardMediaRecord.audioIds`) or full-size

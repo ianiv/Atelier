@@ -760,9 +760,9 @@ final class HistoryStore {
         Project.MoodboardTensor(tensor: tensor, weight: entry.weight, full: full, held: full == nil ? entry.full?.ready : nil))
     }
     let item: HistoryItem
-    var clipFrames: [Tensor<FloatType>] = []
+    var clipFrames = OutputFrames()
     if let framesPerSecond = output.framesPerSecond {
-      clipFrames = output.frames.map(ImageTensor.rgb)
+      clipFrames = output.frames.rgb
       item = try await project.appendClip(
         frames: clipFrames,
         clip: Project.ClipContent(
@@ -781,7 +781,7 @@ final class HistoryStore {
         refined?.layers?.sourceTensorId = merge.painted ? merge.sourceTensorId : inputImageTensorId
       }
       // A layered refine's own image is its top layer: the frame.
-      let image = refined?.layers.flatMap { ImageTensor.tensor(from: $0.frame) } ?? ImageTensor.rgb(output.frames[0])
+      let image = try refined?.layers.flatMap { ImageTensor.tensor(from: $0.frame) } ?? ImageTensor.rgb(output.frames.frame(0))
       item = try await project.append(
         tensor: image, model: request.model, prompt: request.prompt,
         negativePrompt: request.negativePrompt, seed: request.seed,
@@ -820,8 +820,8 @@ final class HistoryStore {
     // decompressing every frame from the project (~10 s for 124 frames at 832×512). They're the
     // tensors just saved, converted to images the same way.
     if project === self.project, saved.clip?.frames.count == clipFrames.count, !clipFrames.isEmpty {
-      nonisolated(unsafe) let frames = clipFrames
-      _ = try? startVideoFile(for: saved, frames: { ImageTensor.cgImage(from: frames[$0]) })
+      let frames = clipFrames
+      _ = try? startVideoFile(for: saved, frames: { (try? frames.frame($0)).flatMap(ImageTensor.cgImage(from:)) })
     }
     return saved
   }

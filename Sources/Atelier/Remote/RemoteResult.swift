@@ -19,7 +19,7 @@ nonisolated enum RemoteResultFile {
 
   /// Writes `output` to `url`; returns the file's size and SHA-256.
   @concurrent static func write(_ output: GenerationEngine.Output, to url: URL) async throws -> (size: Int, hash: String) {
-    let frames = output.frames.map { $0.data(using: codec) }
+    let frames = try (0..<output.frames.count).map { try output.frames.frame($0).data(using: codec) }
     let audio = output.audio?.data(using: codec)
     let audioInput = output.audioInput?.data(using: codec)
     let description = Description(

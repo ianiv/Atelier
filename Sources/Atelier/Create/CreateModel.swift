@@ -3749,7 +3749,7 @@ final class CreateModel {
           let merged = try await CanvasMerge.merged(
             frame, into: merge, input: merge.painted ? unpainted : request.canvas, maskBlur: Double(request.configuration.maskBlur),
             maskBlurOutset: request.configuration.maskBlurOutset)
-          output.frames = [merged.tensor]
+          output.frames = OutputFrames([merged.tensor])
           refined = merged.step
           mergedOrigin = merged.sourceOrigin
         }

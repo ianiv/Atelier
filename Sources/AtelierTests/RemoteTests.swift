@@ -265,7 +265,7 @@ struct RemoteStoreTests {
     #expect(written.hash == SHA256.hash(data: data).hexString)
     let read = try await RemoteResultFile.read(url)
     #expect(read.frames.count == 2)
-    #expect(read.frames[1][0, 1, 1, 2] == frame[0, 1, 1, 2])
+    #expect(try read.frames.frame(1)[0, 1, 1, 2] == frame[0, 1, 1, 2])
     #expect(read.audio?[1, 3] == audio[1, 3])
     #expect(read.audioSampleRate == 44100 && read.framesPerSecond == 24 && read.audioInput == nil)
     try Data("not a result".utf8).write(to: url)

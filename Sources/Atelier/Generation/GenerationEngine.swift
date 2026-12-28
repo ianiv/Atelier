@@ -96,7 +96,7 @@ actor GenerationEngine {
 
   /// What a run made: one frame for an image, every frame of a clip and its soundtrack for video.
   nonisolated struct Output: Sendable {
-    var frames: [Tensor<FloatType>]
+    var frames: OutputFrames
     /// PCM in [channels, samples] order at `audioSampleRate`.
     var audio: Tensor<Float>?
     var audioSampleRate: Int = 0
@@ -106,6 +106,26 @@ actor GenerationEngine {
     var audioInput: Tensor<Float>?
 
     var isVideo: Bool { framesPerSecond != nil }
+
+    init(
+      frames: OutputFrames, audio: Tensor<Float>? = nil, audioSampleRate: Int = 0, framesPerSecond: Double? = nil,
+      audioInput: Tensor<Float>? = nil
+    ) {
+      self.frames = frames
+      self.audio = audio
+      self.audioSampleRate = audioSampleRate
+      self.framesPerSecond = framesPerSecond
+      self.audioInput = audioInput
+    }
+
+    init(
+      frames: [Tensor<FloatType>], audio: Tensor<Float>? = nil, audioSampleRate: Int = 0, framesPerSecond: Double? = nil,
+      audioInput: Tensor<Float>? = nil
+    ) {
+      self.init(
+        frames: OutputFrames(frames), audio: audio, audioSampleRate: audioSampleRate, framesPerSecond: framesPerSecond,
+        audioInput: audioInput)
+    }
   }
 
   nonisolated struct Reference: Sendable {
