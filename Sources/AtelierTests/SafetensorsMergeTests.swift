@@ -181,4 +181,34 @@ struct SafetensorsMergeTests {
     #expect(ModelLibrary.size(of: standIn) == Int64(8 + header.count + 105))
     #expect(try SafetensorsHeader.read(standIn)?.count == 6)
   }
+
+  /// A pruned MiniMax H3 video checkpoint (`adaln_t_table` instead of a time embedder) whose
+  /// refiner is INT8, as ComfyUI merges come: its family shows from the header alone.
+  @Test func standInOfAnInt8PrunedH3IsRecognized() async throws {
+    let folder = folder()
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    var entries: [String: Any] = [:]
+    var length = 0
+    func add(_ name: String, _ dtype: String, _ shape: [Int], size: Int) {
+      let bytes = shape.reduce(size, *)
+      entries[name] = ["dtype": dtype, "shape": shape, "data_offsets": [length, length + bytes]]
+      length += bytes
+    }
+    add("adaln_t_table", "F32", [1025, 8], size: 4)
+    add("audio_patch_proj.weight", "F16", [16, 32], size: 2)
+    add("final_layer.video_out.weight", "F16", [96, 16], size: 2)
+    for module in ["blocks.0.attn.qkv_proj", "token_refiner.blocks.1.attn.qkv_proj"] {
+      add("\(module).weight", "I8", [12, 256], size: 1)
+      add("\(module).weight_scale", "F32", [12, 1], size: 4)
+      add("\(module).comfy_quant", "U8", [72], size: 1)
+    }
+    let header = try JSONSerialization.data(withJSONObject: entries)
+    let standIn = folder.appendingPathComponent("merge_int8.safetensors")
+    try SafetensorsMerge.writeSparse(header: header, dataLength: Int64(length), to: standIn)
+    #expect(ModelLibrary.size(of: standIn) == Int64(8 + header.count + length))
+    #expect(try await ModelLibrary.inspectedVersion(of: standIn).get() == .minimaxH3)
+    // Nothing in it says FL2VA or Ref2VA, so the import sheet asks.
+    #expect(await ModelLibrary.detectedH3Variant(of: standIn) == nil)
+  }
 }

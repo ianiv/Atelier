@@ -159,7 +159,10 @@ nonisolated enum SafetensorsMerge {
   }
 
   /// A stand-in for the joined file with the real header and length but no data: a sparse file,
-  /// so the importer's inspection can read the header before anything is downloaded.
+  /// so the importer's inspection can read the header before anything is downloaded. Only the
+  /// format notes of ComfyUI INT8 weights (`comfy_quant`) are filled in, since the engine's reader
+  /// leaves out a weight without one. The note claims the one INT8 format it reads; the import
+  /// reads the file's own.
   static func writeSparse(header: Data, dataLength: Int64, to url: URL) throws {
     var length = UInt64(header.count).littleEndian
     var data = Data(bytes: &length, count: 8)
@@ -168,5 +171,25 @@ nonisolated enum SafetensorsMerge {
     let handle = try FileHandle(forWritingTo: url)
     defer { try? handle.close() }
     try handle.truncate(atOffset: UInt64(data.count) + UInt64(dataLength))
+    for (offset, note) in int8Notes(header: header, dataLength: dataLength) {
+      try handle.seek(toOffset: UInt64(data.count) + UInt64(offset))
+      try handle.write(contentsOf: note)
+    }
+  }
+
+  /// What `writeSparse` writes for each `<module>.comfy_quant` beside an INT8 weight, padded with
+  /// spaces to the note's length, and where in the data it goes.
+  static func int8Notes(header: Data, dataLength: Int64) -> [(offset: Int64, note: Data)] {
+    guard let entries = (try? JSONSerialization.jsonObject(with: header)) as? [String: Any] else { return [] }
+    let format = Data(#"{"format":"int8_tensorwise"}"#.utf8)
+    return entries.compactMap { key, value in
+      guard key.hasSuffix(".comfy_quant"),
+            let weight = entries[String(key.dropLast("comfy_quant".count)) + "weight"] as? [String: Any],
+            weight["dtype"] as? String == "I8",
+            let offsets = (value as? [String: Any])?["data_offsets"] as? [Int64], offsets.count == 2,
+            offsets[0] >= 0, offsets[1] <= dataLength, offsets[0] <= offsets[1], offsets[1] - offsets[0] >= format.count
+      else { return nil }
+      return (offsets[0], format + Data(repeating: UInt8(ascii: " "), count: Int(offsets[1] - offsets[0]) - format.count))
+    }
   }
 }
